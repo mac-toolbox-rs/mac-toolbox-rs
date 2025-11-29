@@ -1,51 +1,63 @@
-use std::env;
-use std::path::PathBuf;
-
 fn main() {
-    // Paths to LLVM project
-    let llvm_root = env::var("LLVM_ROOT")
-        .unwrap_or_else(|_| "../llvm-project".to_string());
+    #[cfg(feature = "bindgen")]
+    generate_bindings();
+}
+
+#[cfg(feature = "bindgen")]
+fn generate_bindings() {
+    use std::env;
+    use std::path::PathBuf;
+
+    let llvm_root = env::var("LLVM_ROOT").unwrap_or_else(|_| "../llvm-project".to_string());
 
     let cincludes = format!(
         "{}/macos-classic/Interfaces&Libraries/Interfaces/CIncludes",
         llvm_root
     );
-    let compat_header = format!(
-        "{}/build/lib/clang/20/include/MacHeadersCompat.h",
-        llvm_root
-    );
+    let resource_dir = format!("{}/build/lib/clang/20", llvm_root);
 
     println!("cargo:rerun-if-changed=wrapper.h");
-    println!("cargo:rerun-if-changed={}", compat_header);
-
-    let resource_dir = format!(
-        "{}/build/lib/clang/20",
-        llvm_root
-    );
 
     let bindings = bindgen::Builder::default()
         .header("wrapper.h")
-        // Use custom clang for powerpc-apple-classic target
         .clang_arg("--target=powerpc-apple-classic")
-        // Tell clang where its resource directory is (for MacHeadersCompat.h)
         .clang_arg(format!("-resource-dir={}", resource_dir))
-        // Include paths for Mac headers
         .clang_arg(format!("-I{}", cincludes))
-        // Allowlist only the functions we need (start small)
+        // Override C types to be 32-bit (PowerPC target is always 32-bit)
+        // This ensures correct types even when bindgen runs on a 64-bit host
+        .raw_line("// 32-bit C type definitions for PowerPC Mac OS")
+        .raw_line("pub type c_char = i8;")
+        .raw_line("pub type c_schar = i8;")
+        .raw_line("pub type c_uchar = u8;")
+        .raw_line("pub type c_short = i16;")
+        .raw_line("pub type c_ushort = u16;")
+        .raw_line("pub type c_int = i32;")
+        .raw_line("pub type c_uint = u32;")
+        .raw_line("pub type c_long = i32;")
+        .raw_line("pub type c_ulong = u32;")
+        .raw_line("pub type c_longlong = i64;")
+        .raw_line("pub type c_ulonglong = u64;")
+        .raw_line("pub type c_void = core::ffi::c_void;")
+        .raw_line("")
+        .ctypes_prefix("crate")
+        // Allowlist functions
         .allowlist_function("SysBeep")
         .allowlist_function("Delay")
         .allowlist_function("TickCount")
         .allowlist_function("ExitToShell")
-        // Memory Manager - Pointer operations
         .allowlist_function("NewPtr")
         .allowlist_function("NewPtrClear")
         .allowlist_function("DisposePtr")
         .allowlist_function("GetPtrSize")
         .allowlist_function("SetPtrSize")
         .allowlist_function("MemError")
-        // Memory Manager - Handle operations
         .allowlist_function("NewHandle")
         .allowlist_function("NewHandleClear")
+        .allowlist_function("NewHandleSys")
+        .allowlist_function("NewHandleSysClear")
+        .allowlist_function("TempNewHandle")
+        .allowlist_function("TempMaxMem")
+        .allowlist_function("TempFreeMem")
         .allowlist_function("DisposeHandle")
         .allowlist_function("GetHandleSize")
         .allowlist_function("SetHandleSize")
@@ -55,13 +67,15 @@ fn main() {
         .allowlist_function("MoveHHi")
         .allowlist_function("HPurge")
         .allowlist_function("HNoPurge")
-        // Memory Manager - Utilities
+        .allowlist_function("HGetState")
+        .allowlist_function("HSetState")
+        .allowlist_function("RecoverHandle")
         .allowlist_function("BlockMoveData")
         .allowlist_function("BlockMove")
         .allowlist_function("MaxMem")
         .allowlist_function("FreeMem")
         .allowlist_function("CompactMem")
-        // Allowlist core types
+        // Allowlist types
         .allowlist_type("OSErr")
         .allowlist_type("OSStatus")
         .allowlist_type("Handle")
@@ -75,11 +89,8 @@ fn main() {
         .allowlist_type("SInt8")
         .allowlist_type("SInt16")
         .allowlist_type("SInt32")
-        // Generate default implementations where possible
         .derive_default(true)
-        // Use core instead of std for no_std compatibility
         .use_core()
-        // Generate bindings
         .generate()
         .expect("Unable to generate bindings");
 

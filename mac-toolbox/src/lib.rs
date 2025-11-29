@@ -2,6 +2,17 @@
 //!
 //! This crate provides safe Rust wrappers for the Mac OS Toolbox APIs.
 //!
+//! # Memory Management
+//!
+//! Classic Mac OS uses relocatable memory blocks called "handles" to reduce heap
+//! fragmentation. The Memory Manager can move handle data to compact the heap,
+//! so handles must be locked before accessing their contents.
+//!
+//! This crate provides:
+//! - [`MacAllocator`]: A global allocator using `NewPtr` for `Vec`, `String`, etc.
+//! - [`Handle<T>`]: Safe wrapper for a single value in relocatable memory
+//! - [`HVec<T>`]: A growable array using handle-based storage
+//!
 //! # Example
 //!
 //! ```rust,ignore
@@ -17,6 +28,31 @@
 //!     delay(60);
 //! }
 //! ```
+//!
+//! # Using Handles
+//!
+//! ```rust,ignore
+//! use mac_toolbox::handle::{Handle, HVec};
+//!
+//! // Single value in relocatable memory
+//! let h = Handle::new(42u32)?;
+//! {
+//!     let guard = h.lock();  // immutable access
+//!     assert_eq!(*guard, 42);
+//! }
+//! h.with_mut(|val| *val = 100);  // mutable access
+//!
+//! // Growable array in relocatable memory
+//! let mut hv = HVec::new()?;
+//! hv.push(1)?;
+//! hv.push(2)?;
+//! {
+//!     let guard = hv.lock();
+//!     for val in guard.iter() {
+//!         // ...
+//!     }
+//! }
+//! ```
 
 #![no_std]
 
@@ -25,14 +61,17 @@ pub extern crate mac_toolbox_sys;
 // Re-export raw FFI bindings for advanced users
 pub use mac_toolbox_sys as sys;
 
+// Error types
+pub mod error;
+pub use error::{check_mem_error, last_mem_error, MemResult, MemoryError};
+
 // Allocator module
 pub mod alloc;
 pub use alloc::MacAllocator;
 
-// Simple collections that don't depend on `alloc` crate
-// (avoiding large lookup tables that cause TOC overflow)
-pub mod collections;
-pub use collections::{MacBox, MacVec};
+// Handle-based memory management
+pub mod handle;
+pub use handle::{HVec, HVecRef, HVecRefMut, Handle, HandleError, HandleRef, HandleRefMut, HandleState, RawHandle};
 
 /// Play the system alert sound.
 ///
@@ -69,8 +108,8 @@ pub fn beep(duration: i16) {
 /// ```
 #[inline(always)]
 pub fn delay(ticks: u32) -> u32 {
-    let mut final_ticks: core::ffi::c_ulong = 0;
-    unsafe { mac_toolbox_sys::Delay(ticks as core::ffi::c_ulong, &mut final_ticks) }
+    let mut final_ticks: mac_toolbox_sys::c_ulong = 0;
+    unsafe { mac_toolbox_sys::Delay(ticks as mac_toolbox_sys::c_ulong, &mut final_ticks) }
     final_ticks as u32
 }
 

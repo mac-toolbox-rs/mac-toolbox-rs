@@ -94,7 +94,10 @@ unsafe impl GlobalAlloc for MacAllocator {
         if layout.align() <= 4 {
             // Clear MemError and try SetPtrSize
             let _ = mac_toolbox_sys::MemError(); // Clear any previous error
-            mac_toolbox_sys::SetPtrSize(ptr as mac_toolbox_sys::Ptr, new_size as mac_toolbox_sys::Size);
+            mac_toolbox_sys::SetPtrSize(
+                ptr as mac_toolbox_sys::Ptr,
+                new_size as mac_toolbox_sys::Size,
+            );
             if mac_toolbox_sys::MemError() == 0 {
                 return ptr; // In-place resize succeeded!
             }

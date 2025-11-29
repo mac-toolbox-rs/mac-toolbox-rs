@@ -8,5 +8,27 @@ license = "MIT OR Apache-2.0"
 [lib]
 crate-type = ["rlib"]
 
+[features]
+default = []
+
 [dependencies]
 mac-toolbox-sys = { path = "../mac-toolbox-sys" }
+mac-toolbox-macros = { path = "../mac-toolbox-macros" }
+
+[[example]]
+name = "beep_test"
+
+[[example]]
+name = "handle_test"
+
+[[example]]
+name = "vec_test"
+
+[[example]]
+name = "vec_alloc_test"
+
+[[example]]
+name = "alloc_test"
+
+[[example]]
+name = "handle_compare"

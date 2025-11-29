@@ -1,0 +1,10 @@
+{
+    "rust-analyzer.server.path": "/Users/kirk/repos/toolchain-macos9/rust/build/aarch64-apple-darwin/stage2-tools-bin/rust-analyzer",
+    "rust-analyzer.procMacro.server": "/Users/kirk/repos/toolchain-macos9/rust/build/aarch64-apple-darwin/stage2-tools-bin/rust-analyzer-proc-macro-srv",
+    "rust-analyzer.cargo.path": "/Users/kirk/repos/toolchain-macos9/rust/build/aarch64-apple-darwin/stage2-tools-bin/cargo",
+    "rust-analyzer.procMacro.enable": true,
+    "rust-analyzer.cargo.sysroot": "/Users/kirk/repos/toolchain-macos9/rust/build/aarch64-apple-darwin/stage2",
+    "rust-analyzer.cargo.target": null,
+    "rust-analyzer.check.allTargets": false,
+    "rust-analyzer.check.targets": []
+}

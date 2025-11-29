@@ -110,6 +110,7 @@ checksum = "34080505efa8e45a4b816c349525ebe327ceaa8559756f0356cba97ef3bf7432"
 name = "mac-toolbox"
 version = "0.1.0"
 dependencies = [
+ "mac-toolbox-macros",
  "mac-toolbox-sys",
 ]
 

@@ -3,14 +3,12 @@
 //! This demonstrates using the standard alloc::vec::Vec with the
 //! automatically-injected global allocator from #[cfm_main].
 //!
-//! Build with: just build-alloc-app examples/vec_alloc_test.rs
+//! Build with: cargo build --example vec_alloc_test --release
 
 #![no_std]
 #![no_main]
 
 extern crate alloc;
-extern crate mac_toolbox;
-extern crate mac_toolbox_macros;
 
 use alloc::vec::Vec;
 use mac_toolbox::{beep, delay};

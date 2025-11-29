@@ -9,8 +9,9 @@ license = "MIT OR Apache-2.0"
 crate-type = ["rlib"]
 
 [features]
-# When cross-compiling with rustc directly, use pre-generated bindings
-pregenerated = []
+default = []
+# Enable bindgen for regenerating bindings (requires custom LLVM/clang)
+bindgen = ["dep:bindgen"]
 
 [build-dependencies]
-bindgen = "0.70"
+bindgen = { version = "0.70", optional = true }
