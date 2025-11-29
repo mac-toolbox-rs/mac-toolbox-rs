@@ -1,0 +1,12 @@
+[package]
+name = "mac-toolbox"
+version = "0.1.0"
+edition = "2021"
+description = "Rust runtime and bindings for PowerPC Classic Mac OS (System 7-9)"
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+mac-toolbox-sys = { path = "../mac-toolbox-sys" }

@@ -1,0 +1,3 @@
+[workspace]
+members = ["mac-toolbox", "mac-toolbox-macros", "mac-toolbox-sys"]
+resolver = "2"

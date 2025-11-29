@@ -1,0 +1,91 @@
+//! Global allocator using Mac OS Memory Manager
+//!
+//! This module provides a `GlobalAlloc` implementation that uses the Classic Mac OS
+//! Memory Manager (`NewPtr`/`DisposePtr`) for heap allocation.
+//!
+//! # Usage
+//!
+//! ```rust,ignore
+//! #![no_std]
+//! #![no_main]
+//!
+//! extern crate alloc;
+//! use mac_toolbox::MacAllocator;
+//!
+//! #[global_allocator]
+//! static ALLOCATOR: MacAllocator = MacAllocator;
+//!
+//! use alloc::vec::Vec;
+//!
+//! #[cfm_main]
+//! fn main() {
+//!     let mut v = Vec::new();
+//!     v.push(1);
+//! }
+//! ```
+
+use core::alloc::{GlobalAlloc, Layout};
+
+/// Global allocator using Mac OS Memory Manager.
+///
+/// Uses `NewPtr` for allocation and `DisposePtr` for deallocation.
+/// The Memory Manager guarantees 4-byte (word) alignment on PowerPC.
+/// For higher alignment requirements, this allocator over-allocates
+/// and stores the original pointer in metadata.
+pub struct MacAllocator;
+
+unsafe impl GlobalAlloc for MacAllocator {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        // NewPtr guarantees 4-byte alignment (word-aligned on PPC)
+        // For higher alignment, we allocate extra and align manually
+        if layout.align() <= 4 {
+            mac_toolbox_sys::NewPtr(layout.size() as mac_toolbox_sys::Size) as *mut u8
+        } else {
+            // Allocate extra space: size + align + sizeof(usize) for metadata
+            let total = layout.size() + layout.align() + core::mem::size_of::<usize>();
+            let raw = mac_toolbox_sys::NewPtr(total as mac_toolbox_sys::Size) as *mut u8;
+            if raw.is_null() {
+                return core::ptr::null_mut();
+            }
+            // Align the pointer, store original before aligned region
+            let aligned = align_ptr(raw, layout.align());
+            // Store original pointer just before aligned region
+            let meta = (aligned as *mut usize).sub(1);
+            meta.write(raw as usize);
+            aligned
+        }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        let raw = if layout.align() <= 4 {
+            ptr
+        } else {
+            // Recover original pointer from metadata
+            let meta = (ptr as *mut usize).sub(1);
+            (*meta) as *mut u8
+        };
+        mac_toolbox_sys::DisposePtr(raw as mac_toolbox_sys::Ptr);
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        if layout.align() <= 4 {
+            mac_toolbox_sys::NewPtrClear(layout.size() as mac_toolbox_sys::Size) as *mut u8
+        } else {
+            // Fall back to alloc + memset for aligned allocations
+            let ptr = self.alloc(layout);
+            if !ptr.is_null() {
+                core::ptr::write_bytes(ptr, 0, layout.size());
+            }
+            ptr
+        }
+    }
+}
+
+/// Align a pointer to the specified alignment, leaving space for metadata.
+fn align_ptr(ptr: *mut u8, align: usize) -> *mut u8 {
+    let addr = ptr as usize;
+    // Reserve space for metadata (one usize before aligned region)
+    let with_meta = addr + core::mem::size_of::<usize>();
+    let aligned = (with_meta + align - 1) & !(align - 1);
+    aligned as *mut u8
+}
