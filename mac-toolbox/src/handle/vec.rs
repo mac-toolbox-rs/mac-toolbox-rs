@@ -35,13 +35,15 @@ use super::raw::{HandleError, RawHandle};
 /// v.extend(0..100)?;
 /// v.extend_from_slice(&[200, 201, 202])?;
 ///
-/// // For multiple mutations without resizing, reserve then lock
-/// v.reserve(50)?;
+/// // For batched operations, lock_mut() keeps the handle locked
+/// // and auto-grows on push (temporarily unlocks during resize)
 /// {
 ///     let mut guard = v.lock_mut();
 ///     for i in 0..50 {
-///         guard.push(i);  // Won't panic, we have capacity
+///         guard.push(i);  // Auto-grows if needed, panics on OOM
 ///     }
+///     // Or use try_push for fallible operations:
+///     guard.try_push(999)?;
 /// }
 /// ```
 pub struct HVec<T> {
@@ -71,68 +73,44 @@ impl<T> HVec<T> {
         })
     }
 
-    /// Create a new empty HVec with the given capacity, returning it already locked.
+    /// Create a builder for constructing an `HVec` with pre-allocated capacity.
     ///
-    /// This is useful for initialization patterns where you need to populate
-    /// the vector immediately after allocation, avoiding a separate lock call.
-    ///
-    /// Returns the vector and a raw pointer to the data. The caller is responsible
-    /// for unlocking the vector when done (by calling `unlock()` on the `HVec`).
+    /// The handle is locked during construction, ensuring stable memory for
+    /// initialization. Use `push()` to add elements, then call `finish()` to
+    /// get the completed `HVec`.
     ///
     /// # Example
     ///
     /// ```rust,ignore
-    /// let (mut v, ptr) = HVec::<u32>::with_capacity_locked(3)?;
-    /// unsafe {
-    ///     ptr::write(ptr, 1);
-    ///     ptr::write(ptr.add(1), 2);
-    ///     ptr::write(ptr.add(2), 3);
-    /// }
-    /// v.set_len(3);
-    /// v.unlock();
+    /// let mut builder = HVec::<u32>::builder(3)?;
+    /// builder.push(1);
+    /// builder.push(2);
+    /// builder.push(3);
+    /// let v = builder.finish();
     /// ```
     #[inline]
-    pub fn with_capacity_locked(capacity: usize) -> Result<(Self, *mut T), HandleError> {
+    pub fn builder(capacity: usize) -> Result<HVecBuilder<T>, HandleError> {
         let size = capacity
             .checked_mul(mem::size_of::<T>())
             .unwrap_or(usize::MAX);
         let (raw, ptr) = RawHandle::new_clear_locked(size)?;
 
-        Ok((
-            HVec {
+        Ok(HVecBuilder {
+            vec: HVec {
                 raw,
                 len: Cell::new(0),
                 _marker: PhantomData,
             },
-            ptr as *mut T,
-        ))
+            ptr: ptr as *mut T,
+            len: 0,
+            capacity,
+        })
     }
 
     /// Create a new empty HVec with default capacity.
     #[inline]
     pub fn new() -> Result<Self, HandleError> {
         Self::with_capacity(Self::DEFAULT_CAPACITY)
-    }
-
-    /// Set the length of the vector.
-    ///
-    /// # Safety
-    ///
-    /// This is safe because setting len to a value beyond initialized elements
-    /// only matters when accessing them, which requires locking. However, the
-    /// caller must ensure elements are properly initialized before accessing.
-    #[inline]
-    pub fn set_len(&self, len: usize) {
-        self.len.set(len);
-    }
-
-    /// Unlock the handle.
-    ///
-    /// This is typically called automatically when guards are dropped, but
-    /// can be called manually for handles created with `with_capacity_locked`.
-    #[inline]
-    pub fn unlock(&self) {
-        self.raw.unlock();
     }
 
     /// Returns the number of elements in the vector.
@@ -206,12 +184,27 @@ impl<T> HVec<T> {
 
     /// Push an element onto the vector.
     ///
-    /// Returns `Ok(())` on success, or an error if reallocation fails.
+    /// # Panics
+    ///
+    /// Panics if memory allocation fails. Use `try_push` for a fallible version.
     ///
     /// Note: For multiple push operations, consider using `lock_mut()` to get
     /// a guard and calling `push()` on it to avoid repeated lock/unlock cycles.
     #[inline]
-    pub fn push(&mut self, value: T) -> Result<(), HandleError> {
+    pub fn push(&mut self, value: T) {
+        if let Err(e) = self.try_push(value) {
+            panic!("HVec::push failed: {e:?}");
+        }
+    }
+
+    /// Try to push an element onto the vector.
+    ///
+    /// Returns `Ok(())` on success, or an error if reallocation fails.
+    ///
+    /// Note: For multiple push operations, consider using `lock_mut()` to get
+    /// a guard and calling `try_push()` on it to avoid repeated lock/unlock cycles.
+    #[inline]
+    pub fn try_push(&mut self, value: T) -> Result<(), HandleError> {
         let len = self.len.get();
         if len >= self.capacity() {
             self.grow()?;
@@ -494,6 +487,136 @@ impl<T> Drop for HVec<T> {
 
 unsafe impl<T: Send> Send for HVec<T> {}
 
+// ============================================================================
+// HVecBuilder - Safe initialization pattern
+// ============================================================================
+
+/// A builder for constructing an `HVec` with pre-allocated capacity.
+///
+/// The handle is locked during construction, ensuring stable memory for
+/// initialization. When `finish()` is called, the builder is consumed,
+/// the handle is unlocked, and the `HVec` is returned.
+///
+/// This provides a safe alternative to manual pointer manipulation during
+/// vector initialization.
+///
+/// # Example
+///
+/// ```rust,ignore
+/// // Create a builder with capacity for 3 elements
+/// let mut builder = HVec::<u32>::builder(3)?;
+/// builder.push(1);
+/// builder.push(2);
+/// builder.push(3);
+/// let v = builder.finish();
+///
+/// // Or use the hvec! macro which uses HVecBuilder internally
+/// let v = hvec![1, 2, 3]?;
+/// ```
+pub struct HVecBuilder<T> {
+    vec: HVec<T>,
+    ptr: *mut T,
+    len: usize,
+    capacity: usize,
+}
+
+impl<T> HVecBuilder<T> {
+    /// Push an element onto the builder.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the builder is at capacity. The builder has fixed capacity
+    /// set at creation time and cannot grow.
+    #[inline]
+    pub fn push(&mut self, value: T) {
+        assert!(
+            self.len < self.capacity,
+            "HVecBuilder::push: at capacity (len={}, cap={})",
+            self.len,
+            self.capacity
+        );
+        unsafe {
+            ptr::write(self.ptr.add(self.len), value);
+        }
+        self.len += 1;
+    }
+
+    /// Try to push an element onto the builder.
+    ///
+    /// Returns `Err(value)` if the builder is at capacity.
+    #[inline]
+    pub fn try_push(&mut self, value: T) -> Result<(), T> {
+        if self.len >= self.capacity {
+            return Err(value);
+        }
+        unsafe {
+            ptr::write(self.ptr.add(self.len), value);
+        }
+        self.len += 1;
+        Ok(())
+    }
+
+    /// Returns the number of elements in the builder.
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    /// Returns true if the builder contains no elements.
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Returns the capacity of the builder.
+    #[inline]
+    pub fn capacity(&self) -> usize {
+        self.capacity
+    }
+
+    /// Returns the remaining capacity (how many more elements can be pushed).
+    #[inline]
+    pub fn remaining(&self) -> usize {
+        self.capacity - self.len
+    }
+
+    /// Consume the builder and return the finished `HVec`.
+    ///
+    /// The handle is unlocked and the vector is ready for use.
+    #[inline]
+    pub fn finish(self) -> HVec<T> {
+        // Update the length in the HVec
+        self.vec.len.set(self.len);
+        // Unlock the handle
+        self.vec.raw.unlock();
+        // Return the HVec (we need to prevent Drop from running)
+        // Use ManuallyDrop to take ownership without dropping
+        let vec = unsafe { ptr::read(&self.vec) };
+        mem::forget(self);
+        vec
+    }
+}
+
+impl<T> Drop for HVecBuilder<T> {
+    #[inline]
+    fn drop(&mut self) {
+        // Drop any initialized elements
+        for i in 0..self.len {
+            unsafe {
+                ptr::drop_in_place(self.ptr.add(i));
+            }
+        }
+        // Unlock the handle (HVec::drop will dispose it)
+        self.vec.raw.unlock();
+        // Note: HVec::drop will run after this, but len is 0 so it won't
+        // try to drop elements again
+    }
+}
+
+// ============================================================================
+// HVecRef - Immutable locked access
+// ============================================================================
+
 /// An immutable reference to locked HVec data.
 ///
 /// This is similar to `Ref` from `RefCell`. When this guard is dropped,
@@ -623,32 +746,81 @@ impl<'a, T> HVecRefMut<'a, T> {
 
     /// Push an element onto the vector.
     ///
+    /// If the vector is at capacity, this will automatically grow the handle.
+    /// The handle is temporarily unlocked during resize (allowing relocation),
+    /// then re-locked. The internal pointer is updated after resize.
+    ///
     /// # Panics
     ///
-    /// Panics if the vector is at capacity. Use `try_push` for a fallible version,
-    /// or ensure sufficient capacity with `HVec::reserve` before locking.
+    /// Panics if memory allocation fails. Use `try_push` for a fallible version.
     #[inline]
     pub fn push(&mut self, value: T) {
-        if self.try_push(value).is_err() {
-            panic!("HVecRefMut::push failed: at capacity (cannot resize while locked)");
+        if let Err(e) = self.try_push(value) {
+            panic!("HVecRefMut::push failed: {e:?}");
         }
     }
 
     /// Try to push an element onto the vector.
     ///
-    /// Returns `Err(value)` if the vector is at capacity (cannot resize while locked).
+    /// If the vector is at capacity, this will automatically grow the handle.
+    /// The handle is temporarily unlocked during resize (allowing relocation),
+    /// then re-locked. The internal pointer is updated after resize.
+    ///
+    /// Returns `Err(HandleError)` if memory allocation fails.
     #[inline]
-    pub fn try_push(&mut self, value: T) -> Result<(), T> {
+    pub fn try_push(&mut self, value: T) -> Result<(), HandleError> {
         let len = self.vec.len.get();
-        let cap = self.capacity();
-        if len >= cap {
-            return Err(value);
+        if len >= self.vec.capacity() {
+            // Unlock, grow, re-lock, update our pointer
+            self.vec.raw.unlock();
+            self.vec.grow()?;
+            self.ptr = self.vec.raw.lock() as *mut T;
         }
 
         unsafe {
             ptr::write(self.ptr.add(len), value);
         }
         self.vec.len.set(len + 1);
+        Ok(())
+    }
+
+    /// Reserve capacity for at least `additional` more elements.
+    ///
+    /// If the vector needs to grow, the handle is temporarily unlocked during
+    /// resize (allowing relocation), then re-locked. The internal pointer is
+    /// updated after resize.
+    ///
+    /// # Panics
+    ///
+    /// Panics if memory allocation fails. Use `try_reserve` for a fallible version.
+    #[inline]
+    pub fn reserve(&mut self, additional: usize) {
+        if let Err(e) = self.try_reserve(additional) {
+            panic!("HVecRefMut::reserve failed: {e:?}");
+        }
+    }
+
+    /// Try to reserve capacity for at least `additional` more elements.
+    ///
+    /// If the vector needs to grow, the handle is temporarily unlocked during
+    /// resize (allowing relocation), then re-locked. The internal pointer is
+    /// updated after resize.
+    ///
+    /// Returns `Err(HandleError)` if memory allocation fails.
+    #[inline]
+    pub fn try_reserve(&mut self, additional: usize) -> Result<(), HandleError> {
+        let len = self.vec.len.get();
+        let required = len
+            .checked_add(additional)
+            .ok_or(HandleError::OutOfMemory)?;
+        if required <= self.vec.capacity() {
+            return Ok(());
+        }
+
+        // Unlock, reserve, re-lock, update our pointer
+        self.vec.raw.unlock();
+        self.vec.reserve(additional)?;
+        self.ptr = self.vec.raw.lock() as *mut T;
         Ok(())
     }
 
@@ -752,6 +924,254 @@ impl<T> Drop for HVecRefMut<'_, T> {
     }
 }
 
+// ============================================================================
+// IntoIterator implementations
+// ============================================================================
+
+/// An owning iterator over the elements of an `HVec`.
+///
+/// This struct is created by the `into_iter` method on `HVec`.
+/// The handle remains locked for the duration of iteration.
+pub struct HVecIntoIter<T> {
+    vec: HVec<T>,
+    ptr: *mut T,
+    index: usize,
+    len: usize,
+}
+
+impl<T> Iterator for HVecIntoIter<T> {
+    type Item = T;
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.index >= self.len {
+            return None;
+        }
+        let value = unsafe { ptr::read(self.ptr.add(self.index)) };
+        self.index += 1;
+        Some(value)
+    }
+
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let remaining = self.len - self.index;
+        (remaining, Some(remaining))
+    }
+}
+
+impl<T> ExactSizeIterator for HVecIntoIter<T> {}
+
+impl<T> Drop for HVecIntoIter<T> {
+    #[inline]
+    fn drop(&mut self) {
+        // Drop remaining elements that weren't consumed
+        for i in self.index..self.len {
+            unsafe {
+                ptr::drop_in_place(self.ptr.add(i));
+            }
+        }
+        // Mark all elements as consumed so HVec::drop doesn't double-drop
+        self.vec.len.set(0);
+        // Unlock the handle
+        self.vec.raw.unlock();
+        // HVec::drop will dispose the handle
+    }
+}
+
+impl<T> IntoIterator for HVec<T> {
+    type Item = T;
+    type IntoIter = HVecIntoIter<T>;
+
+    /// Consumes the `HVec` and returns an iterator over its elements.
+    ///
+    /// The handle is locked for the duration of iteration and unlocked when
+    /// the iterator is dropped.
+    ///
+    /// # Example
+    ///
+    /// ```rust,ignore
+    /// let v = hvec![1, 2, 3]?;
+    /// for val in v {
+    ///     // val is owned
+    /// }
+    /// // v is consumed
+    /// ```
+    #[inline]
+    fn into_iter(self) -> Self::IntoIter {
+        let len = self.len.get();
+        let ptr = self.raw.lock() as *mut T;
+        HVecIntoIter {
+            vec: self,
+            ptr,
+            index: 0,
+            len,
+        }
+    }
+}
+
+/// A borrowing iterator that locks the `HVec` for the duration of iteration.
+///
+/// This struct is created by calling `into_iter` on `&HVec<T>`.
+pub struct HVecIter<'a, T> {
+    guard: HVecRef<'a, T>,
+    index: usize,
+}
+
+impl<'a, T> Iterator for HVecIter<'a, T> {
+    type Item = &'a T;
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        let len = self.guard.vec.len.get();
+        if self.index >= len {
+            return None;
+        }
+        let value = unsafe { &*self.guard.ptr.add(self.index) };
+        self.index += 1;
+        Some(value)
+    }
+
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let remaining = self.guard.vec.len.get() - self.index;
+        (remaining, Some(remaining))
+    }
+}
+
+impl<T> ExactSizeIterator for HVecIter<'_, T> {}
+
+impl<'a, T> IntoIterator for &'a HVec<T> {
+    type Item = &'a T;
+    type IntoIter = HVecIter<'a, T>;
+
+    /// Creates an iterator that locks the `HVec` and yields references to elements.
+    ///
+    /// The handle is locked when the iterator is created and unlocked when dropped.
+    ///
+    /// # Example
+    ///
+    /// ```rust,ignore
+    /// let v = hvec![1, 2, 3]?;
+    /// for val in &v {
+    ///     // val is &i32
+    /// }
+    /// // v is still valid
+    /// ```
+    #[inline]
+    fn into_iter(self) -> Self::IntoIter {
+        HVecIter {
+            guard: self.lock(),
+            index: 0,
+        }
+    }
+}
+
+/// A mutable borrowing iterator that locks the `HVec` for the duration of iteration.
+///
+/// This struct is created by calling `into_iter` on `&mut HVec<T>`.
+pub struct HVecIterMut<'a, T> {
+    guard: HVecRefMut<'a, T>,
+    index: usize,
+}
+
+impl<'a, T> Iterator for HVecIterMut<'a, T> {
+    type Item = &'a mut T;
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        let len = self.guard.vec.len.get();
+        if self.index >= len {
+            return None;
+        }
+        // Safety: we have exclusive access via HVecRefMut, and each index is only
+        // returned once, so we can safely create a mutable reference with 'a lifetime
+        let value = unsafe { &mut *self.guard.ptr.add(self.index) };
+        self.index += 1;
+        Some(value)
+    }
+
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let remaining = self.guard.vec.len.get() - self.index;
+        (remaining, Some(remaining))
+    }
+}
+
+impl<T> ExactSizeIterator for HVecIterMut<'_, T> {}
+
+// IntoIterator for the guard types (allows `for x in hv.lock()`)
+
+impl<'a, T> IntoIterator for HVecRef<'a, T> {
+    type Item = &'a T;
+    type IntoIter = HVecIter<'a, T>;
+
+    /// Converts an `HVecRef` into an iterator.
+    ///
+    /// # Example
+    ///
+    /// ```rust,ignore
+    /// let v = hvec![1, 2, 3]?;
+    /// for val in v.lock() {
+    ///     // val is &i32
+    /// }
+    /// ```
+    #[inline]
+    fn into_iter(self) -> Self::IntoIter {
+        HVecIter {
+            guard: self,
+            index: 0,
+        }
+    }
+}
+
+impl<'a, T> IntoIterator for HVecRefMut<'a, T> {
+    type Item = &'a mut T;
+    type IntoIter = HVecIterMut<'a, T>;
+
+    /// Converts an `HVecRefMut` into an iterator.
+    ///
+    /// # Example
+    ///
+    /// ```rust,ignore
+    /// let mut v = hvec![1, 2, 3]?;
+    /// for val in v.lock_mut() {
+    ///     *val *= 2;
+    /// }
+    /// ```
+    #[inline]
+    fn into_iter(self) -> Self::IntoIter {
+        HVecIterMut {
+            guard: self,
+            index: 0,
+        }
+    }
+}
+
+impl<'a, T> IntoIterator for &'a mut HVec<T> {
+    type Item = &'a mut T;
+    type IntoIter = HVecIterMut<'a, T>;
+
+    /// Creates an iterator that locks the `HVec` and yields mutable references to elements.
+    ///
+    /// The handle is locked when the iterator is created and unlocked when dropped.
+    ///
+    /// # Example
+    ///
+    /// ```rust,ignore
+    /// let mut v = hvec![1, 2, 3]?;
+    /// for val in &mut v {
+    ///     *val *= 2;
+    /// }
+    /// ```
+    #[inline]
+    fn into_iter(self) -> Self::IntoIter {
+        HVecIterMut {
+            guard: self.lock_mut(),
+            index: 0,
+        }
+    }
+}
+
 /// Creates an [`HVec`] containing the given elements.
 ///
 /// This macro provides convenient syntax for creating handle-based vectors,
@@ -764,27 +1184,30 @@ impl<T> Drop for HVecRefMut<'_, T> {
 ///
 /// Create an empty `HVec`:
 /// ```rust,ignore
-/// let v: HVec<i32> = hvec![]?;
+/// let v: HVec<i32> = hvec![];
 /// ```
 ///
 /// Create an `HVec` with elements:
 /// ```rust,ignore
-/// let v = hvec![1, 2, 3]?;
+/// let v = hvec![1, 2, 3];
 /// ```
 ///
 /// Create an `HVec` with a repeated value:
 /// ```rust,ignore
-/// let v = hvec![0u8; 100]?;  // 100 zeros
+/// let v = hvec![0u8; 100];  // 100 zeros
 /// ```
 ///
-/// # Errors
+/// # Panics
 ///
-/// Returns `Err(HandleError)` if memory allocation fails.
+/// Panics if memory allocation fails.
 #[macro_export]
 macro_rules! hvec {
     // Empty vector
     () => {
-        $crate::handle::HVec::new()
+        match $crate::handle::HVec::new() {
+            Ok(v) => v,
+            Err(e) => panic!("hvec!: allocation failed: {e:?}"),
+        }
     };
 
     // Repeated value: hvec![val; count]
@@ -792,16 +1215,15 @@ macro_rules! hvec {
         // Helper function to establish type inference from the element
         // Requires Copy because we need to duplicate the value for each slot
         #[inline(always)]
-        fn fill_hvec<T: Copy>(elem: T, count: usize) -> Result<$crate::handle::HVec<T>, $crate::handle::HandleError> {
-            let (v, ptr) = $crate::handle::HVec::<T>::with_capacity_locked(count)?;
-            for i in 0..count {
-                unsafe {
-                    core::ptr::write(ptr.add(i), elem);
-                }
+        fn fill_hvec<T: Copy>(elem: T, count: usize) -> $crate::handle::HVec<T> {
+            let mut builder = match $crate::handle::HVec::<T>::builder(count) {
+                Ok(b) => b,
+                Err(e) => panic!("hvec!: allocation failed: {e:?}"),
+            };
+            for _ in 0..count {
+                builder.push(elem);
             }
-            v.set_len(count);
-            v.unlock();
-            Ok(v)
+            builder.finish()
         }
         fill_hvec($elem, $count)
     }};
@@ -810,18 +1232,13 @@ macro_rules! hvec {
     ($($elem:expr),+ $(,)?) => {{
         let elems = [$($elem),+];
         let count = elems.len();
-        // Allocate and get the handle already locked
-        match $crate::handle::HVec::with_capacity_locked(count) {
-            Ok((v, ptr)) => {
-                // Copy all elements while locked
-                unsafe {
-                    core::ptr::copy_nonoverlapping(elems.as_ptr(), ptr, count);
-                }
-                v.set_len(count);
-                v.unlock();
-                Ok(v)
-            }
-            Err(e) => Err(e),
+        let mut builder = match $crate::handle::HVec::builder(count) {
+            Ok(b) => b,
+            Err(e) => panic!("hvec!: allocation failed: {e:?}"),
+        };
+        for elem in elems {
+            builder.push(elem);
         }
+        builder.finish()
     }};
 }

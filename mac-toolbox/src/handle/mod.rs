@@ -57,4 +57,4 @@ mod vec;
 
 pub use self::raw::{AllocStrategy, HandleError, HandleFlags, HandleState, RawHandle};
 pub use self::typed::{Handle, HandleRef, HandleRefMut};
-pub use self::vec::{HVec, HVecRef, HVecRefMut};
+pub use self::vec::{HVec, HVecBuilder, HVecIntoIter, HVecIter, HVecIterMut, HVecRef, HVecRefMut};

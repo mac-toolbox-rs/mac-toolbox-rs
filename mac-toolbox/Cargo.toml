@@ -32,3 +32,6 @@ name = "alloc_test"
 
 [[example]]
 name = "handle_compare"
+
+[[example]]
+name = "relocation_test"

@@ -14,12 +14,19 @@ use mac_toolbox_macros::cfm_main;
 #[cfm_main]
 fn main() {
     // Test HVec allocation using hvec! macro
-    if let Ok(hv) = hvec![1i32, 2, 3] {
-        // Beep once per element to confirm it worked
-        let guard = hv.lock();
-        for _ in guard.iter() {
-            beep(5);
-            delay(30);
-        }
+    let mut v = hvec![1u32, 2, 3];
+    // Beep once per element to confirm it worked
+    for i in &v {
+        beep(5);
+        delay(30 * i);
+    }
+
+    v.push(3);
+
+    {
+        let mut guard = v.lock_mut();
+        let slice = &mut *guard;
+        slice[0] = 42;
+        guard.push(123);
     }
 }
