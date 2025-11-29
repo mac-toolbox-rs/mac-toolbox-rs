@@ -17,14 +17,14 @@
 //!
 //! - [`RawHandle`]: Low-level untyped handle wrapper for direct Toolbox interop
 //! - [`Handle<T>`]: Type-safe handle for a single value
-//! - [`HVec<T>`]: Growable array using handle-based storage
-//! - [`hvec!`](crate::hvec): Macro for convenient `HVec` construction
+//! - [`Hrc<T>`]: Reference-counted handle for shared ownership
+//!
+//! For collection types (`HVec`, `HHashMap`, `HString`), see [`crate::collections`].
 //!
 //! # Safety
 //!
 //! Handles must be locked before their contents can be accessed. The guard types
-//! (`HandleRef`, `HVecRef`) lock the handle and unlock it when dropped,
-//! similar to mutex guards.
+//! (`HandleRef`) lock the handle and unlock it when dropped, similar to mutex guards.
 //!
 //! # Example
 //!
@@ -52,9 +52,9 @@
 //! ```
 
 mod raw;
+mod rc;
 mod typed;
-mod vec;
 
 pub use self::raw::{AllocStrategy, HandleError, HandleFlags, HandleState, RawHandle};
+pub use self::rc::{Hrc, HrcRef};
 pub use self::typed::{Handle, HandleRef, HandleRefMut};
-pub use self::vec::{HVec, HVecBuilder, HVecIntoIter, HVecIter, HVecIterMut, HVecRef, HVecRefMut};

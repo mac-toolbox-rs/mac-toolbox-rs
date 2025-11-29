@@ -1,7 +1,7 @@
 //! Test using standard Vec with the default global allocator
 //!
 //! This demonstrates using the standard alloc::vec::Vec with the
-//! automatically-injected global allocator from #[cfm_main].
+//! automatically-injected global allocator from #[mac_main].
 //!
 //! Build with: cargo build --example vec_alloc_test --release
 
@@ -11,10 +11,10 @@
 extern crate alloc;
 
 use alloc::vec::Vec;
-use mac_toolbox::{beep, delay};
-use mac_toolbox_macros::cfm_main;
+use mac_toolbox::{sys_beep, delay};
+use mac_toolbox_macros::mac_main;
 
-#[cfm_main]
+#[mac_main]
 fn main() {
     // Create a Vec using the global allocator
     let mut v: Vec<i32> = Vec::new();
@@ -24,7 +24,7 @@ fn main() {
 
     // Beep once per element to confirm it worked
     for _ in &v {
-        beep(5);
+        sys_beep(5);
         delay(30);
     }
 }

@@ -14,6 +14,8 @@ pub enum HandleError {
     InvalidHandle,
     /// Size mismatch during operation
     SizeMismatch,
+    /// Invalid parameter passed to a function
+    InvalidParameter,
     /// Unknown Memory Manager error
     Unknown(i16),
 }
@@ -149,30 +151,72 @@ pub struct RawHandle {
 
 impl RawHandle {
     /// Allocate a new handle with the given size in the application heap.
+    ///
+    /// # Panics
+    ///
+    /// Panics if memory allocation fails. Use [`try_new`](Self::try_new) for a fallible version.
     #[inline]
-    pub fn new(size: usize) -> Result<Self, HandleError> {
-        Self::new_with_strategy(size, false, AllocStrategy::Application)
+    pub fn new(size: usize) -> Self {
+        Self::try_new(size).expect("RawHandle::new: allocation failed")
+    }
+
+    /// Try to allocate a new handle with the given size in the application heap.
+    ///
+    /// Returns `Err` if memory allocation fails.
+    #[inline]
+    pub fn try_new(size: usize) -> Result<Self, HandleError> {
+        Self::try_new_with_strategy(size, false, AllocStrategy::Application)
     }
 
     /// Allocate a new zero-filled handle in the application heap.
+    ///
+    /// # Panics
+    ///
+    /// Panics if memory allocation fails. Use [`try_new_clear`](Self::try_new_clear) for a fallible version.
     #[inline]
-    pub fn new_clear(size: usize) -> Result<Self, HandleError> {
-        Self::new_with_strategy(size, true, AllocStrategy::Application)
+    pub fn new_clear(size: usize) -> Self {
+        Self::try_new_clear(size).expect("RawHandle::new_clear: allocation failed")
+    }
+
+    /// Try to allocate a new zero-filled handle in the application heap.
+    #[inline]
+    pub fn try_new_clear(size: usize) -> Result<Self, HandleError> {
+        Self::try_new_with_strategy(size, true, AllocStrategy::Application)
     }
 
     /// Allocate a new handle in the system heap.
     ///
     /// System heap handles persist across application launches and are shared
     /// by all applications. Use sparingly as the system heap is a limited resource.
+    ///
+    /// # Panics
+    ///
+    /// Panics if memory allocation fails. Use [`try_new_sys`](Self::try_new_sys) for a fallible version.
     #[inline]
-    pub fn new_sys(size: usize) -> Result<Self, HandleError> {
-        Self::new_with_strategy(size, false, AllocStrategy::System)
+    pub fn new_sys(size: usize) -> Self {
+        Self::try_new_sys(size).expect("RawHandle::new_sys: allocation failed")
+    }
+
+    /// Try to allocate a new handle in the system heap.
+    #[inline]
+    pub fn try_new_sys(size: usize) -> Result<Self, HandleError> {
+        Self::try_new_with_strategy(size, false, AllocStrategy::System)
     }
 
     /// Allocate a new zero-filled handle in the system heap.
+    ///
+    /// # Panics
+    ///
+    /// Panics if memory allocation fails.
     #[inline]
-    pub fn new_sys_clear(size: usize) -> Result<Self, HandleError> {
-        Self::new_with_strategy(size, true, AllocStrategy::System)
+    pub fn new_sys_clear(size: usize) -> Self {
+        Self::try_new_sys_clear(size).expect("RawHandle::new_sys_clear: allocation failed")
+    }
+
+    /// Try to allocate a new zero-filled handle in the system heap.
+    #[inline]
+    pub fn try_new_sys_clear(size: usize) -> Result<Self, HandleError> {
+        Self::try_new_with_strategy(size, true, AllocStrategy::System)
     }
 
     /// Allocate a new handle from temporary memory.
@@ -183,9 +227,19 @@ impl RawHandle {
     ///
     /// # Note
     /// Temporary handles must be disposed before the application quits.
+    ///
+    /// # Panics
+    ///
+    /// Panics if memory allocation fails. Use [`try_new_temp`](Self::try_new_temp) for a fallible version.
     #[inline]
-    pub fn new_temp(size: usize) -> Result<Self, HandleError> {
-        Self::new_with_strategy(size, false, AllocStrategy::Temporary)
+    pub fn new_temp(size: usize) -> Self {
+        Self::try_new_temp(size).expect("RawHandle::new_temp: allocation failed")
+    }
+
+    /// Try to allocate a new handle from temporary memory.
+    #[inline]
+    pub fn try_new_temp(size: usize) -> Result<Self, HandleError> {
+        Self::try_new_with_strategy(size, false, AllocStrategy::Temporary)
     }
 
     /// Allocate a new handle and return it already locked.
@@ -196,10 +250,14 @@ impl RawHandle {
     /// Returns the handle and a pointer to the locked data. The caller is
     /// responsible for unlocking the handle when done.
     ///
+    /// # Panics
+    ///
+    /// Panics if memory allocation fails. Use [`try_new_locked`](Self::try_new_locked) for a fallible version.
+    ///
     /// # Example
     ///
     /// ```rust,ignore
-    /// let (handle, ptr) = RawHandle::new_locked(100)?;
+    /// let (handle, ptr) = RawHandle::new_locked(100);
     /// unsafe {
     ///     // Write data...
     ///     core::ptr::write(ptr as *mut u32, 42);
@@ -207,31 +265,73 @@ impl RawHandle {
     /// handle.unlock();
     /// ```
     #[inline]
-    pub fn new_locked(size: usize) -> Result<(Self, *mut u8), HandleError> {
-        Self::new_locked_with_strategy(size, false, AllocStrategy::Application)
+    pub fn new_locked(size: usize) -> (Self, *mut u8) {
+        Self::try_new_locked(size).expect("RawHandle::new_locked: allocation failed")
+    }
+
+    /// Try to allocate a new handle and return it already locked.
+    #[inline]
+    pub fn try_new_locked(size: usize) -> Result<(Self, *mut u8), HandleError> {
+        Self::try_new_locked_with_strategy(size, false, AllocStrategy::Application)
     }
 
     /// Allocate a new zero-filled handle and return it already locked.
+    ///
+    /// # Panics
+    ///
+    /// Panics if memory allocation fails.
     #[inline]
-    pub fn new_clear_locked(size: usize) -> Result<(Self, *mut u8), HandleError> {
-        Self::new_locked_with_strategy(size, true, AllocStrategy::Application)
+    pub fn new_clear_locked(size: usize) -> (Self, *mut u8) {
+        Self::try_new_clear_locked(size).expect("RawHandle::new_clear_locked: allocation failed")
+    }
+
+    /// Try to allocate a new zero-filled handle and return it already locked.
+    #[inline]
+    pub fn try_new_clear_locked(size: usize) -> Result<(Self, *mut u8), HandleError> {
+        Self::try_new_locked_with_strategy(size, true, AllocStrategy::Application)
     }
 
     /// Allocate a new handle with the specified strategy and return it already locked.
+    ///
+    /// # Panics
+    ///
+    /// Panics if memory allocation fails.
     #[inline]
     pub fn new_locked_with_strategy(
         size: usize,
         clear: bool,
         strategy: AllocStrategy,
+    ) -> (Self, *mut u8) {
+        Self::try_new_locked_with_strategy(size, clear, strategy)
+            .expect("RawHandle::new_locked_with_strategy: allocation failed")
+    }
+
+    /// Try to allocate a new handle with the specified strategy and return it already locked.
+    #[inline]
+    pub fn try_new_locked_with_strategy(
+        size: usize,
+        clear: bool,
+        strategy: AllocStrategy,
     ) -> Result<(Self, *mut u8), HandleError> {
-        let handle = Self::new_with_strategy(size, clear, strategy)?;
+        let handle = Self::try_new_with_strategy(size, clear, strategy)?;
         let ptr = handle.lock();
         Ok((handle, ptr))
     }
 
     /// Allocate a new handle with the specified allocation strategy.
+    ///
+    /// # Panics
+    ///
+    /// Panics if memory allocation fails.
     #[inline]
-    pub fn new_with_strategy(
+    pub fn new_with_strategy(size: usize, clear: bool, strategy: AllocStrategy) -> Self {
+        Self::try_new_with_strategy(size, clear, strategy)
+            .expect("RawHandle::new_with_strategy: allocation failed")
+    }
+
+    /// Try to allocate a new handle with the specified allocation strategy.
+    #[inline]
+    pub fn try_new_with_strategy(
         size: usize,
         clear: bool,
         strategy: AllocStrategy,

@@ -6,7 +6,7 @@ use core::mem;
 use core::ops::{Deref, DerefMut};
 use core::ptr;
 
-use super::raw::{HandleError, RawHandle};
+use crate::handle::{HandleError, RawHandle};
 
 /// A growable array stored in a relocatable handle.
 ///
@@ -16,13 +16,13 @@ use super::raw::{HandleError, RawHandle};
 /// # Example
 ///
 /// ```rust,ignore
-/// use mac_toolbox::handle::HVec;
+/// use mac_toolbox::collections::HVec;
 ///
 /// // Create a vector and push elements (each push locks/unlocks)
-/// let mut v = HVec::new()?;
-/// v.push(1)?;
-/// v.push(2)?;
-/// v.push(3)?;
+/// let mut v = HVec::new();
+/// v.push(1);
+/// v.push(2);
+/// v.push(3);
 ///
 /// // Read elements with immutable lock
 /// {
@@ -32,8 +32,8 @@ use super::raw::{HandleError, RawHandle};
 /// }
 ///
 /// // For batch operations, use extend() - handles resizing automatically
-/// v.extend(0..100)?;
-/// v.extend_from_slice(&[200, 201, 202])?;
+/// v.extend(0..100);
+/// v.extend_from_slice(&[200, 201, 202]);
 ///
 /// // For batched operations, lock_mut() keeps the handle locked
 /// // and auto-grows on push (temporarily unlocks during resize)
@@ -59,12 +59,22 @@ impl<T> HVec<T> {
     const DEFAULT_CAPACITY: usize = 4;
 
     /// Create a new empty HVec with the given initial capacity.
+    ///
+    /// # Panics
+    ///
+    /// Panics if memory allocation fails. Use [`try_with_capacity`](Self::try_with_capacity) for a fallible version.
     #[inline]
-    pub fn with_capacity(capacity: usize) -> Result<Self, HandleError> {
+    pub fn with_capacity(capacity: usize) -> Self {
+        Self::try_with_capacity(capacity).expect("HVec::with_capacity: allocation failed")
+    }
+
+    /// Try to create a new empty HVec with the given initial capacity.
+    #[inline]
+    pub fn try_with_capacity(capacity: usize) -> Result<Self, HandleError> {
         let size = capacity
             .checked_mul(mem::size_of::<T>())
             .unwrap_or(usize::MAX);
-        let raw = RawHandle::new_clear(size)?;
+        let raw = RawHandle::try_new_clear(size)?;
 
         Ok(HVec {
             raw,
@@ -79,21 +89,31 @@ impl<T> HVec<T> {
     /// initialization. Use `push()` to add elements, then call `finish()` to
     /// get the completed `HVec`.
     ///
+    /// # Panics
+    ///
+    /// Panics if memory allocation fails. Use [`try_builder`](Self::try_builder) for a fallible version.
+    ///
     /// # Example
     ///
     /// ```rust,ignore
-    /// let mut builder = HVec::<u32>::builder(3)?;
+    /// let mut builder = HVec::<u32>::builder(3);
     /// builder.push(1);
     /// builder.push(2);
     /// builder.push(3);
     /// let v = builder.finish();
     /// ```
     #[inline]
-    pub fn builder(capacity: usize) -> Result<HVecBuilder<T>, HandleError> {
+    pub fn builder(capacity: usize) -> HVecBuilder<T> {
+        Self::try_builder(capacity).expect("HVec::builder: allocation failed")
+    }
+
+    /// Try to create a builder for constructing an `HVec` with pre-allocated capacity.
+    #[inline]
+    pub fn try_builder(capacity: usize) -> Result<HVecBuilder<T>, HandleError> {
         let size = capacity
             .checked_mul(mem::size_of::<T>())
             .unwrap_or(usize::MAX);
-        let (raw, ptr) = RawHandle::new_clear_locked(size)?;
+        let (raw, ptr) = RawHandle::try_new_clear_locked(size)?;
 
         Ok(HVecBuilder {
             vec: HVec {
@@ -108,9 +128,19 @@ impl<T> HVec<T> {
     }
 
     /// Create a new empty HVec with default capacity.
+    ///
+    /// # Panics
+    ///
+    /// Panics if memory allocation fails. Use [`try_new`](Self::try_new) for a fallible version.
     #[inline]
-    pub fn new() -> Result<Self, HandleError> {
-        Self::with_capacity(Self::DEFAULT_CAPACITY)
+    pub fn new() -> Self {
+        Self::try_new().expect("HVec::new: allocation failed")
+    }
+
+    /// Try to create a new empty HVec with default capacity.
+    #[inline]
+    pub fn try_new() -> Result<Self, HandleError> {
+        Self::try_with_capacity(Self::DEFAULT_CAPACITY)
     }
 
     /// Returns the number of elements in the vector.
@@ -365,15 +395,29 @@ impl<T> HVec<T> {
     /// This is more efficient than calling `push()` repeatedly because it
     /// reserves all needed capacity upfront and only locks/unlocks once.
     ///
+    /// # Panics
+    ///
+    /// Panics if memory allocation fails. Use [`try_extend_from_slice`](Self::try_extend_from_slice) for a fallible version.
+    ///
     /// # Example
     ///
     /// ```rust,ignore
-    /// let mut v = HVec::new()?;
-    /// v.extend_from_slice(&[1, 2, 3, 4, 5])?;
+    /// let mut v = HVec::new();
+    /// v.extend_from_slice(&[1, 2, 3, 4, 5]);
     /// assert_eq!(v.len(), 5);
     /// ```
     #[inline]
-    pub fn extend_from_slice(&mut self, slice: &[T]) -> Result<(), HandleError>
+    pub fn extend_from_slice(&mut self, slice: &[T])
+    where
+        T: Copy,
+    {
+        self.try_extend_from_slice(slice)
+            .expect("HVec::extend_from_slice: allocation failed")
+    }
+
+    /// Try to extend the vector with elements from a slice.
+    #[inline]
+    pub fn try_extend_from_slice(&mut self, slice: &[T]) -> Result<(), HandleError>
     where
         T: Copy,
     {
@@ -401,15 +445,29 @@ impl<T> HVec<T> {
     /// elements than the size hint suggested, the handle is unlocked,
     /// resized, and re-locked as needed.
     ///
+    /// # Panics
+    ///
+    /// Panics if memory allocation fails. Use [`try_extend`](Self::try_extend) for a fallible version.
+    ///
     /// # Example
     ///
     /// ```rust,ignore
-    /// let mut v = HVec::new()?;
-    /// v.extend((0..100).map(|x| x * 2))?;
+    /// let mut v = HVec::new();
+    /// v.extend((0..100).map(|x| x * 2));
     /// assert_eq!(v.len(), 100);
     /// ```
     #[inline]
-    pub fn extend<I>(&mut self, iter: I) -> Result<(), HandleError>
+    pub fn extend<I>(&mut self, iter: I)
+    where
+        I: IntoIterator<Item = T>,
+    {
+        self.try_extend(iter)
+            .expect("HVec::extend: allocation failed")
+    }
+
+    /// Try to extend the vector with elements from an iterator.
+    #[inline]
+    pub fn try_extend<I>(&mut self, iter: I) -> Result<(), HandleError>
     where
         I: IntoIterator<Item = T>,
     {
@@ -1204,10 +1262,7 @@ impl<'a, T> IntoIterator for &'a mut HVec<T> {
 macro_rules! hvec {
     // Empty vector
     () => {
-        match $crate::handle::HVec::new() {
-            Ok(v) => v,
-            Err(e) => panic!("hvec!: allocation failed: {e:?}"),
-        }
+        $crate::collections::HVec::new()
     };
 
     // Repeated value: hvec![val; count]
@@ -1215,11 +1270,8 @@ macro_rules! hvec {
         // Helper function to establish type inference from the element
         // Requires Copy because we need to duplicate the value for each slot
         #[inline(always)]
-        fn fill_hvec<T: Copy>(elem: T, count: usize) -> $crate::handle::HVec<T> {
-            let mut builder = match $crate::handle::HVec::<T>::builder(count) {
-                Ok(b) => b,
-                Err(e) => panic!("hvec!: allocation failed: {e:?}"),
-            };
+        fn fill_hvec<T: Copy>(elem: T, count: usize) -> $crate::collections::HVec<T> {
+            let mut builder = $crate::collections::HVec::<T>::builder(count);
             for _ in 0..count {
                 builder.push(elem);
             }
@@ -1232,10 +1284,7 @@ macro_rules! hvec {
     ($($elem:expr),+ $(,)?) => {{
         let elems = [$($elem),+];
         let count = elems.len();
-        let mut builder = match $crate::handle::HVec::builder(count) {
-            Ok(b) => b,
-            Err(e) => panic!("hvec!: allocation failed: {e:?}"),
-        };
+        let mut builder = $crate::collections::HVec::builder(count);
         for elem in elems {
             builder.push(elem);
         }

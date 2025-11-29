@@ -1,29 +1,123 @@
 //! Proc macros for Classic Mac OS Rust development.
 //!
-//! This crate provides the `#[cfm_main]` attribute macro that transforms
+//! This crate provides the `#[mac_main]` attribute macro that transforms
 //! a user's `main()` function into a CFM-compatible entry point.
 
 use proc_macro::TokenStream;
 use quote::quote;
-use syn::{parse_macro_input, ItemFn, Meta};
+use syn::{parse_macro_input, ItemFn, Meta, ReturnType, Type};
+
+/// Check if a return type is a Result type.
+fn is_result_type(ret: &ReturnType) -> bool {
+    match ret {
+        ReturnType::Default => false,
+        ReturnType::Type(_, ty) => {
+            if let Type::Path(type_path) = ty.as_ref() {
+                // Check if it's Result<...>
+                type_path
+                    .path
+                    .segments
+                    .last()
+                    .map(|seg| seg.ident == "Result")
+                    .unwrap_or(false)
+            } else {
+                false
+            }
+        }
+    }
+}
 
 /// Transforms a `main()` function into a CFM-compatible entry point.
 ///
-/// By default, this macro includes a global allocator using the Mac OS Memory Manager,
-/// enabling use of `Vec`, `Box`, `String`, and other heap-allocated types from the
-/// `alloc` crate.
+/// By default, this macro does NOT include a global allocator. The recommended
+/// approach is to use handle-based types like `Handle<T>`, `HVec<T>`, and `HString`
+/// which use the Mac OS Memory Manager directly without requiring a global allocator.
 ///
 /// This macro generates:
 /// - `extern "C" fn __start() -> !` - The entry point called by CFM
 /// - `#[panic_handler]` - Required panic handler for `no_std`
-/// - `#[global_allocator]` - Mac OS Memory Manager allocator (unless `no_alloc` is specified)
+/// - `#[global_allocator]` - Mac OS Memory Manager allocator (only if `with_alloc` is specified)
+///
+/// # Return Types
+///
+/// The main function can return either `()` or `Result<(), E>`:
+///
+/// - `fn main()` - Returns unit, program exits normally
+/// - `fn main() -> Result<(), E>` - If `Ok(())`, exits normally. If `Err(_)`, currently
+///   exits normally (future: will display an error alert)
+///
+/// # Early Exit
+///
+/// You can exit the program early in several ways:
+///
+/// - **`return`** - Returns from main, program exits normally via `ExitToShell()`
+/// - **`return Ok(())`** / **`return Err(e)`** - For Result-returning main functions
+/// - **`mac_toolbox::exit_to_shell()`** - Immediately terminates via `ExitToShell()`
 ///
 /// # Attributes
 ///
-/// - `#[cfm_main]` - Default, includes global allocator for heap allocation
-/// - `#[cfm_main(no_alloc)]` - Disables the global allocator for minimal binary size
+/// - `#[mac_main]` - Default, no global allocator (use handle-based types)
+/// - `#[mac_main(with_alloc)]` - Enables global allocator for `alloc` crate types (`Vec`, `Box`, `String`)
 ///
-/// # Example (with allocator - default)
+/// # Example (default - handle-based types)
+///
+/// ```rust,ignore
+/// #![no_std]
+/// #![no_main]
+///
+/// use mac_toolbox::handle::{HVec, HString};
+/// use mac_toolbox_macros::mac_main;
+///
+/// #[mac_main]
+/// fn main() -> Result<(), mac_toolbox::HandleError> {
+///     let mut v = HVec::new();
+///     v.push(42)?;
+///
+///     let s = HString::from_str("Hello, Mac!")?;
+///     Ok(())
+/// }
+/// ```
+///
+/// # Example (with Result return type)
+///
+/// ```rust,ignore
+/// #![no_std]
+/// #![no_main]
+///
+/// use mac_toolbox::HandleError;
+/// use mac_toolbox_macros::mac_main;
+///
+/// #[mac_main]
+/// fn main() -> Result<(), HandleError> {
+///     let h = mac_toolbox::Handle::new(42)?;
+///     Ok(())
+/// }
+/// ```
+///
+/// # Example (early return)
+///
+/// ```rust,ignore
+/// #![no_std]
+/// #![no_main]
+///
+/// use mac_toolbox::{beep, exit};
+/// use mac_toolbox_macros::mac_main;
+///
+/// #[mac_main]
+/// fn main() {
+///     if some_condition() {
+///         return;  // Exit early, program terminates normally
+///     }
+///
+///     if critical_error() {
+///         exit_to_shell();  // Immediate termination
+///     }
+///
+///     beep(30);
+/// }
+/// ```
+///
+/// # Example (with global allocator)
 ///
 /// ```rust,ignore
 /// #![no_std]
@@ -31,51 +125,36 @@ use syn::{parse_macro_input, ItemFn, Meta};
 ///
 /// extern crate alloc;
 /// use alloc::vec::Vec;
-/// use mac_toolbox_macros::cfm_main;
+/// use mac_toolbox_macros::mac_main;
 ///
-/// #[cfm_main]
+/// #[mac_main(with_alloc)]
 /// fn main() {
 ///     let mut v = Vec::new();
 ///     v.push(42);
 /// }
 /// ```
-///
-/// # Example (without allocator)
-///
-/// ```rust,ignore
-/// #![no_std]
-/// #![no_main]
-///
-/// use mac_toolbox_macros::cfm_main;
-///
-/// extern "C" {
-///     fn SysBeep(duration: i16);
-/// }
-///
-/// #[cfm_main(no_alloc)]
-/// fn main() {
-///     unsafe { SysBeep(30); }
-/// }
-/// ```
 #[proc_macro_attribute]
-pub fn cfm_main(attr: TokenStream, input: TokenStream) -> TokenStream {
+pub fn mac_main(attr: TokenStream, input: TokenStream) -> TokenStream {
     let item_fn = parse_macro_input!(input as ItemFn);
+    let fn_name = &item_fn.sig.ident;
     let block = &item_fn.block;
+    let ret_type = &item_fn.sig.output;
 
-    // Parse attribute to check for no_alloc
-    let no_alloc = if attr.is_empty() {
+    // Check if main returns Result
+    let returns_result = is_result_type(ret_type);
+
+    // Parse attribute to check for with_alloc
+    let with_alloc = if attr.is_empty() {
         false
     } else {
         let meta = parse_macro_input!(attr as Meta);
         match meta {
-            Meta::Path(path) => path.is_ident("no_alloc"),
+            Meta::Path(path) => path.is_ident("with_alloc"),
             _ => false,
         }
     };
 
-    let allocator_code = if no_alloc {
-        quote! {}
-    } else {
+    let allocator_code = if with_alloc {
         quote! {
             // ====================================================================
             // Allocator support (for `alloc` crate - Vec, Box, String, etc.)
@@ -194,6 +273,38 @@ pub fn cfm_main(attr: TokenStream, input: TokenStream) -> TokenStream {
             #[global_allocator]
             static __ALLOCATOR: __mac_alloc::MacAllocator = __mac_alloc::MacAllocator;
         }
+    } else {
+        quote! {}
+    };
+
+    // Generate the main function call based on return type
+    let main_call = if returns_result {
+        quote! {
+            // Define the user's main function with Result return type
+            #[inline(always)]
+            fn #fn_name() #ret_type #block
+
+            // Call main and handle the result
+            match #fn_name() {
+                Ok(()) => {
+                    // Success - exit normally
+                }
+                Err(_e) => {
+                    // Error occurred
+                    // TODO: In the future, display an alert dialog with the error
+                    // For now, just exit cleanly
+                }
+            }
+        }
+    } else {
+        quote! {
+            // Define the user's main function (returns unit)
+            #[inline(always)]
+            fn #fn_name() #block
+
+            // Call main
+            #fn_name();
+        }
     };
 
     let output = quote! {
@@ -203,7 +314,7 @@ pub fn cfm_main(attr: TokenStream, input: TokenStream) -> TokenStream {
 
         #[no_mangle]
         pub extern "C" fn __start() -> ! {
-            #block
+            #main_call
             unsafe { ExitToShell() }
         }
 
@@ -218,14 +329,16 @@ pub fn cfm_main(attr: TokenStream, input: TokenStream) -> TokenStream {
     TokenStream::from(output)
 }
 
-/// **DEPRECATED**: Use `#[cfm_main]` instead (allocator is now included by default).
+/// **DEPRECATED**: Use `#[mac_main(with_alloc)]` instead.
 ///
-/// This macro is kept for backward compatibility. It behaves identically to `#[cfm_main]`.
+/// This macro is kept for backward compatibility. It enables the global allocator
+/// for programs that need `alloc` crate types like `Vec`, `Box`, and `String`.
 ///
-/// For programs without heap allocation, use `#[cfm_main(no_alloc)]`.
-#[deprecated(since = "0.2.0", note = "Use #[cfm_main] instead (allocator is now included by default)")]
+/// For new code, prefer handle-based types (`HVec`, `HString`, etc.) with plain `#[mac_main]`.
+#[deprecated(since = "0.2.0", note = "Use #[mac_main(with_alloc)] instead")]
 #[proc_macro_attribute]
-pub fn cfm_main_alloc(attr: TokenStream, input: TokenStream) -> TokenStream {
-    // Just delegate to cfm_main - it includes the allocator by default
-    cfm_main(attr, input)
+pub fn mac_main_alloc(_attr: TokenStream, input: TokenStream) -> TokenStream {
+    // Force with_alloc for backward compatibility
+    let with_alloc_attr: TokenStream = "with_alloc".parse().unwrap();
+    mac_main(with_alloc_attr, input)
 }

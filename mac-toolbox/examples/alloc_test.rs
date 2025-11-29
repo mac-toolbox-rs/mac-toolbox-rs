@@ -15,8 +15,9 @@ extern crate alloc;
 use alloc::vec::Vec;
 use core::alloc::{AllocError, Allocator, Layout};
 use core::ptr::NonNull;
-use mac_toolbox::{beep, delay};
-use mac_toolbox_macros::cfm_main;
+use mac_toolbox::os::delay;
+use mac_toolbox::sound::sys_beep;
+use mac_toolbox_macros::mac_main;
 
 /// Custom allocator using Mac OS Memory Manager (NewPtr/DisposePtr)
 /// This demonstrates the Allocator trait for per-collection allocation.
@@ -36,7 +37,7 @@ unsafe impl Allocator for MacAlloc {
     }
 }
 
-#[cfm_main]
+#[mac_main]
 fn main() {
     // Create allocator instance for per-collection use
     let alloc = MacAlloc;
@@ -49,7 +50,7 @@ fn main() {
 
     // Beep once per element to confirm it worked
     for _ in &v {
-        beep(5);
+        sys_beep(5);
         delay(30);
     }
 }

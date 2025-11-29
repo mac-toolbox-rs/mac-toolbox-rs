@@ -5,7 +5,7 @@
 //!
 //! # Usage
 //!
-//! Note: When using `#[cfm_main]`, the global allocator is automatically included.
+//! Note: When using `#[mac_main]`, the global allocator is automatically included.
 //! You only need to use this module directly if you want a custom allocator setup.
 //!
 //! ```rust,ignore
@@ -20,7 +20,7 @@
 //!
 //! use alloc::vec::Vec;
 //!
-//! #[cfm_main(no_alloc)]  // Use no_alloc since we define our own allocator
+//! #[mac_main(no_alloc)]  // Use no_alloc since we define our own allocator
 //! fn main() {
 //!     let mut v = Vec::new();
 //!     v.push(1);

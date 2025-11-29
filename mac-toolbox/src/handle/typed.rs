@@ -22,7 +22,7 @@ use super::raw::{HandleError, HandleState, RawHandle};
 /// ```rust,ignore
 /// use mac_toolbox::handle::Handle;
 ///
-/// let h = Handle::new(42u32)?;
+/// let h = Handle::new(42u32);
 ///
 /// // Lock and access
 /// {
@@ -41,10 +41,22 @@ pub struct Handle<T> {
 
 impl<T> Handle<T> {
     /// Allocate a new handle and initialize it with the given value.
+    ///
+    /// # Panics
+    ///
+    /// Panics if memory allocation fails. Use [`try_new`](Self::try_new) for a fallible version.
     #[inline]
-    pub fn new(value: T) -> Result<Self, HandleError> {
+    pub fn new(value: T) -> Self {
+        Self::try_new(value).expect("Handle::new: allocation failed")
+    }
+
+    /// Try to allocate a new handle and initialize it with the given value.
+    ///
+    /// Returns `Err` if memory allocation fails.
+    #[inline]
+    pub fn try_new(value: T) -> Result<Self, HandleError> {
         let size = mem::size_of::<T>();
-        let raw = RawHandle::new(size)?;
+        let raw = RawHandle::try_new(size)?;
 
         // Lock, write the value, unlock
         let ptr = raw.lock();
@@ -62,13 +74,28 @@ impl<T> Handle<T> {
     /// Allocate a new handle with zero-initialized memory.
     ///
     /// Only available for `Copy` types to ensure the zero pattern is valid.
+    ///
+    /// # Panics
+    ///
+    /// Panics if memory allocation fails. Use [`try_new_zeroed`](Self::try_new_zeroed) for a fallible version.
     #[inline]
-    pub fn new_zeroed() -> Result<Self, HandleError>
+    pub fn new_zeroed() -> Self
+    where
+        T: Copy,
+    {
+        Self::try_new_zeroed().expect("Handle::new_zeroed: allocation failed")
+    }
+
+    /// Try to allocate a new handle with zero-initialized memory.
+    ///
+    /// Only available for `Copy` types to ensure the zero pattern is valid.
+    #[inline]
+    pub fn try_new_zeroed() -> Result<Self, HandleError>
     where
         T: Copy,
     {
         let size = mem::size_of::<T>();
-        let raw = RawHandle::new_clear(size)?;
+        let raw = RawHandle::try_new_clear(size)?;
 
         Ok(Handle {
             raw,

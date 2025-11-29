@@ -10,6 +10,9 @@ crate-type = ["rlib"]
 
 [features]
 default = []
+# Enable the global allocator for use with the `alloc` crate (Vec, Box, String, etc.)
+# This is off by default; prefer handle-based types (HVec, HString, etc.) instead.
+alloc = []
 
 [dependencies]
 mac-toolbox-sys = { path = "../mac-toolbox-sys" }

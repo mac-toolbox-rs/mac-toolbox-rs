@@ -10,9 +10,9 @@
 #![no_std]
 #![no_main]
 
-use mac_toolbox::handle::HVec;
-use mac_toolbox::{beep, compact_mem, delay, exit, free_mem, max_mem};
-use mac_toolbox_macros::cfm_main;
+use mac_toolbox::collections::HVec;
+use mac_toolbox::{compact_mem, delay, exit, free_mem, max_mem, sys_beep};
+use mac_toolbox_macros::mac_main;
 
 /// Fill an HVec with a pattern based on its index
 fn fill_pattern(hv: &mut HVec<u32>, id: u32, count: usize) {
@@ -40,15 +40,15 @@ fn verify_pattern(hv: &HVec<u32>, id: u32, count: usize) -> bool {
 
 /// Error beep and exit
 fn fail() -> ! {
-    beep(60);
+    sys_beep(60);
     delay(120);
-    exit()
+    exit_to_shell()
 }
 
-#[cfm_main]
+#[mac_main]
 fn main() {
     // Beep to indicate test start
-    beep(3);
+    sys_beep(3);
     delay(10);
 
     // Record initial free memory
@@ -99,7 +99,7 @@ fn main() {
     }
 
     // Success beep - initial allocation and verification passed
-    beep(5);
+    sys_beep(5);
     delay(10);
 
     // Now deallocate the middle large handle (hv2_large)
@@ -125,25 +125,25 @@ fn main() {
     if !verify_pattern(&hv1, 1, 100) {
         fail(); // hv1 verification failed
     }
-    beep(3);
+    sys_beep(3);
     delay(5);
 
     if !verify_pattern(&hv3, 3, 200) {
         fail(); // hv3 verification failed
     }
-    beep(3);
+    sys_beep(3);
     delay(5);
 
     if !verify_pattern(&hv4_large, 4, 8000) {
         fail(); // hv4_large verification failed
     }
-    beep(3);
+    sys_beep(3);
     delay(5);
 
     if !verify_pattern(&hv5, 5, 150) {
         fail(); // hv5 verification failed
     }
-    beep(3);
+    sys_beep(3);
     delay(5);
 
     // Test iteration after relocation
@@ -176,12 +176,12 @@ fn main() {
 
     // All tests passed!
     // Long success beep
-    beep(30);
+    sys_beep(30);
     delay(60);
 
     // Final verification beep pattern: 3 short beeps
     for _ in 0..3 {
-        beep(5);
+        sys_beep(5);
         delay(15);
     }
 }

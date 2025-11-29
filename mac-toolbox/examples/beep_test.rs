@@ -7,13 +7,14 @@
 #![no_std]
 #![no_main]
 
-use mac_toolbox::{beep, delay};
-use mac_toolbox_macros::cfm_main;
+use mac_toolbox::os::delay;
+use mac_toolbox::sound::sys_beep;
+use mac_toolbox_macros::mac_main;
 
-#[cfm_main]
+#[mac_main]
 fn main() {
     // Beep for 30 ticks (half second)
-    beep(30);
+    sys_beep(30);
 
     // Delay for 60 ticks (1 second)
     delay(60);

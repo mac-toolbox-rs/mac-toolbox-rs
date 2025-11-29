@@ -9,8 +9,9 @@
 #![no_main]
 
 use mac_toolbox::handle::Handle;
-use mac_toolbox::{beep, delay};
-use mac_toolbox_macros::cfm_main;
+use mac_toolbox::os::delay;
+use mac_toolbox::sound::sys_beep;
+use mac_toolbox_macros::mac_main;
 
 /// Test single handle - equivalent to test_single_handle() in C
 #[inline(never)]
@@ -25,7 +26,7 @@ fn test_single_handle() {
     {
         let guard = h.lock();
         if *guard == 42 {
-            beep(5);
+            sys_beep(5);
             delay(15);
         }
     }
@@ -37,7 +38,7 @@ fn test_single_handle() {
     {
         let guard = h.lock_high();
         if *guard == 100 {
-            beep(5);
+            sys_beep(5);
             delay(15);
         }
     }
@@ -45,11 +46,11 @@ fn test_single_handle() {
     // h disposed when dropped
 }
 
-#[cfm_main]
+#[mac_main]
 fn main() {
     test_single_handle();
 
     // Final beep
-    beep(30);
+    sys_beep(30);
     delay(60);
 }

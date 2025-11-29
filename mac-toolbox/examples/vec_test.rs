@@ -8,16 +8,16 @@
 #![no_std]
 #![no_main]
 
-use mac_toolbox::{beep, delay, hvec};
-use mac_toolbox_macros::cfm_main;
+use mac_toolbox::{sys_beep, delay, hvec};
+use mac_toolbox_macros::mac_main;
 
-#[cfm_main]
+#[mac_main]
 fn main() {
     // Test HVec allocation using hvec! macro
     let mut v = hvec![1u32, 2, 3];
     // Beep once per element to confirm it worked
     for i in &v {
-        beep(5);
+        sys_beep(5);
         delay(30 * i);
     }
 

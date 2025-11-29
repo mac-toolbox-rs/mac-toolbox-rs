@@ -9,11 +9,11 @@ This project provides safe Rust abstractions for Classic Mac OS APIs, including:
 - **Handle-based memory management** - `Handle<T>`, `HVec<T>`, and `RawHandle` for working with Mac OS relocatable memory blocks
 - **Memory allocator** - A `GlobalAlloc` implementation using Mac OS Memory Manager
 - **FFI bindings** - Low-level bindings to Mac OS Toolbox APIs via `mac-toolbox-sys`
-- **Proc macros** - The `#[cfm_main]` attribute for defining CFM application entry points
+- **Proc macros** - The `#[mac_main]` attribute for defining CFM application entry points
 
 ## Project Structure
 
-```
+```text
 mac-toolbox-rs/
 ├── mac-toolbox/          # Main library with safe Rust abstractions
 │   ├── src/
@@ -26,7 +26,7 @@ mac-toolbox-rs/
 │   │       ├── typed.rs  # Handle<T>
 │   │       └── vec.rs    # HVec<T> and hvec! macro
 │   └── examples/         # Example applications
-├── mac-toolbox-macros/   # Proc macro crate (#[cfm_main])
+├── mac-toolbox-macros/   # Proc macro crate (#[mac_main])
 ├── mac-toolbox-sys/      # FFI bindings to Mac OS Toolbox
 ├── .cargo/config.toml    # Cargo configuration for custom toolchain
 └── justfile              # Build recipes
@@ -154,9 +154,9 @@ Proc-macro crates are compiled for the host system and loaded as dynamic librari
 #![no_main]
 
 use mac_toolbox::beep;
-use mac_toolbox_macros::cfm_main;
+use mac_toolbox_macros::mac_main;
 
-#[cfm_main]
+#[mac_main]
 fn main() {
     beep(5);  // System beep
 }
@@ -168,17 +168,17 @@ fn main() {
 use mac_toolbox::handle::{Handle, HVec};
 use mac_toolbox::hvec;
 
-#[cfm_main]
+#[mac_main]
 fn main() {
     // Single value in a handle
-    let h = Handle::new(42u32).unwrap();
+    let h = Handle::new(42u32);
     {
         let guard = h.lock();
         assert_eq!(*guard, 42);
     }
 
     // Vector using hvec! macro
-    let v = hvec![1i32, 2, 3].unwrap();
+    let v = hvec![1i32, 2, 3];
     {
         let guard = v.lock();
         let sum: i32 = guard.iter().sum();
@@ -186,7 +186,7 @@ fn main() {
     }
 
     // Repeated value
-    let zeros = hvec![0u8; 100].unwrap();
+    let zeros = hvec![0u8; 100];
 }
 ```
 
