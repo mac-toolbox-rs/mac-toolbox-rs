@@ -1,7 +1,11 @@
-//! Allocator test using Vec and the Mac OS Memory Manager
+//! Allocator test using the allocator_api feature
 //!
-//! This demonstrates heap allocation on Classic Mac OS using Rust's allocator_api.
-//! Uses Vec::new_in() with a custom Allocator implementation that calls NewPtr/DisposePtr.
+//! This demonstrates using the unstable allocator_api feature to create a
+//! custom per-collection allocator. This is useful when you want different
+//! allocation strategies for different data structures.
+//!
+//! Note: Since #[cfm_main] now includes a global allocator by default,
+//! we use #[cfm_main(no_alloc)] to avoid conflicts.
 //!
 //! Build with: just build-alloc-app examples/alloc_test.rs
 
@@ -25,7 +29,8 @@ extern "C" {
     fn DisposePtr(p: *mut u8);
 }
 
-/// Allocator using Mac OS Memory Manager (NewPtr/DisposePtr)
+/// Custom allocator using Mac OS Memory Manager (NewPtr/DisposePtr)
+/// This demonstrates the Allocator trait for per-collection allocation.
 #[derive(Clone, Copy)]
 pub struct MacAlloc;
 
@@ -42,23 +47,25 @@ unsafe impl Allocator for MacAlloc {
     }
 }
 
-// Dummy global allocator - required by alloc crate even when using new_in()
-// This will never be called since we use Vec::new_in() with MacAlloc
-struct DummyAlloc;
+// Global allocator is required by alloc crate.
+// We define a simple one here since we use no_alloc in the macro.
+struct SimpleAlloc;
 
-unsafe impl core::alloc::GlobalAlloc for DummyAlloc {
-    unsafe fn alloc(&self, _: Layout) -> *mut u8 {
-        core::ptr::null_mut()
+unsafe impl core::alloc::GlobalAlloc for SimpleAlloc {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        NewPtr(layout.size() as i32)
     }
-    unsafe fn dealloc(&self, _: *mut u8, _: Layout) {}
+    unsafe fn dealloc(&self, ptr: *mut u8, _: Layout) {
+        DisposePtr(ptr);
+    }
 }
 
 #[global_allocator]
-static ALLOC: DummyAlloc = DummyAlloc;
+static ALLOC: SimpleAlloc = SimpleAlloc;
 
-#[cfm_main]
+#[cfm_main(no_alloc)]
 fn main() {
-    // Create allocator instance
+    // Create allocator instance for per-collection use
     let alloc = MacAlloc;
 
     // Test Vec allocation with our custom allocator

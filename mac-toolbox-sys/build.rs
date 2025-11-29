@@ -36,12 +36,31 @@ fn main() {
         .allowlist_function("Delay")
         .allowlist_function("TickCount")
         .allowlist_function("ExitToShell")
-        // Memory Manager
+        // Memory Manager - Pointer operations
         .allowlist_function("NewPtr")
         .allowlist_function("NewPtrClear")
         .allowlist_function("DisposePtr")
         .allowlist_function("GetPtrSize")
+        .allowlist_function("SetPtrSize")
         .allowlist_function("MemError")
+        // Memory Manager - Handle operations
+        .allowlist_function("NewHandle")
+        .allowlist_function("NewHandleClear")
+        .allowlist_function("DisposeHandle")
+        .allowlist_function("GetHandleSize")
+        .allowlist_function("SetHandleSize")
+        .allowlist_function("HLock")
+        .allowlist_function("HUnlock")
+        .allowlist_function("HLockHi")
+        .allowlist_function("MoveHHi")
+        .allowlist_function("HPurge")
+        .allowlist_function("HNoPurge")
+        // Memory Manager - Utilities
+        .allowlist_function("BlockMoveData")
+        .allowlist_function("BlockMove")
+        .allowlist_function("MaxMem")
+        .allowlist_function("FreeMem")
+        .allowlist_function("CompactMem")
         // Allowlist core types
         .allowlist_type("OSErr")
         .allowlist_type("OSStatus")

@@ -1,6 +1,7 @@
-//! Beep test using #[cfm_main] macro and safe Toolbox wrappers
+//! Beep test using #[cfm_main(no_alloc)] macro and safe Toolbox wrappers
 //!
-//! This demonstrates the cleanest way to write a Mac OS 9 app in Rust.
+//! This demonstrates a simple Mac OS 9 app that doesn't need heap allocation.
+//! Using `no_alloc` results in smaller binary size.
 //!
 //! Build with: just build-test examples/beep_test.rs
 
@@ -13,7 +14,7 @@ extern crate mac_toolbox_macros;
 use mac_toolbox::{beep, delay};
 use mac_toolbox_macros::cfm_main;
 
-#[cfm_main]
+#[cfm_main(no_alloc)]
 fn main() {
     // Beep for 30 ticks (half second)
     beep(30);

@@ -5,6 +5,9 @@
 //!
 //! # Usage
 //!
+//! Note: When using `#[cfm_main]`, the global allocator is automatically included.
+//! You only need to use this module directly if you want a custom allocator setup.
+//!
 //! ```rust,ignore
 //! #![no_std]
 //! #![no_main]
@@ -17,7 +20,7 @@
 //!
 //! use alloc::vec::Vec;
 //!
-//! #[cfm_main]
+//! #[cfm_main(no_alloc)]  // Use no_alloc since we define our own allocator
 //! fn main() {
 //!     let mut v = Vec::new();
 //!     v.push(1);
@@ -32,6 +35,12 @@ use core::alloc::{GlobalAlloc, Layout};
 /// The Memory Manager guarantees 4-byte (word) alignment on PowerPC.
 /// For higher alignment requirements, this allocator over-allocates
 /// and stores the original pointer in metadata.
+///
+/// # Reallocation Optimization
+///
+/// The `realloc` implementation first attempts to resize the block in-place
+/// using `SetPtrSize`. If that fails (e.g., due to fragmentation), it falls
+/// back to allocating a new block, copying data, and freeing the old block.
 pub struct MacAllocator;
 
 unsafe impl GlobalAlloc for MacAllocator {
@@ -78,6 +87,32 @@ unsafe impl GlobalAlloc for MacAllocator {
             }
             ptr
         }
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        // For simple 4-byte aligned allocations, try in-place resize first
+        if layout.align() <= 4 {
+            // Clear MemError and try SetPtrSize
+            let _ = mac_toolbox_sys::MemError(); // Clear any previous error
+            mac_toolbox_sys::SetPtrSize(ptr as mac_toolbox_sys::Ptr, new_size as mac_toolbox_sys::Size);
+            if mac_toolbox_sys::MemError() == 0 {
+                return ptr; // In-place resize succeeded!
+            }
+        }
+
+        // Fall back to alloc + copy + dealloc
+        let new_layout = Layout::from_size_align_unchecked(new_size, layout.align());
+        let new_ptr = self.alloc(new_layout);
+        if !new_ptr.is_null() {
+            let copy_size = if layout.size() < new_size {
+                layout.size()
+            } else {
+                new_size
+            };
+            core::ptr::copy_nonoverlapping(ptr, new_ptr, copy_size);
+            self.dealloc(ptr, layout);
+        }
+        new_ptr
     }
 }
 
