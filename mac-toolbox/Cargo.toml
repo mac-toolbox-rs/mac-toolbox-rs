@@ -9,9 +9,12 @@ license = "MIT OR Apache-2.0"
 crate-type = ["rlib"]
 
 [features]
-default = []
+default = ["utf8"]
+# Enable UTF-8 interop (MacRoman conversion, Display trait, chars() iterator)
+# Disable to reduce binary size when working purely in MacRoman
+utf8 = []
 # Enable the global allocator for use with the `alloc` crate (Vec, Box, String, etc.)
-# This is off by default; prefer handle-based types (HVec, HString, etc.) instead.
+# This is off by default; prefer handle-based types (HVec, StringHandle, etc.) instead.
 alloc = []
 
 [dependencies]
@@ -38,3 +41,6 @@ name = "handle_compare"
 
 [[example]]
 name = "relocation_test"
+
+[[example]]
+name = "pstr_test"

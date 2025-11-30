@@ -1,617 +1,494 @@
-//! Handle-based string with MacRoman encoding.
+//! Handle-based Pascal string with MacRoman encoding.
 //!
-//! `HString` stores strings in relocatable memory using MacRoman encoding,
-//! the native character encoding for Classic Mac OS. It provides easy conversion
-//! to/from UTF-8 and Pascal strings for Toolbox API interop.
+//! `StringHandle` stores Pascal strings in relocatable memory using MacRoman encoding,
+//! the native character encoding for Classic Mac OS. It stores data in Pascal format
+//! (length byte followed by characters) for direct FFI compatibility with Mac OS.
+//!
+//! # Example
+//!
+//! ```rust,ignore
+//! use mac_toolbox::collections::StringHandle;
+//! use mac_toolbox::p;
+//!
+//! // Create from a Pascal string literal
+//! let s = StringHandle::from_pstr(p!("Hello, World!"));
+//!
+//! // Lock and access as &pstr
+//! let guard = s.lock();
+//! unsafe { SetWTitle(window, guard.as_ptr()); }
+//! ```
 
-use core::cell::Cell;
 use core::ops::Deref;
 use core::ptr;
 
 use crate::handle::{HandleError, RawHandle};
-use crate::encoding::{char_to_macroman, macroman_to_char, MacRomanChars};
+use crate::strings::pstr;
 
-/// A growable string stored in a relocatable handle using MacRoman encoding.
+#[cfg(feature = "utf8")]
+use crate::encoding::{char_to_macroman, macroman_to_char};
+
+/// A Pascal string stored in a relocatable handle.
 ///
-/// `HString` is the handle-based equivalent of `String`, but stores text in
-/// MacRoman encoding (the native Mac OS encoding) rather than UTF-8.
+/// `StringHandle` stores text in Pascal format: a length byte followed by
+/// MacRoman-encoded character bytes. Maximum length is 255 characters.
+///
+/// This type is FFI-compatible with Mac OS `StringHandle` type.
+///
+/// # Memory Layout
+///
+/// The handle data is stored as:
+/// ```text
+/// [len: u8] [char_0] [char_1] ... [char_{len-1}]
+/// ```
 ///
 /// # Example
 ///
 /// ```rust,ignore
-/// use mac_toolbox::collections::HString;
+/// use mac_toolbox::collections::StringHandle;
+/// use mac_toolbox::p;
 ///
-/// // Create from UTF-8 (converts to MacRoman)
-/// let mut s = HString::from_utf8("Hello, World!");
-///
-/// // Append more text
-/// s.push_str(" More text");
-///
-/// // Convert to Pascal string for Toolbox APIs
-/// let mut buf = [0u8; 256];
-/// let pascal = s.to_pascal(&mut buf);
+/// let s = StringHandle::from_pstr(p!("Hello"));
+/// let guard = s.lock();
+/// assert_eq!(guard.len(), 5);
 /// ```
-pub struct HString {
+pub struct StringHandle {
     raw: RawHandle,
-    len: Cell<usize>,
 }
 
-/// Default initial capacity for HString.
-const DEFAULT_CAPACITY: usize = 16;
+/// Maximum string length (255 characters).
+pub const MAX_LEN: usize = 255;
 
-impl HString {
-    /// Create a new empty HString with default capacity.
+/// Default initial capacity for StringHandle (includes length byte).
+const DEFAULT_CAPACITY: usize = 17; // 1 length byte + 16 chars
+
+impl StringHandle {
+    /// Create a new empty StringHandle.
     ///
     /// # Panics
     ///
-    /// Panics if memory allocation fails. Use [`try_new`](Self::try_new) for a fallible version.
+    /// Panics if memory allocation fails.
     #[inline]
     pub fn new() -> Self {
-        Self::try_new().expect("HString::new: allocation failed")
+        Self::try_new().expect("StringHandle::new: allocation failed")
     }
 
-    /// Try to create a new empty HString with default capacity.
-    ///
-    /// Returns `Err` if memory allocation fails.
+    /// Try to create a new empty StringHandle.
     #[inline]
     pub fn try_new() -> Result<Self, HandleError> {
         Self::try_with_capacity(DEFAULT_CAPACITY)
     }
 
-    /// Create a new empty HString with the given capacity.
+    /// Try to create a new StringHandle with the given capacity.
     ///
-    /// # Panics
-    ///
-    /// Panics if memory allocation fails. Use [`try_with_capacity`](Self::try_with_capacity) for a fallible version.
-    #[inline]
-    pub fn with_capacity(capacity: usize) -> Self {
-        Self::try_with_capacity(capacity).expect("HString::with_capacity: allocation failed")
-    }
-
-    /// Try to create a new empty HString with the given capacity.
-    ///
-    /// Returns `Err` if memory allocation fails.
+    /// The capacity includes the length byte, so `capacity` of 256 allows
+    /// for 255 characters.
     #[inline]
     pub fn try_with_capacity(capacity: usize) -> Result<Self, HandleError> {
-        let raw = RawHandle::try_new_clear(capacity)?;
-        Ok(HString {
-            raw,
-            len: Cell::new(0),
-        })
+        let cap = capacity.min(256); // Max is 256 (1 len byte + 255 chars)
+        let raw = RawHandle::try_new_clear(cap)?;
+        // Length byte is already 0 from try_new_clear
+        Ok(StringHandle { raw })
     }
 
-    /// Create an HString from MacRoman-encoded bytes.
+    /// Create a StringHandle from a `&pstr`.
     ///
     /// # Panics
     ///
-    /// Panics if memory allocation fails. Use [`try_from_macroman`](Self::try_from_macroman) for a fallible version.
+    /// Panics if memory allocation fails.
+    #[inline]
+    pub fn from_pstr(s: &pstr) -> Self {
+        Self::try_from_pstr(s).expect("StringHandle::from_pstr: allocation failed")
+    }
+
+    /// Try to create a StringHandle from a `&pstr`.
+    #[inline]
+    pub fn try_from_pstr(s: &pstr) -> Result<Self, HandleError> {
+        let len = s.len();
+        let handle = Self::try_with_capacity(len + 1)?;
+
+        let ptr = handle.raw.lock();
+        unsafe {
+            // Copy the entire Pascal string (length byte + chars)
+            ptr::copy_nonoverlapping(s.as_raw_bytes().as_ptr(), ptr as *mut u8, len + 1);
+        }
+        handle.raw.unlock();
+
+        Ok(handle)
+    }
+
+    /// Create a StringHandle from MacRoman-encoded bytes.
+    ///
+    /// # Panics
+    ///
+    /// Panics if memory allocation fails or if bytes exceed 255.
     #[inline]
     pub fn from_macroman(bytes: &[u8]) -> Self {
-        Self::try_from_macroman(bytes).expect("HString::from_macroman: allocation failed")
+        Self::try_from_macroman(bytes).expect("StringHandle::from_macroman: allocation failed")
     }
 
-    /// Try to create an HString from MacRoman-encoded bytes.
+    /// Try to create a StringHandle from MacRoman-encoded bytes.
     ///
-    /// Returns `Err` if memory allocation fails.
+    /// Returns `Err` if bytes exceed 255 or allocation fails.
     #[inline]
     pub fn try_from_macroman(bytes: &[u8]) -> Result<Self, HandleError> {
-        let mut s = Self::try_with_capacity(bytes.len().max(DEFAULT_CAPACITY))?;
-        s.push_macroman(bytes);
-        Ok(s)
+        if bytes.len() > MAX_LEN {
+            return Err(HandleError::InvalidParameter);
+        }
+
+        let handle = Self::try_with_capacity(bytes.len() + 1)?;
+
+        let ptr = handle.raw.lock();
+        unsafe {
+            // Write length byte
+            ptr::write(ptr as *mut u8, bytes.len() as u8);
+            // Write character bytes
+            if !bytes.is_empty() {
+                ptr::copy_nonoverlapping(bytes.as_ptr(), (ptr as *mut u8).add(1), bytes.len());
+            }
+        }
+        handle.raw.unlock();
+
+        Ok(handle)
     }
 
-    /// Create an HString from a UTF-8 string.
+    /// Create a StringHandle from a UTF-8 string.
     ///
     /// Characters that cannot be represented in MacRoman are replaced with '?'.
+    /// String is truncated to 255 characters if too long.
     ///
     /// # Panics
     ///
-    /// Panics if memory allocation fails. Use [`try_from_utf8`](Self::try_from_utf8) for a fallible version.
+    /// Panics if memory allocation fails.
+    #[cfg(feature = "utf8")]
     #[inline]
-    pub fn from_utf8(s: &str) -> Self {
-        Self::try_from_utf8(s).expect("HString::from_utf8: allocation failed")
+    pub fn from_utf8_lossy(s: &str) -> Self {
+        Self::try_from_utf8_lossy(s).expect("StringHandle::from_utf8_lossy: allocation failed")
     }
 
-    /// Try to create an HString from a UTF-8 string.
-    ///
-    /// Characters that cannot be represented in MacRoman are replaced with '?'.
-    /// Returns `Err` if memory allocation fails.
+    /// Try to create a StringHandle from a UTF-8 string (lossy).
+    #[cfg(feature = "utf8")]
     #[inline]
-    pub fn try_from_utf8(s: &str) -> Result<Self, HandleError> {
-        // Each UTF-8 char becomes at most 1 MacRoman byte
-        let mut hs = Self::try_with_capacity(s.len().max(DEFAULT_CAPACITY))?;
-        hs.push_str(s);
-        Ok(hs)
+    pub fn try_from_utf8_lossy(s: &str) -> Result<Self, HandleError> {
+        let char_count = s.chars().count().min(MAX_LEN);
+        let handle = Self::try_with_capacity(char_count + 1)?;
+
+        let ptr = handle.raw.lock();
+        unsafe {
+            let base = ptr as *mut u8;
+            let mut pos = 1usize;
+            for c in s.chars().take(MAX_LEN) {
+                let byte = char_to_macroman(c).unwrap_or(b'?');
+                ptr::write(base.add(pos), byte);
+                pos += 1;
+            }
+            // Write length byte
+            ptr::write(base, (pos - 1) as u8);
+        }
+        handle.raw.unlock();
+
+        Ok(handle)
     }
 
-    /// Create an HString from a Pascal string.
+    /// Try to create a StringHandle from a UTF-8 string (strict).
     ///
-    /// Pascal strings have the length in the first byte, followed by the characters.
-    ///
-    /// # Panics
-    ///
-    /// Panics if memory allocation fails. Use [`try_from_pascal`](Self::try_from_pascal) for a fallible version.
-    #[inline]
-    pub fn from_pascal(pascal: &[u8]) -> Self {
-        Self::try_from_pascal(pascal).expect("HString::from_pascal: allocation failed")
+    /// Returns `None` if any character cannot be represented in MacRoman
+    /// or if the string exceeds 255 characters.
+    #[cfg(feature = "utf8")]
+    pub fn from_utf8(s: &str) -> Option<Self> {
+        let char_count = s.chars().count();
+        if char_count > MAX_LEN {
+            return None;
+        }
+
+        // Validate all characters first
+        for c in s.chars() {
+            if char_to_macroman(c).is_none() {
+                return None;
+            }
+        }
+
+        Self::try_from_utf8_lossy(s).ok()
     }
 
-    /// Try to create an HString from a Pascal string.
-    ///
-    /// Pascal strings have the length in the first byte, followed by the characters.
-    /// Returns `Err` if memory allocation fails.
-    #[inline]
-    pub fn try_from_pascal(pascal: &[u8]) -> Result<Self, HandleError> {
-        let len = pascal.first().copied().unwrap_or(0) as usize;
-        let bytes = pascal.get(1..=len).unwrap_or(&[]);
-        Self::try_from_macroman(bytes)
-    }
-
-    /// Returns the length of the string in bytes (MacRoman characters).
+    /// Returns the length of the string in characters.
     #[inline]
     pub fn len(&self) -> usize {
-        self.len.get()
+        let ptr = self.raw.lock();
+        let len = unsafe { *ptr } as usize;
+        self.raw.unlock();
+        len
     }
 
     /// Returns true if the string is empty.
     #[inline]
     pub fn is_empty(&self) -> bool {
-        self.len.get() == 0
+        self.len() == 0
     }
 
-    /// Returns the current capacity in bytes.
+    /// Returns the raw handle for FFI.
+    ///
+    /// The returned handle points to Pascal string data (length byte + chars).
     #[inline]
-    pub fn capacity(&self) -> usize {
-        self.raw.size()
+    pub fn as_raw(&self) -> crate::sys::Handle {
+        self.raw.as_raw()
     }
 
-    /// Lock the handle and return an immutable reference to its contents.
+    /// Lock the handle and return an immutable reference.
+    ///
+    /// The returned guard derefs to `&pstr`.
     #[inline]
-    pub fn lock(&self) -> HStringRef<'_> {
+    pub fn lock(&self) -> StringHandleRef<'_> {
         let ptr = self.raw.lock();
-        HStringRef {
-            string: self,
+        StringHandleRef {
+            handle: self,
             ptr: ptr as *const u8,
         }
     }
 
-    /// Lock the handle and return a mutable reference to its contents.
+    /// Lock the handle and return a mutable reference.
     #[inline]
-    pub fn lock_mut(&mut self) -> HStringRefMut<'_> {
+    pub fn lock_mut(&mut self) -> StringHandleRefMut<'_> {
         let ptr = self.raw.lock();
-        HStringRefMut {
-            string: self,
+        StringHandleRefMut {
+            handle: self,
             ptr: ptr as *mut u8,
         }
     }
 
-    /// Move the handle high in the heap, then lock it for immutable access.
+    /// Move the handle high in the heap, then lock for immutable access.
     #[inline]
-    pub fn lock_high(&self) -> HStringRef<'_> {
+    pub fn lock_high(&self) -> StringHandleRef<'_> {
         let ptr = self.raw.lock_high();
-        HStringRef {
-            string: self,
+        StringHandleRef {
+            handle: self,
             ptr: ptr as *const u8,
         }
     }
 
-    /// Move the handle high in the heap, then lock it for mutable access.
+    /// Move the handle high in the heap, then lock for mutable access.
     #[inline]
-    pub fn lock_high_mut(&mut self) -> HStringRefMut<'_> {
+    pub fn lock_high_mut(&mut self) -> StringHandleRefMut<'_> {
         let ptr = self.raw.lock_high();
-        HStringRefMut {
-            string: self,
+        StringHandleRefMut {
+            handle: self,
             ptr: ptr as *mut u8,
         }
-    }
-
-    /// Move the handle high in the heap without locking.
-    #[inline]
-    pub fn move_high(&self) {
-        self.raw.move_high();
     }
 
     /// Apply a function to the string contents while locked.
     #[inline]
     pub fn with<F, R>(&self, f: F) -> R
     where
-        F: FnOnce(&[u8]) -> R,
+        F: FnOnce(&pstr) -> R,
     {
         let guard = self.lock();
-        f(guard.as_bytes())
-    }
-
-    /// Apply a mutating function to the string contents while locked.
-    #[inline]
-    pub fn with_mut<F, R>(&mut self, f: F) -> R
-    where
-        F: FnOnce(&mut HStringRefMut<'_>) -> R,
-    {
-        let mut guard = self.lock_mut();
-        f(&mut guard)
-    }
-
-    /// Push a single MacRoman byte.
-    #[inline]
-    pub fn push_macroman_byte(&mut self, byte: u8) {
-        let len = self.len.get();
-        if len >= self.capacity() {
-            self.grow().expect("HString::push_macroman_byte: allocation failed");
-        }
-
-        let ptr = self.raw.lock();
-        unsafe {
-            ptr::write((ptr as *mut u8).add(len), byte);
-        }
-        self.raw.unlock();
-        self.len.set(len + 1);
-    }
-
-    /// Push MacRoman-encoded bytes.
-    #[inline]
-    pub fn push_macroman(&mut self, bytes: &[u8]) {
-        if bytes.is_empty() {
-            return;
-        }
-
-        self.reserve(bytes.len()).expect("HString::push_macroman: allocation failed");
-
-        let len = self.len.get();
-        let ptr = self.raw.lock();
-        unsafe {
-            ptr::copy_nonoverlapping(bytes.as_ptr(), (ptr as *mut u8).add(len), bytes.len());
-        }
-        self.raw.unlock();
-        self.len.set(len + bytes.len());
-    }
-
-    /// Push a UTF-8 string, converting to MacRoman.
-    ///
-    /// Characters that cannot be represented in MacRoman are replaced with '?'.
-    #[inline]
-    pub fn push_str(&mut self, s: &str) {
-        if s.is_empty() {
-            return;
-        }
-
-        // Reserve space (each UTF-8 char becomes at most 1 MacRoman byte)
-        self.reserve(s.len()).expect("HString::push_str: allocation failed");
-
-        let ptr = self.raw.lock();
-        let mut pos = self.len.get();
-        for c in s.chars() {
-            let byte = char_to_macroman(c).unwrap_or(b'?');
-            unsafe {
-                ptr::write((ptr as *mut u8).add(pos), byte);
-            }
-            pos += 1;
-        }
-        self.raw.unlock();
-        self.len.set(pos);
-    }
-
-    /// Push a single Unicode character, converting to MacRoman.
-    ///
-    /// Characters that cannot be represented in MacRoman are replaced with '?'.
-    #[inline]
-    pub fn push_char(&mut self, c: char) {
-        let byte = char_to_macroman(c).unwrap_or(b'?');
-        self.push_macroman_byte(byte);
-    }
-
-    /// Try to push a UTF-8 string, returning an error if any character
-    /// cannot be represented in MacRoman.
-    pub fn try_push_str(&mut self, s: &str) -> Result<(), HandleError> {
-        if s.is_empty() {
-            return Ok(());
-        }
-
-        // First pass: validate all characters can be converted
-        for c in s.chars() {
-            if char_to_macroman(c).is_none() {
-                return Err(HandleError::InvalidParameter);
-            }
-        }
-
-        // Second pass: actually push
-        self.push_str(s);
-        Ok(())
+        f(&*guard)
     }
 
     /// Clear the string.
     #[inline]
     pub fn clear(&mut self) {
-        self.len.set(0);
+        let ptr = self.raw.lock();
+        unsafe {
+            ptr::write(ptr as *mut u8, 0);
+        }
+        self.raw.unlock();
     }
 
-    /// Reserve capacity for at least `additional` more bytes.
+    /// Reserve capacity for the string.
+    ///
+    /// The total capacity (including length byte) will be at least `len + 1`.
     #[inline]
-    pub fn reserve(&mut self, additional: usize) -> Result<(), HandleError> {
-        let len = self.len.get();
-        let required = len.checked_add(additional).ok_or(HandleError::OutOfMemory)?;
-        if required <= self.capacity() {
+    fn reserve(&mut self, len: usize) -> Result<(), HandleError> {
+        let required = (len + 1).min(256);
+        if required <= self.raw.size() {
             return Ok(());
         }
-
-        let new_cap = required.max(self.capacity() * 2);
-        self.raw.resize(new_cap)
-    }
-
-    /// Shrink capacity to fit the current length.
-    #[inline]
-    pub fn shrink_to_fit(&mut self) -> Result<(), HandleError> {
-        let len = self.len.get();
-        if len < self.capacity() {
-            self.raw.resize(len)?;
-        }
-        Ok(())
-    }
-
-    /// Grow the string's capacity (double it).
-    #[inline]
-    fn grow(&mut self) -> Result<(), HandleError> {
-        let new_cap = if self.capacity() == 0 {
-            DEFAULT_CAPACITY
-        } else {
-            self.capacity().checked_mul(2).ok_or(HandleError::OutOfMemory)?
-        };
-        self.raw.resize(new_cap)
-    }
-
-    /// Write the string as a Pascal string to the provided buffer.
-    ///
-    /// Pascal strings have the length in the first byte (max 255), followed by
-    /// the characters. Returns the slice of the buffer that was written.
-    #[inline]
-    pub fn to_pascal<'a>(&self, buf: &'a mut [u8; 256]) -> &'a [u8] {
-        let guard = self.lock();
-        let len = guard.len().min(255);
-        buf[0] = len as u8;
-        buf[1..=len].copy_from_slice(&guard.as_bytes()[..len]);
-        &buf[..=len]
-    }
-
-    /// Iterate over the characters as Unicode.
-    #[inline]
-    pub fn chars(&self) -> HStringChars<'_> {
-        HStringChars {
-            guard: self.lock(),
-            pos: 0,
-        }
+        self.raw.resize(required)
     }
 }
 
-impl Drop for HString {
+impl Default for StringHandle {
+    #[inline]
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Drop for StringHandle {
     #[inline]
     fn drop(&mut self) {
-        // No element destructors needed - just bytes
         // RawHandle::drop will dispose the handle
     }
 }
 
-unsafe impl Send for HString {}
+unsafe impl Send for StringHandle {}
 
 // ============================================================================
-// HStringRef - Immutable locked access
+// StringHandleRef - Immutable locked access
 // ============================================================================
 
-/// An immutable reference to locked HString data.
-pub struct HStringRef<'a> {
-    string: &'a HString,
+/// An immutable reference to locked StringHandle data.
+///
+/// Derefs to `&pstr` for easy access to Pascal string methods.
+pub struct StringHandleRef<'a> {
+    handle: &'a StringHandle,
     ptr: *const u8,
 }
 
-impl<'a> HStringRef<'a> {
-    /// Returns the length of the string in bytes.
+impl<'a> StringHandleRef<'a> {
+    /// Returns the length of the string in characters.
     #[inline]
     pub fn len(&self) -> usize {
-        self.string.len.get()
+        unsafe { *self.ptr as usize }
     }
 
     /// Returns true if the string is empty.
     #[inline]
     pub fn is_empty(&self) -> bool {
-        self.string.len.get() == 0
+        unsafe { *self.ptr == 0 }
     }
 
-    /// Get the MacRoman bytes as a slice.
+    /// Returns a pointer to the length byte.
+    ///
+    /// Suitable for use with Toolbox functions expecting `ConstStr255Param`.
     #[inline]
-    pub fn as_bytes(&self) -> &[u8] {
-        let len = self.string.len.get();
-        if len == 0 {
-            &[]
-        } else {
-            unsafe { core::slice::from_raw_parts(self.ptr, len) }
-        }
-    }
-
-    /// Iterate over the characters as Unicode.
-    #[inline]
-    pub fn chars(&self) -> MacRomanChars<'_> {
-        MacRomanChars::new(self.as_bytes())
+    pub fn as_ptr(&self) -> *const u8 {
+        self.ptr
     }
 }
 
-impl Deref for HStringRef<'_> {
-    type Target = [u8];
+impl Deref for StringHandleRef<'_> {
+    type Target = pstr;
 
     #[inline]
-    fn deref(&self) -> &[u8] {
-        self.as_bytes()
+    fn deref(&self) -> &pstr {
+        let len = unsafe { *self.ptr as usize };
+        let slice = unsafe { core::slice::from_raw_parts(self.ptr, len + 1) };
+        // Safety: the slice contains valid Pascal string data
+        unsafe { pstr::from_bytes_unchecked(slice) }
     }
 }
 
-impl Drop for HStringRef<'_> {
+impl Drop for StringHandleRef<'_> {
     #[inline]
     fn drop(&mut self) {
-        self.string.raw.unlock();
+        self.handle.raw.unlock();
     }
 }
 
 // ============================================================================
-// HStringRefMut - Mutable locked access
+// StringHandleRefMut - Mutable locked access
 // ============================================================================
 
-/// A mutable reference to locked HString data.
-pub struct HStringRefMut<'a> {
-    string: &'a mut HString,
+/// A mutable reference to locked StringHandle data.
+pub struct StringHandleRefMut<'a> {
+    handle: &'a mut StringHandle,
     ptr: *mut u8,
 }
 
-impl<'a> HStringRefMut<'a> {
-    /// Returns the length of the string in bytes.
+impl<'a> StringHandleRefMut<'a> {
+    /// Returns the length of the string in characters.
     #[inline]
     pub fn len(&self) -> usize {
-        self.string.len.get()
+        unsafe { *self.ptr as usize }
     }
 
     /// Returns true if the string is empty.
     #[inline]
     pub fn is_empty(&self) -> bool {
-        self.string.len.get() == 0
+        unsafe { *self.ptr == 0 }
     }
 
-    /// Returns the current capacity in bytes.
+    /// Returns a pointer to the length byte.
     #[inline]
-    pub fn capacity(&self) -> usize {
-        self.string.capacity()
+    pub fn as_ptr(&self) -> *const u8 {
+        self.ptr
     }
 
-    /// Get the MacRoman bytes as a slice.
+    /// Returns a mutable pointer to the length byte.
     #[inline]
-    pub fn as_bytes(&self) -> &[u8] {
-        let len = self.string.len.get();
-        if len == 0 {
-            &[]
-        } else {
-            unsafe { core::slice::from_raw_parts(self.ptr, len) }
-        }
-    }
-
-    /// Get the MacRoman bytes as a mutable slice.
-    #[inline]
-    pub fn as_bytes_mut(&mut self) -> &mut [u8] {
-        let len = self.string.len.get();
-        if len == 0 {
-            &mut []
-        } else {
-            unsafe { core::slice::from_raw_parts_mut(self.ptr, len) }
-        }
-    }
-
-    /// Push a single MacRoman byte.
-    ///
-    /// May temporarily unlock to resize if at capacity.
-    #[inline]
-    pub fn push_macroman_byte(&mut self, byte: u8) {
-        let len = self.string.len.get();
-        if len >= self.string.capacity() {
-            self.string.raw.unlock();
-            self.string.grow().expect("HStringRefMut::push_macroman_byte: allocation failed");
-            self.ptr = self.string.raw.lock() as *mut u8;
-        }
-
-        unsafe {
-            ptr::write(self.ptr.add(len), byte);
-        }
-        self.string.len.set(len + 1);
-    }
-
-    /// Push MacRoman-encoded bytes.
-    ///
-    /// May temporarily unlock to resize if needed.
-    #[inline]
-    pub fn push_macroman(&mut self, bytes: &[u8]) {
-        if bytes.is_empty() {
-            return;
-        }
-
-        let len = self.string.len.get();
-        let required = len + bytes.len();
-        if required > self.string.capacity() {
-            self.string.raw.unlock();
-            self.string.reserve(bytes.len()).expect("HStringRefMut::push_macroman: allocation failed");
-            self.ptr = self.string.raw.lock() as *mut u8;
-        }
-
-        unsafe {
-            ptr::copy_nonoverlapping(bytes.as_ptr(), self.ptr.add(len), bytes.len());
-        }
-        self.string.len.set(len + bytes.len());
-    }
-
-    /// Push a UTF-8 string, converting to MacRoman.
-    ///
-    /// Characters that cannot be represented in MacRoman are replaced with '?'.
-    /// May temporarily unlock to resize if needed.
-    #[inline]
-    pub fn push_str(&mut self, s: &str) {
-        if s.is_empty() {
-            return;
-        }
-
-        let len = self.string.len.get();
-        let char_count = s.chars().count();
-        let required = len + char_count;
-        if required > self.string.capacity() {
-            self.string.raw.unlock();
-            self.string.reserve(char_count).expect("HStringRefMut::push_str: allocation failed");
-            self.ptr = self.string.raw.lock() as *mut u8;
-        }
-
-        let mut pos = len;
-        for c in s.chars() {
-            let byte = char_to_macroman(c).unwrap_or(b'?');
-            unsafe {
-                ptr::write(self.ptr.add(pos), byte);
-            }
-            pos += 1;
-        }
-        self.string.len.set(pos);
-    }
-
-    /// Push a single Unicode character, converting to MacRoman.
-    #[inline]
-    pub fn push_char(&mut self, c: char) {
-        let byte = char_to_macroman(c).unwrap_or(b'?');
-        self.push_macroman_byte(byte);
+    pub fn as_mut_ptr(&mut self) -> *mut u8 {
+        self.ptr
     }
 
     /// Clear the string.
     #[inline]
     pub fn clear(&mut self) {
-        self.string.len.set(0);
+        unsafe {
+            ptr::write(self.ptr, 0);
+        }
+    }
+
+    /// Push a MacRoman byte to the string.
+    ///
+    /// Returns `false` if the string is at maximum capacity (255 chars).
+    #[inline]
+    pub fn push(&mut self, byte: u8) -> bool {
+        let len = unsafe { *self.ptr as usize };
+        if len >= MAX_LEN {
+            return false;
+        }
+
+        // May need to resize
+        let required = len + 2; // +1 for new char, +1 for length byte
+        if required > self.handle.raw.size() {
+            self.handle.raw.unlock();
+            if self.handle.reserve(len + 1).is_err() {
+                self.ptr = self.handle.raw.lock() as *mut u8;
+                return false;
+            }
+            self.ptr = self.handle.raw.lock() as *mut u8;
+        }
+
+        unsafe {
+            // Write new character
+            ptr::write(self.ptr.add(len + 1), byte);
+            // Update length
+            ptr::write(self.ptr, (len + 1) as u8);
+        }
+        true
+    }
+
+    /// Push a Unicode character, converting to MacRoman.
+    ///
+    /// Returns `false` if the character cannot be represented or string is full.
+    #[cfg(feature = "utf8")]
+    #[inline]
+    pub fn push_char(&mut self, c: char) -> bool {
+        match char_to_macroman(c) {
+            Some(byte) => self.push(byte),
+            None => false,
+        }
     }
 
     /// Truncate the string to the given length.
     #[inline]
     pub fn truncate(&mut self, new_len: usize) {
-        let len = self.string.len.get();
+        let len = unsafe { *self.ptr as usize };
         if new_len < len {
-            self.string.len.set(new_len);
+            unsafe {
+                ptr::write(self.ptr, new_len as u8);
+            }
         }
     }
+}
 
-    /// Iterate over the characters as Unicode.
+impl Deref for StringHandleRefMut<'_> {
+    type Target = pstr;
+
     #[inline]
-    pub fn chars(&self) -> MacRomanChars<'_> {
-        MacRomanChars::new(self.as_bytes())
+    fn deref(&self) -> &pstr {
+        let len = unsafe { *self.ptr as usize };
+        let slice = unsafe { core::slice::from_raw_parts(self.ptr, len + 1) };
+        unsafe { pstr::from_bytes_unchecked(slice) }
     }
 }
 
-impl Deref for HStringRefMut<'_> {
-    type Target = [u8];
-
-    #[inline]
-    fn deref(&self) -> &[u8] {
-        self.as_bytes()
-    }
-}
-
-impl Drop for HStringRefMut<'_> {
+impl Drop for StringHandleRefMut<'_> {
     #[inline]
     fn drop(&mut self) {
-        self.string.raw.unlock();
+        self.handle.raw.unlock();
     }
 }
 
@@ -619,22 +496,35 @@ impl Drop for HStringRefMut<'_> {
 // Iterators
 // ============================================================================
 
-/// Iterator over HString characters as Unicode.
+/// Iterator over StringHandle characters as Unicode.
 ///
 /// This locks the string for the duration of iteration.
-pub struct HStringChars<'a> {
-    guard: HStringRef<'a>,
+#[cfg(feature = "utf8")]
+pub struct StringHandleChars<'a> {
+    guard: StringHandleRef<'a>,
     pos: usize,
 }
 
-impl Iterator for HStringChars<'_> {
+#[cfg(feature = "utf8")]
+impl<'a> StringHandleChars<'a> {
+    /// Create a new iterator over the string's characters.
+    pub fn new(handle: &'a StringHandle) -> Self {
+        Self {
+            guard: handle.lock(),
+            pos: 0,
+        }
+    }
+}
+
+#[cfg(feature = "utf8")]
+impl Iterator for StringHandleChars<'_> {
     type Item = char;
 
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
         let len = self.guard.len();
         if self.pos < len {
-            let byte = unsafe { *self.guard.ptr.add(self.pos) };
+            let byte = unsafe { *self.guard.ptr.add(self.pos + 1) };
             self.pos += 1;
             Some(macroman_to_char(byte))
         } else {
@@ -649,4 +539,13 @@ impl Iterator for HStringChars<'_> {
     }
 }
 
-impl ExactSizeIterator for HStringChars<'_> {}
+#[cfg(feature = "utf8")]
+impl ExactSizeIterator for StringHandleChars<'_> {}
+
+// ============================================================================
+// Type alias for backward compatibility
+// ============================================================================
+
+/// Deprecated alias for `StringHandle`.
+#[deprecated(since = "0.2.0", note = "Use StringHandle instead")]
+pub type HString = StringHandle;

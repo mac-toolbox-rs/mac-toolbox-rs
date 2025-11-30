@@ -8,12 +8,13 @@
 //!
 //! - [`HVec<T>`]: Growable array, similar to `Vec<T>`
 //! - [`HHashMap<K, V>`]: Hash map with linear probing
-//! - [`HString`]: MacRoman-encoded string with Pascal string support
+//! - [`StringHandle`]: MacRoman-encoded Pascal string in relocatable memory
 //!
 //! # Example
 //!
 //! ```rust,ignore
-//! use mac_toolbox::collections::{HVec, HHashMap, HString};
+//! use mac_toolbox::collections::{HVec, HHashMap, StringHandle};
+//! use mac_toolbox::p;
 //!
 //! // Vector
 //! let mut v = HVec::new();
@@ -24,8 +25,8 @@
 //! let mut map = HHashMap::new();
 //! map.insert(1, "one");
 //!
-//! // String
-//! let s = HString::from_utf8("Hello, Mac!");
+//! // String from Pascal string literal
+//! let s = StringHandle::from_pstr(p!("Hello, Mac!"));
 //! ```
 
 mod hash;
@@ -35,7 +36,11 @@ mod vec;
 
 pub use self::hash::{fnv1a_hash, fnv1a_mix, HHash};
 pub use self::hashmap::{HHashMap, HHashMapRef, HHashMapRefMut};
-pub use self::string::{HString, HStringRef, HStringRefMut};
+pub use self::string::{StringHandle, StringHandleRef, StringHandleRefMut, MAX_LEN};
+#[cfg(feature = "utf8")]
+pub use self::string::StringHandleChars;
+#[allow(deprecated)]
+pub use self::string::HString;
 pub use self::vec::{HVec, HVecBuilder, HVecIntoIter, HVecIter, HVecIterMut, HVecRef, HVecRefMut};
 
 // Re-export the hvec! macro so it can be used as `collections::hvec!`

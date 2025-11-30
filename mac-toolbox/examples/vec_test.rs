@@ -8,7 +8,7 @@
 #![no_std]
 #![no_main]
 
-use mac_toolbox::{sys_beep, delay, hvec};
+use mac_toolbox::{delay, hvec, sys_beep};
 use mac_toolbox_macros::mac_main;
 
 #[mac_main]

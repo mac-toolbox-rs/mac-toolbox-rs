@@ -13,8 +13,22 @@
 //! - [`Hrc<T>`]: Reference-counted handle for shared ownership
 //! - [`collections::HVec<T>`]: A growable array using handle-based storage
 //! - [`collections::HHashMap<K, V>`]: Hash map using handle-based storage
-//! - [`collections::HString`]: MacRoman-encoded string with Pascal string support
+//! - [`collections::StringHandle`]: MacRoman-encoded string (Pascal format)
+//! - [`strings::pstr`]: Pascal string slice type for Toolbox FFI
 //! - [`MacAllocator`]: A global allocator using `NewPtr` (requires `alloc` feature)
+//!
+//! # Pascal Strings
+//!
+//! ```rust,ignore
+//! use mac_toolbox::p;
+//! use mac_toolbox::strings::pstr;
+//!
+//! // Compile-time Pascal string literal
+//! const APP_NAME: &pstr = p!("My Mac App");
+//!
+//! // Pass to Toolbox functions
+//! unsafe { SetWTitle(window, APP_NAME.as_ptr()); }
+//! ```
 //!
 //! # Example
 //!
@@ -79,8 +93,16 @@ pub mod handle;
 // Handle-based collections
 pub mod collections;
 
-// MacRoman encoding support
+// MacRoman encoding support (behind utf8 feature)
+#[cfg(feature = "utf8")]
 pub mod encoding;
+
+// Pascal string type
+pub mod strings;
+pub use strings::pstr;
+
+// Re-export the p! macro for creating Pascal string literals
+pub use mac_toolbox_macros::p;
 
 // Sound toolbox functions
 pub mod sound;
