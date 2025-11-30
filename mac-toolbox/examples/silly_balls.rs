@@ -13,7 +13,7 @@
 use mac_toolbox::events::button;
 use mac_toolbox::os::sys_environs;
 use mac_toolbox::p;
-use mac_toolbox::quickdraw::{random, ColorGraphicsPort, RGBColor, Rect};
+use mac_toolbox::quickdraw::{random, GraphicsPort, RGBColor, Rect};
 use mac_toolbox::sound::sys_beep;
 use mac_toolbox::MacApp;
 use mac_toolbox_macros::mac_main;
@@ -24,7 +24,7 @@ const BALL_HEIGHT: i16 = 20;
 const BALL_SIZE: i16 = 8; // Size of text in each ball
 
 /// Draw a new ball at a random location with a random color.
-fn new_ball(port: &ColorGraphicsPort, wind_rect: &Rect) {
+fn new_ball(port: &GraphicsPort, wind_rect: &Rect) {
     // Make a random new color for the ball.
     let mut ball_color = RGBColor::new(random() as u16, random() as u16, random() as u16);
 
@@ -83,12 +83,10 @@ fn main() -> Result<(), ()> {
     let wind_rect = qd.screen_bounds().inset_by(50, 50);
 
     // Create a color window using the convenience method
-    let window = app
-        .try_new_color_window(&wind_rect, p!("Rust Land"), false)
-        .ok_or(())?;
+    let window = app.new_window(&wind_rect, p!("Rust Land"), false);
 
     // Set as current port, erase the window content, and set font size
-    let port = app.set_color_port(&window);
+    let port = app.set_port(&window);
     let local_rect = wind_rect.to_local();
     port.erase_rect(&local_rect);
     port.text_size(BALL_SIZE);

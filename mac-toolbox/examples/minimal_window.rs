@@ -20,11 +20,11 @@ fn main() {
     let wind_rect = app.qd().screen_bounds().inset_by(50, 50);
 
     // Create a simple color window using the convenience method
-    let window = app.new_color_window(&wind_rect, p!("Minimal Test"), false);
+    let window = app.new_window(&wind_rect, p!("Minimal Test"), false);
 
     // Erase window to white
-    // set_color_port borrows &mut app, ensuring only one port exists at a time
-    let port = app.set_color_port(&window);
+    // set_port borrows &mut app, ensuring only one port exists at a time
+    let port = app.set_port(&window);
     port.erase_rect(&wind_rect.to_local());
 
     // Wait for mouse click

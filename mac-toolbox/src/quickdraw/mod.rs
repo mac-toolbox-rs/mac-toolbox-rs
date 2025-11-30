@@ -78,7 +78,7 @@ pub use globals::{
     init_graf, qd_black, qd_dk_gray, qd_gray, qd_lt_gray, qd_rand_seed_ptr, qd_screen_bounds,
     qd_white, QDGlobals,
 };
-pub use port::{ColorGraphicsPort, GraphicsPort};
+pub use port::{BWGraphicsPort, GraphicsPort};
 pub use types::{Pattern, RGBColor};
 
 /// Generate a pseudo-random number.

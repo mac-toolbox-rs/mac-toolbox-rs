@@ -38,11 +38,11 @@
 //!     .init_windows();  // Stop here - no menus, dialogs, etc.
 //! ```
 
-use crate::quickdraw::port::{ColorGraphicsPort, GraphicsPort};
+use crate::quickdraw::port::{BWGraphicsPort, GraphicsPort};
 use crate::quickdraw::{init_graf, qd_globals_mut_ptr, qd_rand_seed_ptr, QuickDraw, Rect};
 use crate::strings::pstr;
 use crate::sys;
-use crate::windows::{proc_id, AsColorWindow, AsWindow, ColorWindow, Window};
+use crate::windows::{proc_id, AsBWWindow, AsWindow, BWWindow, Window};
 use core::marker::PhantomData;
 
 /// Flag to ensure MacApp is only created once.
@@ -575,10 +575,10 @@ impl EventContext {
         Window::new(bounds, title, true, proc_id::DOCUMENT_PROC, go_away)
     }
 
-    /// Create a new color window.
+    /// Create a new black-and-white window (legacy).
     #[inline]
-    pub fn new_color_window(&self, bounds: &Rect, title: &pstr, go_away: bool) -> ColorWindow {
-        ColorWindow::new(bounds, title, true, proc_id::DOCUMENT_PROC, go_away)
+    pub fn new_bw_window(&self, bounds: &Rect, title: &pstr, go_away: bool) -> BWWindow {
+        BWWindow::new(bounds, title, true, proc_id::DOCUMENT_PROC, go_away)
     }
 
     // ========================================================================
@@ -653,13 +653,16 @@ impl EventContext {
     // Graphics Port
     // ========================================================================
 
-    /// Set a B&W window as the current graphics port and return a port for drawing.
+    /// Set a window as the current graphics port and return a port for drawing.
     ///
     /// Takes `&mut self` to ensure only one graphics port exists at a time,
     /// matching Classic Mac OS's single "current port" (`thePort`) model.
     ///
     /// Accepts any type implementing [`AsWindow`](crate::windows::AsWindow), including
     /// both owned [`Window`](crate::windows::Window) and borrowed [`WindowRef`](crate::windows::WindowRef).
+    ///
+    /// The returned [`GraphicsPort`] provides both standard QuickDraw methods
+    /// and color-specific operations like [`rgb_fore_color`](GraphicsPort::rgb_fore_color).
     ///
     /// # Example
     ///
@@ -680,19 +683,19 @@ impl EventContext {
         unsafe { GraphicsPort::new() }
     }
 
-    /// Set a color window as the current graphics port and return a port for drawing.
+    /// Set a black-and-white window as the current graphics port and return a port for drawing (legacy).
     ///
     /// Takes `&mut self` to ensure only one graphics port exists at a time,
     /// matching Classic Mac OS's single "current port" (`thePort`) model.
     ///
-    /// Accepts any type implementing [`AsColorWindow`](crate::windows::AsColorWindow).
+    /// Accepts any type implementing [`AsBWWindow`](crate::windows::AsBWWindow).
     ///
-    /// The returned [`ColorGraphicsPort`] provides both standard QuickDraw methods
-    /// and color-specific operations like [`rgb_fore_color`](ColorGraphicsPort::rgb_fore_color).
+    /// For most Mac OS 8/9 applications, use [`set_port`](Self::set_port) with a
+    /// [`Window`](crate::windows::Window) instead for Color QuickDraw support.
     #[inline]
-    pub fn set_color_port(&mut self, window: impl crate::windows::AsColorWindow) -> ColorGraphicsPort<'_> {
-        window.as_color_window().set_port_internal();
-        unsafe { ColorGraphicsPort::new() }
+    pub fn set_bw_port(&mut self, window: impl crate::windows::AsBWWindow) -> BWGraphicsPort<'_> {
+        window.as_bw_window().set_port_internal();
+        unsafe { BWGraphicsPort::new() }
     }
 }
 
@@ -787,7 +790,7 @@ impl MacApp<Ready> {
 impl<State: WindowsInitialized> MacApp<State> {
     /// Create a new window.
     ///
-    /// This is a convenience method that creates a standard document window
+    /// This is a convenience method that creates a standard color document window
     /// with reasonable defaults. For more control, use [`Window::new`] directly.
     ///
     /// # Arguments
@@ -804,7 +807,7 @@ impl<State: WindowsInitialized> MacApp<State> {
 
     /// Try to create a new window.
     ///
-    /// This is a convenience method that creates a standard document window
+    /// This is a convenience method that creates a standard color document window
     /// with reasonable defaults. For more control, use [`Window::try_new`] directly.
     ///
     /// # Arguments
@@ -819,10 +822,13 @@ impl<State: WindowsInitialized> MacApp<State> {
         Window::try_new(bounds, title, true, proc_id::DOCUMENT_PROC, go_away)
     }
 
-    /// Create a new color window.
+    /// Create a new black-and-white window (legacy).
     ///
-    /// This is a convenience method that creates a color document window
-    /// with reasonable defaults. For more control, use [`ColorWindow::new`] directly.
+    /// This is a convenience method that creates a B&W document window
+    /// with reasonable defaults. For more control, use [`BWWindow::new`] directly.
+    ///
+    /// For most Mac OS 8/9 applications, use [`new_window`](Self::new_window) instead
+    /// for Color QuickDraw support.
     ///
     /// # Arguments
     /// * `bounds` - The window's content region bounds in global coordinates
@@ -831,18 +837,15 @@ impl<State: WindowsInitialized> MacApp<State> {
     ///
     /// # Panics
     /// Panics if window creation fails.
-    ///
-    /// # Requirements
-    /// Color QuickDraw must be available (check with `SysEnvRec::has_color_qd()`).
     #[inline]
-    pub fn new_color_window(&self, bounds: &Rect, title: &pstr, go_away: bool) -> ColorWindow {
-        ColorWindow::new(bounds, title, true, proc_id::DOCUMENT_PROC, go_away)
+    pub fn new_bw_window(&self, bounds: &Rect, title: &pstr, go_away: bool) -> BWWindow {
+        BWWindow::new(bounds, title, true, proc_id::DOCUMENT_PROC, go_away)
     }
 
-    /// Try to create a new color window.
+    /// Try to create a new black-and-white window (legacy).
     ///
-    /// This is a convenience method that creates a color document window
-    /// with reasonable defaults. For more control, use [`ColorWindow::try_new`] directly.
+    /// This is a convenience method that creates a B&W document window
+    /// with reasonable defaults. For more control, use [`BWWindow::try_new`] directly.
     ///
     /// # Arguments
     /// * `bounds` - The window's content region bounds in global coordinates
@@ -850,18 +853,15 @@ impl<State: WindowsInitialized> MacApp<State> {
     /// * `go_away` - Whether the window has a close box
     ///
     /// # Returns
-    /// `Some(ColorWindow)` on success, `None` if window creation failed.
-    ///
-    /// # Requirements
-    /// Color QuickDraw must be available (check with `SysEnvRec::has_color_qd()`).
+    /// `Some(BWWindow)` on success, `None` if window creation failed.
     #[inline]
-    pub fn try_new_color_window(
+    pub fn try_new_bw_window(
         &self,
         bounds: &Rect,
         title: &pstr,
         go_away: bool,
-    ) -> Option<ColorWindow> {
-        ColorWindow::try_new(bounds, title, true, proc_id::DOCUMENT_PROC, go_away)
+    ) -> Option<BWWindow> {
+        BWWindow::try_new(bounds, title, true, proc_id::DOCUMENT_PROC, go_away)
     }
 
     /// Get the QuickDraw API for accessing globals.
@@ -870,9 +870,8 @@ impl<State: WindowsInitialized> MacApp<State> {
     /// globals like screen bounds and standard patterns. This can be called
     /// multiple times without restriction.
     ///
-    /// For drawing operations, use [`set_port()`](Self::set_port) or
-    /// [`set_color_port()`](Self::set_color_port) which enforce single-port
-    /// exclusivity.
+    /// For drawing operations, use [`set_port()`](Self::set_port) which enforces
+    /// single-port exclusivity.
     ///
     /// # Example
     ///
@@ -886,13 +885,16 @@ impl<State: WindowsInitialized> MacApp<State> {
         QuickDraw::new()
     }
 
-    /// Set a B&W window as the current graphics port and return a port for drawing.
+    /// Set a window as the current graphics port and return a port for drawing.
     ///
     /// Takes `&mut self` to ensure only one graphics port exists at a time,
     /// matching Classic Mac OS's single "current port" (`thePort`) model.
     ///
-    /// Accepts any type implementing [`AsWindow`](crate::windows::AsWindow).
-    /// For color windows, use [`set_color_port`](Self::set_color_port) instead.
+    /// Accepts any type implementing [`AsWindow`](crate::windows::AsWindow), including
+    /// both owned [`Window`](crate::windows::Window) and borrowed [`WindowRef`](crate::windows::WindowRef).
+    ///
+    /// The returned [`GraphicsPort`] provides both standard QuickDraw methods
+    /// and color-specific operations like [`rgb_fore_color`](GraphicsPort::rgb_fore_color).
     ///
     /// # Example
     ///
@@ -902,6 +904,7 @@ impl<State: WindowsInitialized> MacApp<State> {
     /// let window = app.new_window(&bounds, p!("My Window"), true);
     ///
     /// let port = app.set_port(&window);
+    /// port.rgb_fore_color(&RGBColor::RED);
     /// port.paint_oval(&bounds.to_local());
     /// // port is dropped here, releasing the borrow on app
     /// ```
@@ -911,31 +914,30 @@ impl<State: WindowsInitialized> MacApp<State> {
         unsafe { GraphicsPort::new() }
     }
 
-    /// Set a color window as the current graphics port and return a port for drawing.
+    /// Set a black-and-white window as the current graphics port and return a port for drawing (legacy).
     ///
     /// Takes `&mut self` to ensure only one graphics port exists at a time,
     /// matching Classic Mac OS's single "current port" (`thePort`) model.
     ///
-    /// Accepts any type implementing [`AsColorWindow`](crate::windows::AsColorWindow).
+    /// Accepts any type implementing [`AsBWWindow`](crate::windows::AsBWWindow).
     ///
-    /// The returned [`ColorGraphicsPort`] provides both standard QuickDraw methods
-    /// and color-specific operations like [`rgb_fore_color`](ColorGraphicsPort::rgb_fore_color).
+    /// For most Mac OS 8/9 applications, use [`set_port`](Self::set_port) with a
+    /// [`Window`](crate::windows::Window) instead for Color QuickDraw support.
     ///
     /// # Example
     ///
     /// ```rust,ignore
     /// let mut app = MacApp::new().init_all();
     /// let bounds = app.qd().screen_bounds().inset_by(50, 50);
-    /// let window = app.new_color_window(&bounds, p!("My Window"), true);
+    /// let window = app.new_bw_window(&bounds, p!("My Window"), true);
     ///
-    /// let port = app.set_color_port(&window);
-    /// port.rgb_fore_color(&RGBColor::RED);
+    /// let port = app.set_bw_port(&window);
     /// port.paint_oval(&bounds.to_local());
     /// // port is dropped here, releasing the borrow on app
     /// ```
     #[inline]
-    pub fn set_color_port(&mut self, window: impl AsColorWindow) -> ColorGraphicsPort<'_> {
-        window.as_color_window().set_port_internal();
-        unsafe { ColorGraphicsPort::new() }
+    pub fn set_bw_port(&mut self, window: impl AsBWWindow) -> BWGraphicsPort<'_> {
+        window.as_bw_window().set_port_internal();
+        unsafe { BWGraphicsPort::new() }
     }
 }

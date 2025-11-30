@@ -7,10 +7,10 @@
 //! # Port Types
 //!
 //! There are two kinds of graphics ports:
-//! - [`GraphicsPort`]: Black-and-white port from a regular [`Window`](crate::windows::Window)
-//! - [`ColorGraphicsPort`]: Color port from a [`ColorWindow`](crate::windows::ColorWindow)
+//! - [`GraphicsPort`]: Color port from a [`Window`](crate::windows::Window) (Color QuickDraw, the default)
+//! - [`BWGraphicsPort`]: Black-and-white port from a [`BWWindow`](crate::windows::BWWindow) (legacy)
 //!
-//! Color-specific APIs like `rgb_fore_color()` are only available on [`ColorGraphicsPort`].
+//! Color-specific APIs like `rgb_fore_color()` are only available on [`GraphicsPort`].
 //!
 //! # Port Exclusivity
 //!
@@ -26,10 +26,10 @@
 //!
 //! let mut app = MacApp::new().init_all();
 //! let bounds = app.screen_bounds().inset_by(50, 50);
-//! let window = app.new_color_window(&bounds, p!("Demo"), true);
+//! let window = app.new_window(&bounds, p!("Demo"), true);
 //!
 //! // Get exclusive drawing access - qd() borrows &mut app
-//! let port = app.qd().set_color_port(&window);  // ColorGraphicsPort
+//! let port = app.set_port(&window);  // GraphicsPort
 //! port.rgb_fore_color(&RGBColor::RED);
 //! port.paint_oval(&bounds.to_local());
 //! // port dropped here, app is no longer borrowed
@@ -42,28 +42,28 @@ use crate::sys;
 use core::marker::PhantomData;
 
 // ============================================================================
-// GraphicsPort (B&W)
+// BWGraphicsPort (legacy black-and-white)
 // ============================================================================
 
-/// A black-and-white graphics port context for QuickDraw drawing operations.
+/// A black-and-white graphics port context for QuickDraw drawing operations (legacy).
 ///
-/// This type is returned by [`MacApp::set_port`](crate::app::MacApp::set_port)
-/// when called with a [`Window`](crate::windows::Window) and provides standard
+/// This type is returned by [`MacApp::set_bw_port`](crate::app::MacApp::set_bw_port)
+/// when called with a [`BWWindow`](crate::windows::BWWindow) and provides standard
 /// QuickDraw drawing methods.
 ///
-/// For color drawing operations, use [`ColorGraphicsPort`] with a
-/// [`ColorWindow`](crate::windows::ColorWindow).
+/// For most Mac OS 8/9 applications, use [`GraphicsPort`] with a
+/// [`Window`](crate::windows::Window) instead for Color QuickDraw support.
 ///
 /// # Lifetime
 ///
 /// The lifetime parameter ties the port to the `MacApp` that created it,
 /// ensuring only one port exists at a time.
-pub struct GraphicsPort<'a> {
+pub struct BWGraphicsPort<'a> {
     _marker: PhantomData<&'a ()>,
 }
 
-impl<'a> GraphicsPort<'a> {
-    /// Create a new black-and-white GraphicsPort.
+impl<'a> BWGraphicsPort<'a> {
+    /// Create a new black-and-white BWGraphicsPort.
     ///
     /// # Safety
     ///
@@ -77,13 +77,13 @@ impl<'a> GraphicsPort<'a> {
 }
 
 // ============================================================================
-// ColorGraphicsPort
+// GraphicsPort (Color QuickDraw)
 // ============================================================================
 
 /// A color graphics port context for Color QuickDraw drawing operations.
 ///
 /// This type is returned by [`MacApp::set_port`](crate::app::MacApp::set_port)
-/// when called with a [`ColorWindow`](crate::windows::ColorWindow) and provides
+/// when called with a [`Window`](crate::windows::Window) and provides
 /// both standard QuickDraw methods and color-specific operations like
 /// [`rgb_fore_color`](Self::rgb_fore_color).
 ///
@@ -100,17 +100,17 @@ impl<'a> GraphicsPort<'a> {
 ///
 /// let mut app = MacApp::new().init_all();
 /// let bounds = app.screen_bounds().inset_by(50, 50);
-/// let window = app.new_color_window(&bounds, p!("Demo"), true);
+/// let window = app.new_window(&bounds, p!("Demo"), true);
 ///
-/// let port = app.qd().set_color_port(&window);
+/// let port = app.set_port(&window);
 /// port.rgb_fore_color(&RGBColor::RED);
 /// port.paint_oval(&bounds.to_local());
 /// ```
-pub struct ColorGraphicsPort<'a> {
+pub struct GraphicsPort<'a> {
     _marker: PhantomData<&'a ()>,
 }
 
-impl<'a> ColorGraphicsPort<'a> {
+impl<'a> GraphicsPort<'a> {
     /// Create a new color GraphicsPort.
     ///
     /// # Safety
@@ -324,17 +324,17 @@ macro_rules! impl_common_port_ops {
 }
 
 // Apply the macro to both port types
+impl_common_port_ops!(BWGraphicsPort<'a>);
 impl_common_port_ops!(GraphicsPort<'a>);
-impl_common_port_ops!(ColorGraphicsPort<'a>);
 
 // ============================================================================
-// Color QuickDraw operations (only available on ColorGraphicsPort)
+// Color QuickDraw operations (only available on GraphicsPort)
 // ============================================================================
 
-impl<'a> ColorGraphicsPort<'a> {
+impl<'a> GraphicsPort<'a> {
     /// Set the foreground color for subsequent drawing.
     ///
-    /// This is only available on color graphics ports (from [`ColorWindow`](crate::windows::ColorWindow)).
+    /// This is only available on color graphics ports (from [`Window`](crate::windows::Window)).
     #[inline]
     pub fn rgb_fore_color(&self, color: &RGBColor) {
         unsafe { sys::RGBForeColor(color.as_ptr()) }
@@ -342,7 +342,7 @@ impl<'a> ColorGraphicsPort<'a> {
 
     /// Set the background color.
     ///
-    /// This is only available on color graphics ports (from [`ColorWindow`](crate::windows::ColorWindow)).
+    /// This is only available on color graphics ports (from [`Window`](crate::windows::Window)).
     #[inline]
     pub fn rgb_back_color(&self, color: &RGBColor) {
         unsafe { sys::RGBBackColor(color.as_ptr()) }
