@@ -108,6 +108,22 @@ impl QDGlobals {
         self.0.randSeed = seed;
     }
 
+    /// Get a mutable pointer to the random seed.
+    ///
+    /// This is useful for passing to GetDateTime to seed the random number generator.
+    #[inline]
+    pub fn rand_seed_ptr(&mut self) -> *mut u32 {
+        core::ptr::addr_of_mut!(self.0.randSeed) as *mut u32
+    }
+
+    /// Get the screen bounds as a Rect.
+    ///
+    /// After initialization, this contains the bounds of the main screen.
+    #[inline]
+    pub fn screen_bounds(&self) -> super::Rect {
+        super::Rect(self.0.screenBits.bounds)
+    }
+
     /// Get the current graphics port pointer.
     ///
     /// Returns `None` if no port is set.

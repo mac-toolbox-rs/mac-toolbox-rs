@@ -28,8 +28,16 @@
 //! }
 //! ```
 
+mod drawing;
 mod globals;
 mod types;
 
+pub use drawing::{
+    clip_rect, erase_oval, erase_rect, erase_round_rect, fill_oval, fill_round_rect, frame_oval,
+    frame_rect, frame_round_rect, get_pen, inset_rect, invert_oval, invert_round_rect, line,
+    line_to, move_by, move_to, offset_rect, paint_oval, paint_rect, paint_round_rect, pen_mode,
+    pen_normal, pen_pat, pen_size, set_rect, Point, Rect, PAT_BIC, PAT_COPY, PAT_OR, PAT_XOR,
+    SRC_BIC, SRC_COPY, SRC_OR, SRC_XOR,
+};
 pub use globals::{init_graf, QDGlobals};
 pub use types::Pattern;

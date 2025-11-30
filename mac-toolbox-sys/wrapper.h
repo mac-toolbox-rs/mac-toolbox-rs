@@ -22,3 +22,27 @@
 
 /* QuickDraw - Graphics primitives */
 #include <Quickdraw.h>
+
+/* Window Manager - Window creation and management */
+#include <MacWindows.h>
+
+/* Font Manager - Font selection and text sizing */
+#include <Fonts.h>
+
+/* Menu Manager - Menu creation and management */
+#include <Menus.h>
+
+/* Dialog Manager - Dialog and alert handling */
+#include <Dialogs.h>
+
+/* TextEdit - Text editing support */
+#include <TextEdit.h>
+
+/* Event Manager - User input and events */
+#include <Events.h>
+
+/* Gestalt - System environment checking */
+#include <Gestalt.h>
+
+/* Tool Utilities - Random, etc. */
+#include <ToolUtils.h>
