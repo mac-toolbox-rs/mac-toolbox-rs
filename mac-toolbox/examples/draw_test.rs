@@ -117,17 +117,8 @@ fn main() {
         true, // has close box
     );
 
-    let window = match window {
-        Some(w) => w,
-        None => {
-            // Window creation failed
-            sys_beep(60);
-            return;
-        }
-    };
-
-    // Set the window as our drawing port
-    window.set_port();
+    // Set the window as our drawing port using low-level API
+    unsafe { mac_toolbox::sys::SetPort(window.as_ptr()) };
 
     // Beep to signal start
     sys_beep(5);

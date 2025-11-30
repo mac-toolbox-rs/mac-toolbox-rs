@@ -73,13 +73,6 @@ impl QDGlobals {
         })
     }
 
-    /// Returns a pointer to `thePort` field for use with `InitGraf`.
-    #[inline]
-    fn the_port_ptr(&mut self) -> *mut sys::GrafPtr {
-        // Use addr_of_mut! to avoid creating a reference to a packed field
-        core::ptr::addr_of_mut!(self.0.thePort)
-    }
-
     /// Get the screen bitmap.
     ///
     /// After initialization, this contains information about the main screen.
@@ -190,6 +183,7 @@ impl Default for QDGlobals {
 /// - The `QDGlobals` storage must remain valid for the program's lifetime
 /// - This should only be called once during program initialization
 /// - The storage is typically a `static mut` variable
+/// - The pointer must be valid and properly aligned
 ///
 /// # Example
 ///
@@ -199,13 +193,81 @@ impl Default for QDGlobals {
 /// static mut QD: QDGlobals = QDGlobals::new();
 ///
 /// unsafe {
-///     init_graf(&mut QD);
+///     init_graf(&raw mut QD);
 ///     // QuickDraw is now ready for use
 /// }
 /// ```
 #[inline]
-pub unsafe fn init_graf(qd: &mut QDGlobals) {
+pub unsafe fn init_graf(qd: *mut QDGlobals) {
     // InitGraf expects a pointer to thePort field.
     // QuickDraw offsets backwards from this to find the rest of the structure.
-    sys::InitGraf(qd.the_port_ptr() as *mut core::ffi::c_void);
+    let the_port_ptr = ptr::addr_of_mut!((*qd).0.thePort);
+    sys::InitGraf(the_port_ptr as *mut core::ffi::c_void);
+}
+
+// ============================================================================
+// Raw pointer accessors for use with static mut
+// ============================================================================
+
+/// Get the screen bounds from a raw pointer to QDGlobals.
+///
+/// # Safety
+/// The pointer must be valid and the QDGlobals must have been initialized.
+#[inline]
+pub unsafe fn qd_screen_bounds(qd: *const QDGlobals) -> super::Rect {
+    super::Rect((*qd).0.screenBits.bounds)
+}
+
+/// Get a pointer to the random seed for use with GetDateTime.
+///
+/// # Safety
+/// The pointer must be valid.
+#[inline]
+pub unsafe fn qd_rand_seed_ptr(qd: *mut QDGlobals) -> *mut u32 {
+    ptr::addr_of_mut!((*qd).0.randSeed) as *mut u32
+}
+
+/// Get the black pattern from a raw pointer to QDGlobals.
+///
+/// # Safety
+/// The pointer must be valid and the QDGlobals must have been initialized.
+#[inline]
+pub unsafe fn qd_black(qd: *const QDGlobals) -> &'static Pattern {
+    &*(ptr::addr_of!((*qd).0.black) as *const Pattern)
+}
+
+/// Get the white pattern from a raw pointer to QDGlobals.
+///
+/// # Safety
+/// The pointer must be valid and the QDGlobals must have been initialized.
+#[inline]
+pub unsafe fn qd_white(qd: *const QDGlobals) -> &'static Pattern {
+    &*(ptr::addr_of!((*qd).0.white) as *const Pattern)
+}
+
+/// Get the gray pattern from a raw pointer to QDGlobals.
+///
+/// # Safety
+/// The pointer must be valid and the QDGlobals must have been initialized.
+#[inline]
+pub unsafe fn qd_gray(qd: *const QDGlobals) -> &'static Pattern {
+    &*(ptr::addr_of!((*qd).0.gray) as *const Pattern)
+}
+
+/// Get the light gray pattern from a raw pointer to QDGlobals.
+///
+/// # Safety
+/// The pointer must be valid and the QDGlobals must have been initialized.
+#[inline]
+pub unsafe fn qd_lt_gray(qd: *const QDGlobals) -> &'static Pattern {
+    &*(ptr::addr_of!((*qd).0.ltGray) as *const Pattern)
+}
+
+/// Get the dark gray pattern from a raw pointer to QDGlobals.
+///
+/// # Safety
+/// The pointer must be valid and the QDGlobals must have been initialized.
+#[inline]
+pub unsafe fn qd_dk_gray(qd: *const QDGlobals) -> &'static Pattern {
+    &*(ptr::addr_of!((*qd).0.dkGray) as *const Pattern)
 }

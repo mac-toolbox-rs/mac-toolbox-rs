@@ -121,3 +121,26 @@ pub mod quickdraw;
 
 // Window Manager
 pub mod windows;
+
+// Application initialization with typestate safety
+pub mod app;
+pub use app::{
+    MacApp, Ready, WindowsInitialized, WithDialogs, WithFonts, WithMenus, WithQuickDraw,
+    WithTextEdit, WithWindows,
+};
+pub use quickdraw::QuickDraw;
+
+// Event Manager
+pub mod events;
+
+// Font Manager (placeholder)
+pub mod fonts;
+
+// Menu Manager (placeholder)
+pub mod menus;
+
+// TextEdit (placeholder)
+pub mod textedit;
+
+// Dialog Manager (placeholder)
+pub mod dialogs;

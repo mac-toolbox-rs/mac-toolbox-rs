@@ -89,3 +89,115 @@ impl core::fmt::Debug for Pattern {
         write!(f, "])")
     }
 }
+
+// ============================================================================
+// RGB Color (for Color QuickDraw)
+// ============================================================================
+
+/// An RGB color for Color QuickDraw.
+///
+/// Each component (red, green, blue) is a 16-bit value where 0 is minimum
+/// intensity and 0xFFFF is maximum intensity.
+///
+/// # Example
+///
+/// ```rust,ignore
+/// use mac_toolbox::quickdraw::RGBColor;
+///
+/// // Use predefined constants
+/// let red = RGBColor::RED;
+/// let white = RGBColor::WHITE;
+///
+/// // Or create a custom color
+/// let purple = RGBColor::new(0x8000, 0x0000, 0x8000);
+///
+/// // Invert a color
+/// let inverted = purple.inverted();
+/// ```
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RGBColor(pub(crate) sys::RGBColor);
+
+impl RGBColor {
+    /// Create a new RGB color.
+    #[inline]
+    pub const fn new(red: u16, green: u16, blue: u16) -> Self {
+        Self(sys::RGBColor { red, green, blue })
+    }
+
+    /// Get the red component.
+    #[inline]
+    pub const fn red(&self) -> u16 {
+        self.0.red
+    }
+
+    /// Get the green component.
+    #[inline]
+    pub const fn green(&self) -> u16 {
+        self.0.green
+    }
+
+    /// Get the blue component.
+    #[inline]
+    pub const fn blue(&self) -> u16 {
+        self.0.blue
+    }
+
+    /// Get a raw pointer for Toolbox calls.
+    #[inline]
+    pub const fn as_ptr(&self) -> *const sys::RGBColor {
+        &self.0
+    }
+
+    /// Get a mutable raw pointer for Toolbox calls.
+    #[inline]
+    pub fn as_mut_ptr(&mut self) -> *mut sys::RGBColor {
+        &mut self.0
+    }
+
+    /// Invert the color in place.
+    ///
+    /// This calls the Toolbox InvertColor function.
+    #[inline]
+    pub fn invert(&mut self) {
+        unsafe { sys::InvertColor(&mut self.0) };
+    }
+
+    /// Return an inverted copy of the color.
+    ///
+    /// This calls the Toolbox InvertColor function.
+    #[inline]
+    pub fn inverted(&self) -> Self {
+        let mut copy = *self;
+        copy.invert();
+        copy
+    }
+
+    // ========================================================================
+    // Color constants
+    // ========================================================================
+
+    /// Black (all components at minimum).
+    pub const BLACK: Self = Self::new(0, 0, 0);
+
+    /// White (all components at maximum).
+    pub const WHITE: Self = Self::new(0xFFFF, 0xFFFF, 0xFFFF);
+
+    /// Pure red.
+    pub const RED: Self = Self::new(0xFFFF, 0, 0);
+
+    /// Pure green.
+    pub const GREEN: Self = Self::new(0, 0xFFFF, 0);
+
+    /// Pure blue.
+    pub const BLUE: Self = Self::new(0, 0, 0xFFFF);
+
+    /// Yellow (red + green).
+    pub const YELLOW: Self = Self::new(0xFFFF, 0xFFFF, 0);
+
+    /// Cyan (green + blue).
+    pub const CYAN: Self = Self::new(0, 0xFFFF, 0xFFFF);
+
+    /// Magenta (red + blue).
+    pub const MAGENTA: Self = Self::new(0xFFFF, 0, 0xFFFF);
+}

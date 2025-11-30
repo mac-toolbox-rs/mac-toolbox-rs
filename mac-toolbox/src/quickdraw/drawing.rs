@@ -22,6 +22,12 @@ impl Rect {
         })
     }
 
+    /// Create a rectangle with origin at (0, 0) with the given width and height.
+    #[inline]
+    pub const fn from_size(width: i16, height: i16) -> Self {
+        Self::new(0, 0, height, width)
+    }
+
     /// Get the top coordinate.
     #[inline]
     pub const fn top(&self) -> i16 {
@@ -63,6 +69,87 @@ impl Rect {
     pub fn as_ptr(&self) -> *const sys::Rect {
         &self.0 as *const sys::Rect
     }
+
+    // ========================================================================
+    // Rectangle manipulation methods
+    // ========================================================================
+
+    /// Shrink or expand the rectangle by the specified amounts.
+    ///
+    /// Positive values shrink the rectangle (inset), negative values expand it.
+    ///
+    /// # Example
+    ///
+    /// ```rust,ignore
+    /// let mut r = Rect::new(0, 0, 100, 100);
+    /// r.inset(10, 10);  // Now 10, 10, 90, 90
+    /// ```
+    #[inline]
+    pub fn inset(&mut self, dh: i16, dv: i16) {
+        unsafe { sys::InsetRect(&mut self.0 as *mut sys::Rect, dh, dv) }
+    }
+
+    /// Return a new rectangle shrunk or expanded by the specified amounts.
+    ///
+    /// Positive values shrink the rectangle (inset), negative values expand it.
+    ///
+    /// # Example
+    ///
+    /// ```rust,ignore
+    /// let r = Rect::new(0, 0, 100, 100);
+    /// let smaller = r.inset_by(10, 10);  // 10, 10, 90, 90
+    /// ```
+    #[inline]
+    pub fn inset_by(&self, dh: i16, dv: i16) -> Self {
+        let mut copy = *self;
+        copy.inset(dh, dv);
+        copy
+    }
+
+    /// Offset the rectangle by the specified amounts.
+    ///
+    /// # Example
+    ///
+    /// ```rust,ignore
+    /// let mut r = Rect::new(0, 0, 100, 100);
+    /// r.offset(50, 50);  // Now 50, 50, 150, 150
+    /// ```
+    #[inline]
+    pub fn offset(&mut self, dh: i16, dv: i16) {
+        unsafe { sys::OffsetRect(&mut self.0 as *mut sys::Rect, dh, dv) }
+    }
+
+    /// Return a new rectangle offset by the specified amounts.
+    ///
+    /// # Example
+    ///
+    /// ```rust,ignore
+    /// let r = Rect::new(0, 0, 100, 100);
+    /// let moved = r.offset_by(50, 50);  // 50, 50, 150, 150
+    /// ```
+    #[inline]
+    pub fn offset_by(&self, dh: i16, dv: i16) -> Self {
+        let mut copy = *self;
+        copy.offset(dh, dv);
+        copy
+    }
+
+    /// Convert to local coordinates (origin at 0,0).
+    ///
+    /// This creates a new rectangle with the same size but with
+    /// top-left at (0, 0). Useful for converting global screen
+    /// coordinates to window-local coordinates.
+    ///
+    /// # Example
+    ///
+    /// ```rust,ignore
+    /// let screen_rect = Rect::new(50, 50, 300, 400);
+    /// let local = screen_rect.to_local();  // 0, 0, 250, 350
+    /// ```
+    #[inline]
+    pub const fn to_local(&self) -> Self {
+        Self::new(0, 0, self.height(), self.width())
+    }
 }
 
 /// A point for QuickDraw operations.
@@ -88,30 +175,6 @@ impl Point {
     pub const fn v(&self) -> i16 {
         self.0.v
     }
-}
-
-// ============================================================================
-// Rectangle utility functions
-// ============================================================================
-
-/// Shrink or expand a rectangle by the specified amounts.
-///
-/// Positive values shrink the rectangle (inset), negative values expand it.
-#[inline]
-pub fn inset_rect(r: &mut Rect, dh: i16, dv: i16) {
-    unsafe { sys::InsetRect(&mut r.0 as *mut sys::Rect, dh, dv) }
-}
-
-/// Offset a rectangle by the specified amounts.
-#[inline]
-pub fn offset_rect(r: &mut Rect, dh: i16, dv: i16) {
-    unsafe { sys::OffsetRect(&mut r.0 as *mut sys::Rect, dh, dv) }
-}
-
-/// Set a rectangle's coordinates.
-#[inline]
-pub fn set_rect(r: &mut Rect, left: i16, top: i16, right: i16, bottom: i16) {
-    unsafe { sys::SetRect(&mut r.0 as *mut sys::Rect, left, top, right, bottom) }
 }
 
 // ============================================================================
