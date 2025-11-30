@@ -51,13 +51,13 @@ fn main() {
                         window.select();
 
                         // Show modifier state on click
-                        if mouse.modifiers.shift() {
+                        if mouse.modifiers().shift() {
                             // Double beep for shift-click
                             sys_beep(5);
                             delay(8);
                             sys_beep(5);
                             delay(8);
-                        } else if mouse.modifiers.option() {
+                        } else if mouse.modifiers().option() {
                             // Triple beep for option-click
                             sys_beep(5);
                             delay(8);
@@ -71,12 +71,12 @@ fn main() {
                         }
                     }
                     WindowPart::Drag(window) => {
-                        window.drag(mouse.where_, &drag_bounds);
+                        window.drag(mouse.location(), &drag_bounds);
                     }
                     WindowPart::GoAway(window) => {
                         // Track the close box - shows pressed animation and
                         // returns true only if released inside the box
-                        if window.track_go_away(mouse.where_) {
+                        if window.track_go_away(mouse.location()) {
                             running = false;
                         }
                     }
@@ -89,8 +89,8 @@ fn main() {
 
             Event::KeyDown(key) => {
                 // Clean access to key event data
-                if key.modifiers.command() {
-                    match key.char_code {
+                if key.modifiers().command() {
+                    match key.char_code() {
                         b'q' | b'Q' => running = false,
                         _ => sys_beep(1),
                     }
@@ -117,7 +117,7 @@ fn main() {
             }
 
             Event::Activate(activate) => {
-                if activate.activating {
+                if activate.is_activating() {
                     // Window becoming active
                 } else {
                     // Window becoming inactive
@@ -130,7 +130,7 @@ fn main() {
 
             Event::Resume(resume) => {
                 // App coming to foreground
-                if resume.clipboard_changed {
+                if resume.clipboard_changed() {
                     // Could update clipboard here
                 }
             }

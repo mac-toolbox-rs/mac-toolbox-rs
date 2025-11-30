@@ -132,7 +132,7 @@ pub mod proc_id {
 ///     _ => {}
 /// }
 /// ```
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WindowRef(sys::WindowRef);
 
 impl WindowRef {

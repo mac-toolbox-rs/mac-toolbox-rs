@@ -7,7 +7,7 @@
 #![no_main]
 
 use mac_toolbox::app::{ControlFlow, MacApp};
-use mac_toolbox::events::{Event, WindowPart};
+use mac_toolbox::events::{DefaultBehaviorResult, Event, WindowPart};
 use mac_toolbox::os::delay;
 use mac_toolbox::p;
 use mac_toolbox::quickdraw::Rect;
@@ -39,34 +39,25 @@ fn main() {
     app.run_with(1, |event, ctx| {
         match event {
             Event::MouseDown(mouse) => {
-                match mouse.find_window() {
-                    WindowPart::Content(window) => {
-                        // Content click - beep
-                        window.select();
-                        sys_beep(5);
-                        delay(8);
-                    }
-                    WindowPart::Drag(window) => {
-                        // Drag the window
-                        window.drag(mouse.where_, &drag_bounds);
-                    }
-                    WindowPart::GoAway(window) => {
-                        // Track close box - shows pressed animation
-                        if window.track_go_away(mouse.where_) {
-                            return ControlFlow::Exit;
-                        }
-                    }
-                    WindowPart::MenuBar => {
-                        sys_beep(5);
-                        delay(8);
-                    }
-                    _ => {}
+                let part = mouse.find_window();
+
+                // Handle default window behavior (select, drag, close)
+                if let DefaultBehaviorResult::CloseRequested(_) =
+                    part.default_behavior(&mouse, &drag_bounds)
+                {
+                    return ControlFlow::Exit;
+                }
+
+                // Handle content clicks specially
+                if let WindowPart::Content(_) = part {
+                    sys_beep(5);
+                    delay(8);
                 }
             }
 
             Event::KeyDown(key) => {
                 // Command-Q to quit
-                if key.modifiers.command() && key.char_code == b'q' {
+                if key.modifiers().command() && key.char_code() == b'q' {
                     return ControlFlow::Exit;
                 }
                 // Escape to quit

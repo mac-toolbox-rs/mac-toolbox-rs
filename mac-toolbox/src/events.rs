@@ -610,19 +610,36 @@ pub enum Event {
 /// Mouse event data (for MouseDown and MouseUp).
 #[derive(Clone, Copy, Debug)]
 pub struct MouseEvent {
-    /// Mouse location in global coordinates.
-    pub where_: Point,
-    /// Event timestamp in ticks.
-    pub when: u32,
-    /// Modifier keys held during the event.
-    pub modifiers: Modifiers,
+    location: Point,
+    when: u32,
+    modifiers: Modifiers,
 }
 
 impl MouseEvent {
+    /// Create a new mouse event (internal use only).
+    pub(crate) fn new(location: Point, when: u32, modifiers: Modifiers) -> Self {
+        Self { location, when, modifiers }
+    }
+
+    /// Get the mouse location in global coordinates.
+    #[inline]
+    pub fn location(&self) -> Point {
+        self.location
+    }
+
+    /// Get the event timestamp in ticks.
+    #[inline]
+    pub fn when(&self) -> u32 {
+        self.when
+    }
+
+    /// Get the modifier keys held during the event.
+    #[inline]
+    pub fn modifiers(&self) -> Modifiers {
+        self.modifiers
+    }
+
     /// Find which window (and which part) the mouse click occurred in.
-    ///
-    /// This is a convenience method that calls [`find_window`] with the
-    /// event's location.
     ///
     /// # Example
     ///
@@ -634,10 +651,10 @@ impl MouseEvent {
     ///                 window.select();
     ///             }
     ///             WindowPart::Drag(window) => {
-    ///                 window.drag(mouse.where_, &drag_bounds);
+    ///                 window.drag(mouse.location(), &drag_bounds);
     ///             }
     ///             WindowPart::GoAway(window) => {
-    ///                 if window.track_go_away(mouse.where_) {
+    ///                 if window.track_go_away(mouse.location()) {
     ///                     running = false;
     ///                 }
     ///             }
@@ -649,45 +666,75 @@ impl MouseEvent {
     /// ```
     #[inline]
     pub fn find_window(&self) -> WindowPart {
-        find_window(self.where_)
+        find_window(self.location)
     }
 }
 
 /// Keyboard event data (for KeyDown, KeyUp, and AutoKey).
 #[derive(Clone, Copy, Debug)]
 pub struct KeyEvent {
-    /// The character code (ASCII/MacRoman).
-    pub char_code: u8,
-    /// The virtual key code.
-    pub key_code: u8,
-    /// Event timestamp in ticks.
-    pub when: u32,
-    /// Modifier keys held during the event.
-    pub modifiers: Modifiers,
+    char_code: u8,
+    key_code: u8,
+    when: u32,
+    modifiers: Modifiers,
 }
 
 impl KeyEvent {
+    /// Create a new key event (internal use only).
+    pub(crate) fn new(char_code: u8, key_code: u8, when: u32, modifiers: Modifiers) -> Self {
+        Self { char_code, key_code, when, modifiers }
+    }
+
+    /// Get the character code (ASCII/MacRoman).
+    #[inline]
+    pub fn char_code(&self) -> u8 {
+        self.char_code
+    }
+
+    /// Get the virtual key code.
+    #[inline]
+    pub fn key_code(&self) -> u8 {
+        self.key_code
+    }
+
+    /// Get the event timestamp in ticks.
+    #[inline]
+    pub fn when(&self) -> u32 {
+        self.when
+    }
+
+    /// Get the modifier keys held during the event.
+    #[inline]
+    pub fn modifiers(&self) -> Modifiers {
+        self.modifiers
+    }
+
     /// Check if this is a printable character (not a control key).
+    #[inline]
     pub fn is_printable(&self) -> bool {
         self.char_code >= 0x20 && self.char_code < 0x7F
     }
 
     /// Check if this is Return or Enter.
+    #[inline]
     pub fn is_return_or_enter(&self) -> bool {
         self.char_code == 0x0D || self.char_code == 0x03
     }
 
     /// Check if this is Tab.
+    #[inline]
     pub fn is_tab(&self) -> bool {
         self.char_code == 0x09
     }
 
     /// Check if this is Escape.
+    #[inline]
     pub fn is_escape(&self) -> bool {
         self.char_code == 0x1B
     }
 
     /// Check if this is Backspace/Delete.
+    #[inline]
     pub fn is_backspace(&self) -> bool {
         self.char_code == 0x08
     }
@@ -696,56 +743,166 @@ impl KeyEvent {
 /// Disk inserted event data.
 #[derive(Clone, Copy, Debug)]
 pub struct DiskEvent {
-    /// Drive number.
-    pub drive_number: i16,
-    /// Result code (0 = success, negative = error).
-    pub result: i16,
-    /// Event timestamp in ticks.
-    pub when: u32,
+    drive_number: i16,
+    result: i16,
+    when: u32,
+}
+
+impl DiskEvent {
+    /// Create a new disk event (internal use only).
+    pub(crate) fn new(drive_number: i16, result: i16, when: u32) -> Self {
+        Self { drive_number, result, when }
+    }
+
+    /// Get the drive number.
+    #[inline]
+    pub fn drive_number(&self) -> i16 {
+        self.drive_number
+    }
+
+    /// Get the result code (0 = success, negative = error).
+    #[inline]
+    pub fn result(&self) -> i16 {
+        self.result
+    }
+
+    /// Get the event timestamp in ticks.
+    #[inline]
+    pub fn when(&self) -> u32 {
+        self.when
+    }
 }
 
 /// Window activate/deactivate event data.
 #[derive(Clone, Copy, Debug)]
 pub struct ActivateEvent {
-    /// The window being activated or deactivated.
-    pub window: WindowRef,
-    /// True if activating, false if deactivating.
-    pub activating: bool,
-    /// Event timestamp in ticks.
-    pub when: u32,
-    /// Modifier keys at the time of the event.
-    pub modifiers: Modifiers,
+    window: WindowRef,
+    activating: bool,
+    when: u32,
+    modifiers: Modifiers,
+}
+
+impl ActivateEvent {
+    /// Create a new activate event (internal use only).
+    pub(crate) fn new(window: WindowRef, activating: bool, when: u32, modifiers: Modifiers) -> Self {
+        Self { window, activating, when, modifiers }
+    }
+
+    /// Get the window being activated or deactivated.
+    #[inline]
+    pub fn window(&self) -> WindowRef {
+        self.window
+    }
+
+    /// Returns true if the window is being activated, false if deactivating.
+    #[inline]
+    pub fn is_activating(&self) -> bool {
+        self.activating
+    }
+
+    /// Get the event timestamp in ticks.
+    #[inline]
+    pub fn when(&self) -> u32 {
+        self.when
+    }
+
+    /// Get the modifier keys at the time of the event.
+    #[inline]
+    pub fn modifiers(&self) -> Modifiers {
+        self.modifiers
+    }
 }
 
 /// Resume event data (application returning to foreground).
 #[derive(Clone, Copy, Debug)]
 pub struct ResumeEvent {
-    /// Whether the clipboard may have changed while in background.
-    pub clipboard_changed: bool,
-    /// Event timestamp in ticks.
-    pub when: u32,
+    clipboard_changed: bool,
+    when: u32,
+}
+
+impl ResumeEvent {
+    /// Create a new resume event (internal use only).
+    pub(crate) fn new(clipboard_changed: bool, when: u32) -> Self {
+        Self { clipboard_changed, when }
+    }
+
+    /// Returns true if the clipboard may have changed while in background.
+    #[inline]
+    pub fn clipboard_changed(&self) -> bool {
+        self.clipboard_changed
+    }
+
+    /// Get the event timestamp in ticks.
+    #[inline]
+    pub fn when(&self) -> u32 {
+        self.when
+    }
 }
 
 /// Mouse moved event data.
 #[derive(Clone, Copy, Debug)]
 pub struct MouseMovedEvent {
-    /// New mouse location in global coordinates.
-    pub where_: Point,
-    /// Event timestamp in ticks.
-    pub when: u32,
-    /// Modifier keys held during the event.
-    pub modifiers: Modifiers,
+    location: Point,
+    when: u32,
+    modifiers: Modifiers,
+}
+
+impl MouseMovedEvent {
+    /// Create a new mouse moved event (internal use only).
+    pub(crate) fn new(location: Point, when: u32, modifiers: Modifiers) -> Self {
+        Self { location, when, modifiers }
+    }
+
+    /// Get the mouse location in global coordinates.
+    #[inline]
+    pub fn location(&self) -> Point {
+        self.location
+    }
+
+    /// Get the event timestamp in ticks.
+    #[inline]
+    pub fn when(&self) -> u32 {
+        self.when
+    }
+
+    /// Get the modifier keys held during the event.
+    #[inline]
+    pub fn modifiers(&self) -> Modifiers {
+        self.modifiers
+    }
 }
 
 /// High-level event data (Apple Events).
 #[derive(Clone, Copy, Debug)]
 pub struct HighLevelEvent {
-    /// Event class (e.g., 'aevt' for Apple Events).
-    pub event_class: u32,
-    /// Event ID.
-    pub event_id: u32,
-    /// Event timestamp in ticks.
-    pub when: u32,
+    event_class: u32,
+    event_id: u32,
+    when: u32,
+}
+
+impl HighLevelEvent {
+    /// Create a new high-level event (internal use only).
+    pub(crate) fn new(event_class: u32, event_id: u32, when: u32) -> Self {
+        Self { event_class, event_id, when }
+    }
+
+    /// Get the event class (e.g., 'aevt' for Apple Events).
+    #[inline]
+    pub fn event_class(&self) -> u32 {
+        self.event_class
+    }
+
+    /// Get the event ID.
+    #[inline]
+    pub fn event_id(&self) -> u32 {
+        self.event_id
+    }
+
+    /// Get the event timestamp in ticks.
+    #[inline]
+    pub fn when(&self) -> u32 {
+        self.when
+    }
 }
 
 // OS event sub-types (high byte of message)
@@ -768,58 +925,43 @@ impl EventRecord {
     pub fn parse(&self) -> Event {
         match self.what() {
             event_kind::NULL_EVENT => Event::Null,
-            event_kind::MOUSE_DOWN => Event::MouseDown(MouseEvent {
-                where_: self.where_(),
-                when: self.when(),
-                modifiers: self.modifiers(),
-            }),
-            event_kind::MOUSE_UP => Event::MouseUp(MouseEvent {
-                where_: self.where_(),
-                when: self.when(),
-                modifiers: self.modifiers(),
-            }),
+            event_kind::MOUSE_DOWN => Event::MouseDown(MouseEvent::new(
+                self.where_(),
+                self.when(),
+                self.modifiers(),
+            )),
+            event_kind::MOUSE_UP => Event::MouseUp(MouseEvent::new(
+                self.where_(),
+                self.when(),
+                self.modifiers(),
+            )),
             event_kind::KEY_DOWN => {
                 let (char_code, key_code) = self.key_codes();
-                Event::KeyDown(KeyEvent {
-                    char_code,
-                    key_code,
-                    when: self.when(),
-                    modifiers: self.modifiers(),
-                })
+                Event::KeyDown(KeyEvent::new(char_code, key_code, self.when(), self.modifiers()))
             }
             event_kind::KEY_UP => {
                 let (char_code, key_code) = self.key_codes();
-                Event::KeyUp(KeyEvent {
-                    char_code,
-                    key_code,
-                    when: self.when(),
-                    modifiers: self.modifiers(),
-                })
+                Event::KeyUp(KeyEvent::new(char_code, key_code, self.when(), self.modifiers()))
             }
             event_kind::AUTO_KEY => {
                 let (char_code, key_code) = self.key_codes();
-                Event::AutoKey(KeyEvent {
-                    char_code,
-                    key_code,
-                    when: self.when(),
-                    modifiers: self.modifiers(),
-                })
+                Event::AutoKey(KeyEvent::new(char_code, key_code, self.when(), self.modifiers()))
             }
             event_kind::UPDATE_EVT => Event::Update(WindowRef::from_ptr(self.window())),
             event_kind::DISK_EVT => {
                 let message = self.message();
-                Event::Disk(DiskEvent {
-                    drive_number: (message >> 16) as i16,
-                    result: message as i16,
-                    when: self.when(),
-                })
+                Event::Disk(DiskEvent::new(
+                    (message >> 16) as i16,
+                    message as i16,
+                    self.when(),
+                ))
             }
-            event_kind::ACTIVATE_EVT => Event::Activate(ActivateEvent {
-                window: WindowRef::from_ptr(self.window()),
-                activating: self.is_activating(),
-                when: self.when(),
-                modifiers: self.modifiers(),
-            }),
+            event_kind::ACTIVATE_EVT => Event::Activate(ActivateEvent::new(
+                WindowRef::from_ptr(self.window()),
+                self.is_activating(),
+                self.when(),
+                self.modifiers(),
+            )),
             event_kind::OS_EVT => {
                 // OS events encode the sub-type in the high byte of message
                 let message = self.message();
@@ -827,33 +969,30 @@ impl EventRecord {
                 match sub_type {
                     os_evt_type::SUSPEND_RESUME_MESSAGE => {
                         if message & suspend_resume_flags::RESUME_FLAG != 0 {
-                            Event::Resume(ResumeEvent {
-                                clipboard_changed: message
-                                    & suspend_resume_flags::CONVERT_CLIPBOARD_FLAG
-                                    != 0,
-                                when: self.when(),
-                            })
+                            Event::Resume(ResumeEvent::new(
+                                message & suspend_resume_flags::CONVERT_CLIPBOARD_FLAG != 0,
+                                self.when(),
+                            ))
                         } else {
                             Event::Suspend
                         }
                     }
-                    os_evt_type::MOUSE_MOVED_MESSAGE => Event::MouseMoved(MouseMovedEvent {
-                        where_: self.where_(),
-                        when: self.when(),
-                        modifiers: self.modifiers(),
-                    }),
+                    os_evt_type::MOUSE_MOVED_MESSAGE => Event::MouseMoved(MouseMovedEvent::new(
+                        self.where_(),
+                        self.when(),
+                        self.modifiers(),
+                    )),
                     _ => Event::Unknown {
                         what: self.what(),
                         message,
                     },
                 }
             }
-            event_kind::HIGH_LEVEL_EVT => Event::HighLevel(HighLevelEvent {
-                // For high-level events, the event class and ID are stored differently
-                event_class: self.message(),
-                event_id: 0, // Would need to look at the Apple Event itself
-                when: self.when(),
-            }),
+            event_kind::HIGH_LEVEL_EVT => Event::HighLevel(HighLevelEvent::new(
+                self.message(),
+                0, // Would need to look at the Apple Event itself
+                self.when(),
+            )),
             _ => Event::Unknown {
                 what: self.what(),
                 message: self.message(),
@@ -933,6 +1072,15 @@ pub enum WindowPart {
     ZoomOut(WindowRef),
 }
 
+/// Result of calling [`WindowPart::default_behavior`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DefaultBehaviorResult {
+    /// No special action needed.
+    None,
+    /// The close box was clicked and confirmed - application should close this window.
+    CloseRequested(WindowRef),
+}
+
 impl WindowPart {
     /// Get the associated window, if any.
     ///
@@ -953,6 +1101,66 @@ impl WindowPart {
     /// Check if the click was in a window (not desktop or menu bar).
     pub fn is_in_window(&self) -> bool {
         self.window().is_some()
+    }
+
+    /// Perform the default behavior for this window part click.
+    ///
+    /// This handles the standard window management operations:
+    /// - **Content**: Selects (brings to front) the window
+    /// - **Drag**: Drags the window within the given bounds
+    /// - **GoAway**: Tracks the close box and returns `CloseRequested` if confirmed
+    ///
+    /// For other window parts (MenuBar, Grow, Zoom, etc.), this does nothing
+    /// and returns `None` - you should handle those cases yourself.
+    ///
+    /// # Arguments
+    ///
+    /// * `mouse` - The mouse event that triggered this click
+    /// * `drag_bounds` - The rectangle limiting window dragging (typically screen bounds with menu bar excluded)
+    ///
+    /// # Returns
+    ///
+    /// - `DefaultBehaviorResult::None` for most cases
+    /// - `DefaultBehaviorResult::CloseRequested(window)` when the close box was clicked and confirmed
+    ///
+    /// # Example
+    ///
+    /// ```rust,ignore
+    /// Event::MouseDown(mouse) => {
+    ///     match mouse.find_window().default_behavior(&mouse, &drag_bounds) {
+    ///         DefaultBehaviorResult::CloseRequested(_) => {
+    ///             running = false;
+    ///         }
+    ///         DefaultBehaviorResult::None => {
+    ///             // Handle other cases like MenuBar clicks here
+    ///         }
+    ///     }
+    /// }
+    /// ```
+    pub fn default_behavior(
+        self,
+        mouse: &MouseEvent,
+        drag_bounds: &crate::quickdraw::Rect,
+    ) -> DefaultBehaviorResult {
+        match self {
+            Self::Content(window) => {
+                window.select();
+                DefaultBehaviorResult::None
+            }
+            Self::Drag(window) => {
+                window.drag(mouse.location(), drag_bounds);
+                DefaultBehaviorResult::None
+            }
+            Self::GoAway(window) => {
+                if window.track_go_away(mouse.location()) {
+                    DefaultBehaviorResult::CloseRequested(window)
+                } else {
+                    DefaultBehaviorResult::None
+                }
+            }
+            // Other cases (Desktop, MenuBar, Grow, Zoom, etc.) - do nothing
+            _ => DefaultBehaviorResult::None,
+        }
     }
 }
 

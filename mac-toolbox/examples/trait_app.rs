@@ -7,7 +7,7 @@
 #![no_main]
 
 use mac_toolbox::app::{Application, EventContext, MacApp};
-use mac_toolbox::events::{ActivateEvent, KeyEvent, MouseEvent, WindowPart};
+use mac_toolbox::events::{ActivateEvent, DefaultBehaviorResult, KeyEvent, MouseEvent, WindowPart};
 use mac_toolbox::os::delay;
 use mac_toolbox::p;
 use mac_toolbox::sound::sys_beep;
@@ -55,43 +55,37 @@ impl Application for TraitApp {
     }
 
     fn mouse_down(&mut self, event: MouseEvent, ctx: &mut EventContext) {
-        match event.find_window() {
-            WindowPart::Content(window) => {
-                window.select();
+        let part = event.find_window();
 
-                self.click_count += 1;
+        // Handle default window behavior (select, drag, close)
+        if let DefaultBehaviorResult::CloseRequested(_) =
+            part.default_behavior(&event, &ctx.drag_bounds())
+        {
+            self.running = false;
+            return;
+        }
 
-                // Beep based on modifier state
-                if event.modifiers.shift() {
-                    sys_beep(2);
-                    delay(8);
-                } else if event.modifiers.option() {
-                    sys_beep(3);
-                    delay(8);
-                } else {
-                    sys_beep(1);
-                    delay(8);
-                }
-            }
-            WindowPart::Drag(window) => {
-                window.drag(event.where_, &ctx.drag_bounds());
-            }
-            WindowPart::GoAway(window) => {
-                if window.track_go_away(event.where_) {
-                    self.running = false;
-                }
-            }
-            WindowPart::MenuBar => {
+        // Handle content clicks specially
+        if let WindowPart::Content(_) = part {
+            self.click_count += 1;
+
+            // Beep based on modifier state
+            if event.modifiers().shift() {
+                sys_beep(2);
+                delay(8);
+            } else if event.modifiers().option() {
+                sys_beep(3);
+                delay(8);
+            } else {
                 sys_beep(1);
                 delay(8);
             }
-            _ => {}
         }
     }
 
     fn key_down(&mut self, event: KeyEvent, _ctx: &mut EventContext) {
-        if event.modifiers.command() {
-            match event.char_code {
+        if event.modifiers().command() {
+            match event.char_code() {
                 b'q' | b'Q' => self.running = false,
                 _ => {
                     sys_beep(1);
@@ -111,7 +105,7 @@ impl Application for TraitApp {
     }
 
     fn activate(&mut self, event: ActivateEvent, _ctx: &mut EventContext) {
-        if event.activating {
+        if event.is_activating() {
             // Window becoming active - could show cursor, enable menus
         } else {
             // Window becoming inactive - could hide cursor
