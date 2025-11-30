@@ -75,6 +75,8 @@ fn generate_bindings() {
         .allowlist_function("MaxMem")
         .allowlist_function("FreeMem")
         .allowlist_function("CompactMem")
+        // QuickDraw functions
+        .allowlist_function("InitGraf")
         // Allowlist types
         .allowlist_type("OSErr")
         .allowlist_type("OSStatus")
@@ -89,6 +91,20 @@ fn generate_bindings() {
         .allowlist_type("SInt8")
         .allowlist_type("SInt16")
         .allowlist_type("SInt32")
+        // QuickDraw types
+        .allowlist_type("Pattern")
+        .allowlist_type("Point")
+        .allowlist_type("Rect")
+        .allowlist_type("BitMap")
+        .allowlist_type("Cursor")
+        .allowlist_type("GrafPtr")
+        .allowlist_type("QDGlobals")
+        // Skip layout tests for types that contain pointers because bindgen
+        // runs on 64-bit host but target is 32-bit PowerPC (pointer size mismatch)
+        .layout_tests(false)
+        // Add PartialEq/Eq derives for Pattern type
+        .derive_partialeq(true)
+        .derive_eq(true)
         .derive_default(true)
         .use_core()
         .generate()

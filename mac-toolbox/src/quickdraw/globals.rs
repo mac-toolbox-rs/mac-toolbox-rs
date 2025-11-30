@@ -1,0 +1,195 @@
+//! QuickDraw globals storage and initialization.
+
+use super::types::Pattern;
+use crate::sys;
+use core::ptr;
+
+/// QuickDraw globals structure.
+///
+/// This structure provides storage for QuickDraw's global state. The Mac OS
+/// Toolbox writes directly into this structure during [`init_graf`], so it
+/// must have the exact C layout expected by the system.
+///
+/// # Memory Layout
+///
+/// The structure is 206 bytes total:
+/// - `privates[76]`: Private QuickDraw data
+/// - `rand_seed`: Random seed (4 bytes)
+/// - `screen_bits`: Screen BitMap (14 bytes)
+/// - `arrow`: Arrow cursor (68 bytes)
+/// - `dk_gray`, `lt_gray`, `gray`, `black`, `white`: Patterns (8 bytes each)
+/// - `the_port`: Current GrafPort pointer (4 bytes)
+///
+/// # Example
+///
+/// ```rust,ignore
+/// use mac_toolbox::quickdraw::{QDGlobals, init_graf};
+///
+/// // Declare as static for program lifetime
+/// static mut QD: QDGlobals = QDGlobals::new();
+///
+/// unsafe {
+///     init_graf(&mut QD);
+///
+///     // Access the screen bitmap
+///     let screen = QD.screen_bits();
+///
+///     // Access initialized patterns
+///     let gray = QD.gray();
+/// }
+/// ```
+#[repr(transparent)]
+pub struct QDGlobals(sys::QDGlobals);
+
+impl QDGlobals {
+    /// Create a new zeroed QDGlobals structure.
+    ///
+    /// The structure will be properly initialized when passed to [`init_graf`].
+    pub const fn new() -> Self {
+        Self(sys::QDGlobals {
+            privates: [0; 76],
+            randSeed: 0,
+            screenBits: sys::BitMap {
+                baseAddr: ptr::null_mut(),
+                rowBytes: 0,
+                bounds: sys::Rect {
+                    top: 0,
+                    left: 0,
+                    bottom: 0,
+                    right: 0,
+                },
+            },
+            arrow: sys::Cursor {
+                data: [0; 16],
+                mask: [0; 16],
+                hotSpot: sys::Point { v: 0, h: 0 },
+            },
+            dkGray: sys::Pattern { pat: [0; 8] },
+            ltGray: sys::Pattern { pat: [0; 8] },
+            gray: sys::Pattern { pat: [0; 8] },
+            black: sys::Pattern { pat: [0; 8] },
+            white: sys::Pattern { pat: [0; 8] },
+            thePort: ptr::null_mut(),
+        })
+    }
+
+    /// Returns a pointer to `thePort` field for use with `InitGraf`.
+    #[inline]
+    fn the_port_ptr(&mut self) -> *mut sys::GrafPtr {
+        // Use addr_of_mut! to avoid creating a reference to a packed field
+        core::ptr::addr_of_mut!(self.0.thePort)
+    }
+
+    /// Get the screen bitmap.
+    ///
+    /// After initialization, this contains information about the main screen.
+    #[inline]
+    pub fn screen_bits(&self) -> &sys::BitMap {
+        &self.0.screenBits
+    }
+
+    /// Get the standard arrow cursor.
+    ///
+    /// This is the default cursor initialized by QuickDraw.
+    #[inline]
+    pub fn arrow(&self) -> &sys::Cursor {
+        &self.0.arrow
+    }
+
+    /// Get the random seed.
+    #[inline]
+    pub fn rand_seed(&self) -> i32 {
+        self.0.randSeed
+    }
+
+    /// Set the random seed.
+    #[inline]
+    pub fn set_rand_seed(&mut self, seed: i32) {
+        self.0.randSeed = seed;
+    }
+
+    /// Get the current graphics port pointer.
+    ///
+    /// Returns `None` if no port is set.
+    #[inline]
+    pub fn the_port(&self) -> Option<sys::GrafPtr> {
+        if self.0.thePort.is_null() {
+            None
+        } else {
+            Some(self.0.thePort)
+        }
+    }
+
+    // ========================================================================
+    // Pattern accessors (return references to Toolbox-initialized patterns)
+    // ========================================================================
+
+    /// Get the black pattern from QuickDraw globals.
+    #[inline]
+    pub fn black(&self) -> &Pattern {
+        // Safety: Pattern is repr(transparent) over sys::Pattern
+        unsafe { &*(&self.0.black as *const sys::Pattern as *const Pattern) }
+    }
+
+    /// Get the white pattern from QuickDraw globals.
+    #[inline]
+    pub fn white(&self) -> &Pattern {
+        unsafe { &*(&self.0.white as *const sys::Pattern as *const Pattern) }
+    }
+
+    /// Get the gray pattern from QuickDraw globals.
+    #[inline]
+    pub fn gray(&self) -> &Pattern {
+        unsafe { &*(&self.0.gray as *const sys::Pattern as *const Pattern) }
+    }
+
+    /// Get the light gray pattern from QuickDraw globals.
+    #[inline]
+    pub fn lt_gray(&self) -> &Pattern {
+        unsafe { &*(&self.0.ltGray as *const sys::Pattern as *const Pattern) }
+    }
+
+    /// Get the dark gray pattern from QuickDraw globals.
+    #[inline]
+    pub fn dk_gray(&self) -> &Pattern {
+        unsafe { &*(&self.0.dkGray as *const sys::Pattern as *const Pattern) }
+    }
+}
+
+impl Default for QDGlobals {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Initialize QuickDraw graphics.
+///
+/// This function must be called before using any QuickDraw functions.
+/// It initializes the provided [`QDGlobals`] structure with QuickDraw's
+/// internal state, including the screen bitmap, standard patterns, and
+/// the arrow cursor.
+///
+/// # Safety
+///
+/// - The `QDGlobals` storage must remain valid for the program's lifetime
+/// - This should only be called once during program initialization
+/// - The storage is typically a `static mut` variable
+///
+/// # Example
+///
+/// ```rust,ignore
+/// use mac_toolbox::quickdraw::{QDGlobals, init_graf};
+///
+/// static mut QD: QDGlobals = QDGlobals::new();
+///
+/// unsafe {
+///     init_graf(&mut QD);
+///     // QuickDraw is now ready for use
+/// }
+/// ```
+#[inline]
+pub unsafe fn init_graf(qd: &mut QDGlobals) {
+    // InitGraf expects a pointer to thePort field.
+    // QuickDraw offsets backwards from this to find the rest of the structure.
+    sys::InitGraf(qd.the_port_ptr() as *mut core::ffi::c_void);
+}

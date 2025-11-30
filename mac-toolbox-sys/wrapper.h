@@ -19,3 +19,6 @@
 
 /* Memory Manager - NewPtr, DisposePtr, etc. */
 #include <MacMemory.h>
+
+/* QuickDraw - Graphics primitives */
+#include <Quickdraw.h>
