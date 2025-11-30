@@ -30,6 +30,5 @@ fn main() {
     // Wait for mouse click
     while !button() {}
 
-    // Clean up
-    window.dispose();
+    // window is automatically disposed when it goes out of scope
 }

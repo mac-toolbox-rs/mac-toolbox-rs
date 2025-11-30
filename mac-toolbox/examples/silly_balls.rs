@@ -98,8 +98,6 @@ fn main() -> Result<(), ()> {
         new_ball(&port, &wind_rect);
     }
 
-    // Clean up
-    window.dispose();
-
+    // window is automatically disposed when it goes out of scope
     Ok(())
 }

@@ -62,7 +62,7 @@ impl QDGlobals {
             arrow: sys::Cursor {
                 data: [0; 16],
                 mask: [0; 16],
-                hotSpot: sys::Point { v: 0, h: 0 },
+                hotSpot: 0, // Point is now u32: (v << 16) | h
             },
             dkGray: sys::Pattern { pat: [0; 8] },
             ltGray: sys::Pattern { pat: [0; 8] },
@@ -84,9 +84,11 @@ impl QDGlobals {
     /// Get the standard arrow cursor.
     ///
     /// This is the default cursor initialized by QuickDraw.
+    /// Returns a copy since QDGlobals is packed and we can't return a reference.
     #[inline]
-    pub fn arrow(&self) -> &sys::Cursor {
-        &self.0.arrow
+    pub fn arrow(&self) -> sys::Cursor {
+        // QDGlobals is packed(2), so we need to copy the field to avoid UB
+        self.0.arrow
     }
 
     /// Get the random seed.

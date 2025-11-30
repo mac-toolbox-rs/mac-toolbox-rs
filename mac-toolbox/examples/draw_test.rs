@@ -138,6 +138,5 @@ fn main() {
     // Keep the window open for a few seconds to see the results
     delay(300); // 5 seconds at 60 ticks/sec
 
-    // Clean up
-    window.dispose();
+    // window is automatically disposed when it goes out of scope
 }

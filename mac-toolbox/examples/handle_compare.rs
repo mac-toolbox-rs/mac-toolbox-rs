@@ -17,10 +17,7 @@ use mac_toolbox_macros::mac_main;
 #[inline(never)]
 fn test_single_handle() {
     // Allocate handle for a u32
-    let h = match Handle::new(42u32) {
-        Ok(h) => h,
-        Err(_) => return,
-    };
+    let h = Handle::new(42u32);
 
     // Lock and read
     {

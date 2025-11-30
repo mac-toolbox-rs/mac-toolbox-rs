@@ -153,27 +153,59 @@ impl Rect {
 }
 
 /// A point for QuickDraw operations.
+///
+/// Wraps `sys::Point` (which is `u32`) with a packed `(v << 16) | (h & 0xFFFF)` layout.
+/// This matches the PowerPC Mac OS ABI for passing Point values in registers.
 #[repr(transparent)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Point(pub(crate) sys::Point);
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub struct Point(sys::Point);
 
 impl Point {
-    /// Create a new point.
+    /// Create a new point from horizontal and vertical coordinates.
     #[inline]
     pub const fn new(h: i16, v: i16) -> Self {
-        Self(sys::Point { v, h })
+        let v_bits = v as u16 as u32;
+        let h_bits = h as u16 as u32;
+        Self((v_bits << 16) | h_bits)
+    }
+
+    /// Create a point from a `sys::Point` value.
+    #[inline]
+    pub const fn from_sys(pt: sys::Point) -> Self {
+        Self(pt)
     }
 
     /// Get the horizontal coordinate.
     #[inline]
     pub const fn h(&self) -> i16 {
-        self.0.h
+        (self.0 & 0xFFFF) as i16
     }
 
     /// Get the vertical coordinate.
     #[inline]
     pub const fn v(&self) -> i16 {
-        self.0.v
+        (self.0 >> 16) as i16
+    }
+
+    /// Get the `sys::Point` representation for FFI calls.
+    #[inline]
+    pub const fn to_sys(&self) -> sys::Point {
+        self.0
+    }
+
+    /// Get a mutable pointer for FFI functions that take `*mut sys::Point`.
+    #[inline]
+    pub fn as_mut_ptr(&mut self) -> *mut sys::Point {
+        &mut self.0
+    }
+}
+
+impl core::fmt::Debug for Point {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Point")
+            .field("h", &self.h())
+            .field("v", &self.v())
+            .finish()
     }
 }
 
@@ -208,9 +240,9 @@ pub fn line_to(h: i16, v: i16) {
 /// Get the current pen position.
 #[inline]
 pub fn get_pen() -> Point {
-    let mut pt = sys::Point { v: 0, h: 0 };
-    unsafe { sys::GetPen(&mut pt) };
-    Point(pt)
+    let mut pt = Point::new(0, 0);
+    unsafe { sys::GetPen(pt.as_mut_ptr()) };
+    pt
 }
 
 /// Set the pen size.
@@ -238,50 +270,79 @@ pub fn pen_normal() {
 }
 
 // ============================================================================
-// Rectangle operations
+// Rectangle operations (low-level)
+// ============================================================================
+//
+// These free functions operate on the current graphics port.
+// For safer, more explicit drawing, prefer using GraphicsPort methods:
+//
+//     let port = ctx.set_port(window);
+//     port.frame_rect(&bounds);
+//
 // ============================================================================
 
-/// Draw the outline of a rectangle.
+/// Draw the outline of a rectangle on the current port.
+///
+/// **Note:** Prefer using [`GraphicsPort::frame_rect`](crate::quickdraw::GraphicsPort::frame_rect)
+/// for explicit port management.
 #[inline]
 pub fn frame_rect(r: &Rect) {
     unsafe { sys::FrameRect(&r.0 as *const sys::Rect) }
 }
 
-/// Paint a rectangle with the current pen pattern.
+/// Paint a rectangle with the current pen pattern on the current port.
+///
+/// **Note:** Prefer using [`GraphicsPort::paint_rect`](crate::quickdraw::GraphicsPort::paint_rect)
+/// for explicit port management.
 #[inline]
 pub fn paint_rect(r: &Rect) {
     unsafe { sys::PaintRect(&r.0 as *const sys::Rect) }
 }
 
-/// Erase a rectangle (fill with background pattern).
+/// Erase a rectangle (fill with background pattern) on the current port.
+///
+/// **Note:** Prefer using [`GraphicsPort::erase_rect`](crate::quickdraw::GraphicsPort::erase_rect)
+/// for explicit port management.
 #[inline]
 pub fn erase_rect(r: &Rect) {
     unsafe { sys::EraseRect(&r.0 as *const sys::Rect) }
 }
 
 // ============================================================================
-// Oval operations
+// Oval operations (low-level)
 // ============================================================================
 
-/// Draw the outline of an oval inscribed in the given rectangle.
+/// Draw the outline of an oval inscribed in the given rectangle on the current port.
+///
+/// **Note:** Prefer using [`GraphicsPort::frame_oval`](crate::quickdraw::GraphicsPort::frame_oval)
+/// for explicit port management.
 #[inline]
 pub fn frame_oval(r: &Rect) {
     unsafe { sys::FrameOval(&r.0 as *const sys::Rect) }
 }
 
-/// Paint an oval with the current pen pattern.
+/// Paint an oval with the current pen pattern on the current port.
+///
+/// **Note:** Prefer using [`GraphicsPort::paint_oval`](crate::quickdraw::GraphicsPort::paint_oval)
+/// for explicit port management.
 #[inline]
 pub fn paint_oval(r: &Rect) {
     unsafe { sys::PaintOval(&r.0 as *const sys::Rect) }
 }
 
-/// Erase an oval (fill with background pattern).
+/// Erase an oval (fill with background pattern) on the current port.
+///
+/// **Note:** Prefer using [`GraphicsPort::erase_oval`](crate::quickdraw::GraphicsPort::erase_oval)
+/// for explicit port management.
 #[inline]
 pub fn erase_oval(r: &Rect) {
     unsafe { sys::EraseOval(&r.0 as *const sys::Rect) }
 }
 
-/// Invert the pixels in an oval.
+/// Invert the pixels in an oval on the current port.
+///
+/// **Note:** Prefer using [`GraphicsPort::invert_oval`](crate::quickdraw::GraphicsPort::invert_oval)
+/// for explicit port management.
 #[inline]
 pub fn invert_oval(r: &Rect) {
     unsafe { sys::InvertOval(&r.0 as *const sys::Rect) }

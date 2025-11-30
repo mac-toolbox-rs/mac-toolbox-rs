@@ -154,6 +154,7 @@ fn generate_bindings() {
         .allowlist_function("GrowWindow")
         .allowlist_function("DragWindow")
         .allowlist_function("ZoomWindow")
+        .allowlist_function("TrackGoAway")
         .allowlist_function("InvalRect")
         .allowlist_function("InvalRgn")
         .allowlist_function("ValidRect")
@@ -279,7 +280,8 @@ fn generate_bindings() {
         .allowlist_type("SInt32")
         // QuickDraw types
         .allowlist_type("Pattern")
-        .allowlist_type("Point")
+        // Block Point - we provide our own u32-based definition for correct ABI
+        .blocklist_type("Point")
         .allowlist_type("Rect")
         .allowlist_type("BitMap")
         .allowlist_type("Cursor")

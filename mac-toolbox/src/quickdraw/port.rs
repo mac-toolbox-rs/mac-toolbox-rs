@@ -163,9 +163,9 @@ macro_rules! impl_common_port_ops {
             /// Get the current pen position.
             #[inline]
             pub fn get_pen(&self) -> Point {
-                let mut pt = sys::Point { v: 0, h: 0 };
-                unsafe { sys::GetPen(&mut pt) };
-                Point::new(pt.h, pt.v)
+                let mut pt = Point::new(0, 0);
+                unsafe { sys::GetPen(pt.as_mut_ptr()) };
+                pt
             }
 
             /// Set the pen size.

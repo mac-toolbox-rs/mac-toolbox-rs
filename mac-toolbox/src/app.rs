@@ -42,7 +42,7 @@ use crate::quickdraw::port::{ColorGraphicsPort, GraphicsPort};
 use crate::quickdraw::{init_graf, qd_globals_mut_ptr, qd_rand_seed_ptr, QuickDraw, Rect};
 use crate::strings::pstr;
 use crate::sys;
-use crate::windows::{proc_id, ColorWindow, Window};
+use crate::windows::{proc_id, AsColorWindow, AsWindow, ColorWindow, Window};
 use core::marker::PhantomData;
 
 /// Flag to ensure MacApp is only created once.
@@ -246,6 +246,538 @@ impl MacApp<Ready> {
         // Safety: QD_GLOBALS was initialized in MacApp::new()
         unsafe { sys::GetDateTime(qd_rand_seed_ptr(qd_globals_mut_ptr())) };
     }
+
+    /// Run a simple closure-based event loop.
+    ///
+    /// This provides a convenient way to write simple event-driven applications
+    /// without implementing the full [`Application`] trait. The closure is called
+    /// for each event with an [`EventContext`] providing system services,
+    /// and should return [`ControlFlow::Continue`] to keep running or
+    /// [`ControlFlow::Exit`] to quit.
+    ///
+    /// # Arguments
+    ///
+    /// * `sleep_ticks` - How long to sleep (in ticks, 1/60th second) when no events
+    ///   are pending. Use a small value like 1-6 for responsive apps, or
+    ///   `get_caret_time()` for text editing apps.
+    /// * `handler` - A closure that receives each [`Event`] and an `&mut EventContext`,
+    ///   returning a [`ControlFlow`].
+    ///
+    /// # Example
+    ///
+    /// ```rust,ignore
+    /// use mac_toolbox::app::{MacApp, ControlFlow};
+    /// use mac_toolbox::events::{Event, find_window, WindowPart};
+    /// use mac_toolbox::windows::Window;
+    ///
+    /// let mut app = MacApp::new().init_all();
+    /// let window = app.new_window(&bounds, p!("Simple App"), true);
+    ///
+    /// app.run_with(1, |event, ctx| {
+    ///     match event {
+    ///         Event::MouseDown(mouse) => {
+    ///             if let WindowPart::GoAway(_) = find_window(mouse.where_) {
+    ///                 return ControlFlow::Exit;
+    ///             }
+    ///         }
+    ///         Event::KeyDown(key) if key.modifiers.command() && key.char_code == b'q' => {
+    ///             return ControlFlow::Exit;
+    ///         }
+    ///         Event::Update(window) => {
+    ///             window.begin_update();
+    ///             let port = ctx.set_port(&window);
+    ///             port.erase_rect(&content);
+    ///             // ... draw ...
+    ///             window.end_update();
+    ///         }
+    ///         _ => {}
+    ///     }
+    ///     ControlFlow::Continue
+    /// });
+    /// ```
+    pub fn run_with<F>(self, sleep_ticks: u32, mut handler: F) -> !
+    where
+        F: FnMut(crate::events::Event, &mut EventContext) -> ControlFlow,
+    {
+        use crate::events::{event_mask, wait_next_event, EventRecord};
+
+        let mut ctx = EventContext::new();
+        let mut event = EventRecord::new();
+        loop {
+            wait_next_event(event_mask::EVERY_EVENT, &mut event, sleep_ticks);
+            let parsed = event.parse();
+
+            if let ControlFlow::Exit = handler(parsed, &mut ctx) {
+                break;
+            }
+        }
+
+        crate::processes::exit_to_shell()
+    }
+}
+
+/// Control flow directive for event loops.
+///
+/// Returned from event handlers to indicate whether the event loop should
+/// continue or exit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ControlFlow {
+    /// Continue running the event loop.
+    Continue,
+    /// Exit the event loop and terminate the application.
+    Exit,
+}
+
+// ============================================================================
+// Application Trait
+// ============================================================================
+
+/// Trait for handling Classic Mac OS application events.
+///
+/// Implement this trait to create an event-driven Mac application. The event loop
+/// calls these methods as events arrive from the system.
+///
+/// All methods have default no-op implementations, so you only need to implement
+/// the events you care about.
+///
+/// # Example
+///
+/// ```rust,ignore
+/// use mac_toolbox::app::{Application, EventContext, MacApp};
+/// use mac_toolbox::events::{MouseEvent, KeyEvent, find_window, WindowPart};
+/// use mac_toolbox::windows::Window;
+///
+/// struct MyApp {
+///     window: Option<Window>,
+///     running: bool,
+/// }
+///
+/// impl Application for MyApp {
+///     fn started(&mut self, ctx: &mut EventContext) {
+///         let bounds = ctx.screen_bounds().inset_by(50, 50);
+///         self.window = Some(ctx.new_window(&bounds, p!("My App"), true));
+///         self.running = true;
+///     }
+///
+///     fn mouse_down(&mut self, event: MouseEvent, ctx: &mut EventContext) {
+///         match find_window(event.where_) {
+///             WindowPart::GoAway(_) => self.running = false,
+///             WindowPart::Drag(w) => {
+///                 Window::from_ptr(w).drag(event.where_, &ctx.drag_bounds());
+///             }
+///             _ => {}
+///         }
+///     }
+///
+///     fn key_down(&mut self, event: KeyEvent, _ctx: &mut EventContext) {
+///         if event.modifiers.command() && event.char_code == b'q' {
+///             self.running = false;
+///         }
+///     }
+///
+///     fn should_quit(&self) -> bool {
+///         !self.running
+///     }
+/// }
+///
+/// #[mac_main]
+/// fn main() {
+///     MacApp::new().init_all().run(MyApp { window: None, running: false });
+/// }
+/// ```
+pub trait Application {
+    // ========================================================================
+    // Lifecycle
+    // ========================================================================
+
+    /// Called once when the event loop starts, before processing any events.
+    ///
+    /// Use this to create windows and perform initial setup.
+    #[allow(unused_variables)]
+    fn started(&mut self, ctx: &mut EventContext) {}
+
+    /// Called when the application should quit.
+    ///
+    /// Return `true` to exit the event loop, `false` to continue running.
+    fn should_quit(&self) -> bool {
+        false
+    }
+
+    // ========================================================================
+    // Mouse Events
+    // ========================================================================
+
+    /// Called when the mouse button is pressed.
+    #[allow(unused_variables)]
+    fn mouse_down(&mut self, event: crate::events::MouseEvent, ctx: &mut EventContext) {}
+
+    /// Called when the mouse button is released.
+    #[allow(unused_variables)]
+    fn mouse_up(&mut self, event: crate::events::MouseEvent, ctx: &mut EventContext) {}
+
+    /// Called when the mouse moves outside the cursor region.
+    #[allow(unused_variables)]
+    fn mouse_moved(&mut self, event: crate::events::MouseMovedEvent, ctx: &mut EventContext) {}
+
+    // ========================================================================
+    // Keyboard Events
+    // ========================================================================
+
+    /// Called when a key is pressed.
+    #[allow(unused_variables)]
+    fn key_down(&mut self, event: crate::events::KeyEvent, ctx: &mut EventContext) {}
+
+    /// Called when a key is released.
+    #[allow(unused_variables)]
+    fn key_up(&mut self, event: crate::events::KeyEvent, ctx: &mut EventContext) {}
+
+    /// Called when a key auto-repeats.
+    #[allow(unused_variables)]
+    fn auto_key(&mut self, event: crate::events::KeyEvent, ctx: &mut EventContext) {}
+
+    // ========================================================================
+    // Window Events
+    // ========================================================================
+
+    /// Called when a window needs to be redrawn.
+    ///
+    /// The runtime automatically calls `begin_update()` before and `end_update()` after
+    /// this method, so you only need to perform drawing operations.
+    #[allow(unused_variables)]
+    fn update(&mut self, window: crate::windows::WindowRef, ctx: &mut EventContext) {}
+
+    /// Called when a window is activated or deactivated.
+    #[allow(unused_variables)]
+    fn activate(&mut self, event: crate::events::ActivateEvent, ctx: &mut EventContext) {}
+
+    // ========================================================================
+    // System Events
+    // ========================================================================
+
+    /// Called when the application is moved to the background.
+    #[allow(unused_variables)]
+    fn suspend(&mut self, ctx: &mut EventContext) {}
+
+    /// Called when the application is brought to the foreground.
+    #[allow(unused_variables)]
+    fn resume(&mut self, event: crate::events::ResumeEvent, ctx: &mut EventContext) {}
+
+    /// Called when a disk is inserted.
+    #[allow(unused_variables)]
+    fn disk_inserted(&mut self, event: crate::events::DiskEvent, ctx: &mut EventContext) {}
+
+    /// Called when a high-level event (Apple Event) is received.
+    #[allow(unused_variables)]
+    fn high_level_event(&mut self, event: crate::events::HighLevelEvent, ctx: &mut EventContext) {}
+
+    // ========================================================================
+    // Idle Processing
+    // ========================================================================
+
+    /// Called when there are no events to process (null event).
+    ///
+    /// Use this for background tasks like cursor blinking, auto-save, etc.
+    #[allow(unused_variables)]
+    fn idle(&mut self, ctx: &mut EventContext) {}
+
+    // ========================================================================
+    // Configuration
+    // ========================================================================
+
+    /// Return the sleep time in ticks when waiting for events.
+    ///
+    /// Default: 1 tick (~16ms). Use `ctx.caret_time()` for text editing apps.
+    #[allow(unused_variables)]
+    fn sleep_time(&self, ctx: &EventContext) -> u32 {
+        1
+    }
+}
+
+// ============================================================================
+// EventContext
+// ============================================================================
+
+/// Context providing system services during event handling.
+///
+/// `EventContext` is passed to all [`Application`] trait methods and provides
+/// access to system services, timing information, and window operations.
+pub struct EventContext {
+    in_background: bool,
+    screen_bounds: Rect,
+}
+
+impl EventContext {
+    /// Create a new EventContext.
+    pub(crate) fn new() -> Self {
+        Self {
+            in_background: false,
+            screen_bounds: QuickDraw::new().screen_bounds(),
+        }
+    }
+
+    // ========================================================================
+    // Application State
+    // ========================================================================
+
+    /// Returns `true` if the application is in the background.
+    #[inline]
+    pub fn in_background(&self) -> bool {
+        self.in_background
+    }
+
+    /// Set the background state (called by the event loop).
+    pub(crate) fn set_in_background(&mut self, background: bool) {
+        self.in_background = background;
+    }
+
+    /// Get the frontmost window, if any.
+    ///
+    /// Returns a non-owning [`WindowRef`] since the caller doesn't own the window.
+    pub fn front_window(&self) -> Option<crate::windows::WindowRef> {
+        crate::windows::front_window()
+    }
+
+    // ========================================================================
+    // Screen and Drawing
+    // ========================================================================
+
+    /// Get the screen bounds.
+    #[inline]
+    pub fn screen_bounds(&self) -> Rect {
+        self.screen_bounds
+    }
+
+    /// Get a reasonable drag bounds rectangle.
+    ///
+    /// Returns screen bounds inset to leave room for the menu bar.
+    pub fn drag_bounds(&self) -> Rect {
+        Rect::new(
+            20, // Leave room for menu bar
+            4,
+            self.screen_bounds.bottom() - 4,
+            self.screen_bounds.right() - 4,
+        )
+    }
+
+    /// Get the QuickDraw API.
+    #[inline]
+    pub fn qd(&self) -> QuickDraw {
+        QuickDraw::new()
+    }
+
+    // ========================================================================
+    // Window Creation
+    // ========================================================================
+
+    /// Create a new window.
+    #[inline]
+    pub fn new_window(&self, bounds: &Rect, title: &pstr, go_away: bool) -> Window {
+        Window::new(bounds, title, true, proc_id::DOCUMENT_PROC, go_away)
+    }
+
+    /// Create a new color window.
+    #[inline]
+    pub fn new_color_window(&self, bounds: &Rect, title: &pstr, go_away: bool) -> ColorWindow {
+        ColorWindow::new(bounds, title, true, proc_id::DOCUMENT_PROC, go_away)
+    }
+
+    // ========================================================================
+    // Window Operations
+    // ========================================================================
+
+    /// Find which window part contains a point.
+    #[inline]
+    pub fn find_window(&self, point: crate::quickdraw::Point) -> crate::events::WindowPart {
+        crate::events::find_window(point)
+    }
+
+    /// Begin updating a window.
+    #[inline]
+    pub fn begin_update(&self, window: sys::WindowRef) {
+        unsafe { sys::BeginUpdate(window) }
+    }
+
+    /// End updating a window.
+    #[inline]
+    pub fn end_update(&self, window: sys::WindowRef) {
+        unsafe { sys::EndUpdate(window) }
+    }
+
+    // ========================================================================
+    // Timing
+    // ========================================================================
+
+    /// Get the caret blink time in ticks.
+    ///
+    /// Use this as your sleep time when editing text.
+    #[inline]
+    pub fn caret_time(&self) -> u32 {
+        crate::events::get_caret_time()
+    }
+
+    /// Get the double-click threshold in ticks.
+    #[inline]
+    pub fn double_click_time(&self) -> u32 {
+        crate::events::get_double_click_time()
+    }
+
+    /// Get the current tick count.
+    #[inline]
+    pub fn tick_count(&self) -> u32 {
+        unsafe { sys::TickCount() }
+    }
+
+    // ========================================================================
+    // Mouse State
+    // ========================================================================
+
+    /// Check if the mouse button is currently pressed.
+    #[inline]
+    pub fn button(&self) -> bool {
+        crate::events::button()
+    }
+
+    /// Check if the mouse button is still down.
+    #[inline]
+    pub fn still_down(&self) -> bool {
+        crate::events::still_down()
+    }
+
+    /// Get the current mouse position.
+    #[inline]
+    pub fn mouse_position(&self) -> crate::quickdraw::Point {
+        crate::events::get_mouse()
+    }
+
+    // ========================================================================
+    // Graphics Port
+    // ========================================================================
+
+    /// Set a B&W window as the current graphics port and return a port for drawing.
+    ///
+    /// Takes `&mut self` to ensure only one graphics port exists at a time,
+    /// matching Classic Mac OS's single "current port" (`thePort`) model.
+    ///
+    /// Accepts any type implementing [`AsWindow`](crate::windows::AsWindow), including
+    /// both owned [`Window`](crate::windows::Window) and borrowed [`WindowRef`](crate::windows::WindowRef).
+    ///
+    /// # Example
+    ///
+    /// ```rust,ignore
+    /// app.run_with(1, |event, ctx| {
+    ///     if let Event::Update(window) = event {
+    ///         window.begin_update();
+    ///         let port = ctx.set_port(window);
+    ///         port.erase_rect(&content);
+    ///         window.end_update();
+    ///     }
+    ///     ControlFlow::Continue
+    /// });
+    /// ```
+    #[inline]
+    pub fn set_port(&mut self, window: impl crate::windows::AsWindow) -> GraphicsPort<'_> {
+        window.as_window().set_port_internal();
+        unsafe { GraphicsPort::new() }
+    }
+
+    /// Set a color window as the current graphics port and return a port for drawing.
+    ///
+    /// Takes `&mut self` to ensure only one graphics port exists at a time,
+    /// matching Classic Mac OS's single "current port" (`thePort`) model.
+    ///
+    /// Accepts any type implementing [`AsColorWindow`](crate::windows::AsColorWindow).
+    ///
+    /// The returned [`ColorGraphicsPort`] provides both standard QuickDraw methods
+    /// and color-specific operations like [`rgb_fore_color`](ColorGraphicsPort::rgb_fore_color).
+    #[inline]
+    pub fn set_color_port(&mut self, window: impl crate::windows::AsColorWindow) -> ColorGraphicsPort<'_> {
+        window.as_color_window().set_port_internal();
+        unsafe { ColorGraphicsPort::new() }
+    }
+}
+
+// ============================================================================
+// MacApp::run - Run with Application trait
+// ============================================================================
+
+impl MacApp<Ready> {
+    /// Run the application's main event loop with an Application handler.
+    ///
+    /// This method takes an [`Application`] implementor and runs the Classic Mac OS
+    /// event loop, dispatching events to the appropriate handler methods.
+    ///
+    /// # Example
+    ///
+    /// ```rust,ignore
+    /// use mac_toolbox::app::{Application, EventContext, MacApp};
+    /// use mac_toolbox_macros::mac_main;
+    ///
+    /// struct MyApp { running: bool }
+    ///
+    /// impl Application for MyApp {
+    ///     fn started(&mut self, _ctx: &mut EventContext) {
+    ///         self.running = true;
+    ///     }
+    ///     fn should_quit(&self) -> bool { !self.running }
+    /// }
+    ///
+    /// #[mac_main]
+    /// fn main() {
+    ///     MacApp::new().init_all().run(MyApp { running: false });
+    /// }
+    /// ```
+    pub fn run<A: Application>(self, mut app: A) -> ! {
+        use crate::events::{event_mask, wait_next_event, Event, EventRecord};
+
+        let mut ctx = EventContext::new();
+
+        // Notify app that we're starting
+        app.started(&mut ctx);
+
+        let mut event = EventRecord::new();
+        loop {
+            // Check for quit
+            if app.should_quit() {
+                break;
+            }
+
+            // Get sleep time from app
+            let sleep = app.sleep_time(&ctx);
+
+            // Poll for next event
+            wait_next_event(event_mask::EVERY_EVENT, &mut event, sleep);
+
+            // Parse and dispatch
+            match event.parse() {
+                Event::Null => app.idle(&mut ctx),
+                Event::MouseDown(e) => app.mouse_down(e, &mut ctx),
+                Event::MouseUp(e) => app.mouse_up(e, &mut ctx),
+                Event::KeyDown(e) => app.key_down(e, &mut ctx),
+                Event::KeyUp(e) => app.key_up(e, &mut ctx),
+                Event::AutoKey(e) => app.auto_key(e, &mut ctx),
+                Event::Update(w) => {
+                    w.begin_update();
+                    app.update(w, &mut ctx);
+                    w.end_update();
+                }
+                Event::Activate(e) => app.activate(e, &mut ctx),
+                Event::Disk(e) => app.disk_inserted(e, &mut ctx),
+                Event::Suspend => {
+                    ctx.set_in_background(true);
+                    app.suspend(&mut ctx);
+                }
+                Event::Resume(e) => {
+                    ctx.set_in_background(false);
+                    app.resume(e, &mut ctx);
+                }
+                Event::MouseMoved(e) => app.mouse_moved(e, &mut ctx),
+                Event::HighLevel(e) => app.high_level_event(e, &mut ctx),
+                Event::Unknown { .. } => {}
+            }
+        }
+
+        crate::processes::exit_to_shell()
+    }
 }
 
 // ============================================================================
@@ -359,6 +891,7 @@ impl<State: WindowsInitialized> MacApp<State> {
     /// Takes `&mut self` to ensure only one graphics port exists at a time,
     /// matching Classic Mac OS's single "current port" (`thePort`) model.
     ///
+    /// Accepts any type implementing [`AsWindow`](crate::windows::AsWindow).
     /// For color windows, use [`set_color_port`](Self::set_color_port) instead.
     ///
     /// # Example
@@ -373,8 +906,8 @@ impl<State: WindowsInitialized> MacApp<State> {
     /// // port is dropped here, releasing the borrow on app
     /// ```
     #[inline]
-    pub fn set_port(&mut self, window: &Window) -> GraphicsPort<'_> {
-        window.set_port_internal();
+    pub fn set_port(&mut self, window: impl AsWindow) -> GraphicsPort<'_> {
+        window.as_window().set_port_internal();
         unsafe { GraphicsPort::new() }
     }
 
@@ -382,6 +915,8 @@ impl<State: WindowsInitialized> MacApp<State> {
     ///
     /// Takes `&mut self` to ensure only one graphics port exists at a time,
     /// matching Classic Mac OS's single "current port" (`thePort`) model.
+    ///
+    /// Accepts any type implementing [`AsColorWindow`](crate::windows::AsColorWindow).
     ///
     /// The returned [`ColorGraphicsPort`] provides both standard QuickDraw methods
     /// and color-specific operations like [`rgb_fore_color`](ColorGraphicsPort::rgb_fore_color).
@@ -399,8 +934,8 @@ impl<State: WindowsInitialized> MacApp<State> {
     /// // port is dropped here, releasing the borrow on app
     /// ```
     #[inline]
-    pub fn set_color_port(&mut self, window: &ColorWindow) -> ColorGraphicsPort<'_> {
-        window.set_port_internal();
+    pub fn set_color_port(&mut self, window: impl AsColorWindow) -> ColorGraphicsPort<'_> {
+        window.as_color_window().set_port_internal();
         unsafe { ColorGraphicsPort::new() }
     }
 }

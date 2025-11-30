@@ -40,7 +40,4 @@ name = "alloc_test"
 name = "handle_compare"
 
 [[example]]
-name = "relocation_test"
-
-[[example]]
 name = "pstr_test"

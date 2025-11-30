@@ -18,27 +18,26 @@ use mac_toolbox_macros::mac_main;
 #[mac_main]
 fn main() {
     // Test 1: Single value in a handle
-    if let Ok(h) = Handle::new(42u32) {
-        // Lock the handle to access its contents
-        {
-            let guard = h.lock();
-            if *guard == 42 {
-                sys_beep(5); // Success beep
-                delay(15);
-            }
+    let h = Handle::new(42u32);
+    // Lock the handle to access its contents
+    {
+        let guard = h.lock();
+        if *guard == 42 {
+            sys_beep(5); // Success beep
+            delay(15);
         }
-        // Handle automatically unlocked when guard is dropped
+    }
+    // Handle automatically unlocked when guard is dropped
 
-        // Modify the value using lock_mut
-        h.with_mut(|val| *val = 100);
+    // Modify the value using lock_mut
+    h.with_mut(|val| *val = 100);
 
-        // Verify modification
-        {
-            let guard = h.lock_high(); // Lock high in heap
-            if *guard == 100 {
-                sys_beep(5); // Success beep
-                delay(15);
-            }
+    // Verify modification
+    {
+        let guard = h.lock_high(); // Lock high in heap
+        if *guard == 100 {
+            sys_beep(5); // Success beep
+            delay(15);
         }
     }
     // Handle disposed when h goes out of scope
@@ -70,17 +69,16 @@ fn main() {
     }
 
     // Test 4: HVec with manual push/pop
-    if let Ok(mut hv) = HVec::<i32>::new() {
-        let _ = hv.push(10);
-        let _ = hv.push(20);
-        let _ = hv.push(30);
+    let mut hv = HVec::<i32>::new();
+    let _ = hv.push(10);
+    let _ = hv.push(20);
+    let _ = hv.push(30);
 
-        // Pop a value
-        if let Some(val) = hv.pop() {
-            if val == 30 {
-                sys_beep(5); // Success beep
-                delay(15);
-            }
+    // Pop a value
+    if let Some(val) = hv.pop() {
+        if val == 30 {
+            sys_beep(5); // Success beep
+            delay(15);
         }
     }
 

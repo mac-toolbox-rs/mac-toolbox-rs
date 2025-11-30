@@ -125,8 +125,8 @@ pub mod windows;
 // Application initialization with typestate safety
 pub mod app;
 pub use app::{
-    MacApp, Ready, WindowsInitialized, WithDialogs, WithFonts, WithMenus, WithQuickDraw,
-    WithTextEdit, WithWindows,
+    Application, ControlFlow, EventContext, MacApp, Ready, WindowsInitialized, WithDialogs,
+    WithFonts, WithMenus, WithQuickDraw, WithTextEdit, WithWindows,
 };
 pub use quickdraw::QuickDraw;
 

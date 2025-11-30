@@ -11,7 +11,8 @@
 extern crate alloc;
 
 use alloc::vec::Vec;
-use mac_toolbox::{sys_beep, delay};
+use mac_toolbox::os::delay;
+use mac_toolbox::sound::sys_beep;
 use mac_toolbox_macros::mac_main;
 
 #[mac_main]
