@@ -20,6 +20,7 @@ alloc = []
 [dependencies]
 mac-toolbox-sys = { path = "../mac-toolbox-sys" }
 mac-toolbox-macros = { path = "../mac-toolbox-macros" }
+mac-toolbox-rsrc = { path = "../mac-toolbox-rsrc" }
 
 [[example]]
 name = "beep_test"
@@ -41,3 +42,6 @@ name = "handle_compare"
 
 [[example]]
 name = "pstr_test"
+
+[[example]]
+name = "menu_bar"

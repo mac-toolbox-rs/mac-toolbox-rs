@@ -136,7 +136,7 @@ pub mod events;
 // Font Manager (placeholder)
 pub mod fonts;
 
-// Menu Manager (placeholder)
+// Menu Manager
 pub mod menus;
 
 // TextEdit (placeholder)

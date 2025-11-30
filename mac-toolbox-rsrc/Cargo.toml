@@ -1,0 +1,9 @@
+[package]
+name = "mac-toolbox-rsrc"
+version = "0.1.0"
+edition = "2021"
+description = "Resource fork generation for Classic Mac OS"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+mac-toolbox-rsrc-macros = { path = "../mac-toolbox-rsrc-macros" }

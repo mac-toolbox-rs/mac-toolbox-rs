@@ -1,0 +1,615 @@
+//! Resource fork generation for Classic Mac OS.
+//!
+//! This crate provides compile-time macros for defining Classic Mac OS resources
+//! that get compiled into `.r` files (Apple Rez format).
+//!
+//! # Overview
+//!
+//! Classic Mac OS applications store resources (menus, dialogs, strings, icons, etc.)
+//! in a separate "resource fork" of the file. This crate provides Rust-native syntax
+//! for defining these resources at compile time.
+//!
+//! # Example
+//!
+//! ```rust,ignore
+//! use mac_toolbox_rsrc::*;
+//!
+//! #[resource(MENU, id = 128)]
+//! const APPLE_MENU: MenuResource = menu! {
+//!     title: "\x14",  // Apple menu mark
+//!     items: [
+//!         item!("About MyApp...", id: 1),
+//!         separator!(),
+//!     ]
+//! };
+//!
+//! #[resource(MENU, id = 129)]
+//! const FILE_MENU: MenuResource = menu! {
+//!     title: "File",
+//!     items: [
+//!         item!("New", cmd: 'N'),
+//!         item!("Open...", cmd: 'O'),
+//!         separator!(),
+//!         item!("Quit", cmd: 'Q'),
+//!     ]
+//! };
+//!
+//! #[resource(DITL, id = 128)]
+//! const ABOUT_ITEMS: DialogItemList = dialog! {
+//!     items: [
+//!         static_text!(bounds: [10, 10, 200, 30], "MyApp version 1.0"),
+//!         button!(bounds: [110, 40, 190, 60], "OK", default: true),
+//!     ]
+//! };
+//!
+//! #[resource(STR#, id = 128)]
+//! const STRINGS: StringListResource = string_list!["Untitled", "Error"];
+//! ```
+
+#![no_std]
+
+pub mod encoding;
+pub mod id;
+pub mod types;
+
+// Re-export the proc macro
+pub use mac_toolbox_rsrc_macros::resource;
+
+// Re-export types for convenient use
+pub use id::*;
+pub use types::*;
+
+// ============================================================================
+// Declarative Macros
+// ============================================================================
+
+/// Create a menu resource.
+///
+/// # Example
+///
+/// ```rust,ignore
+/// const FILE_MENU: MenuResource = menu! {
+///     title: "File",
+///     items: [
+///         item!("New", cmd: 'N'),
+///         item!("Open...", cmd: 'O'),
+///         separator!(),
+///         item!("Quit", cmd: 'Q'),
+///     ]
+/// };
+/// ```
+#[macro_export]
+macro_rules! menu {
+    {
+        title: $title:expr,
+        items: [$($item:expr),* $(,)?]
+    } => {
+        $crate::types::MenuResource {
+            title: $title,
+            items: &[$($item),*],
+            enabled_mask: 0x7FFF_FFFF,
+        }
+    };
+    {
+        title: $title:expr,
+        items: [$($item:expr),* $(,)?],
+        enabled: $mask:expr
+    } => {
+        $crate::types::MenuResource {
+            title: $title,
+            items: &[$($item),*],
+            enabled_mask: $mask,
+        }
+    };
+}
+
+/// Create a menu item.
+///
+/// # Examples
+///
+/// ```rust,ignore
+/// // Simple item
+/// item!("About...")
+///
+/// // Item with command key
+/// item!("New", cmd: 'N')
+///
+/// // Item with command key and style
+/// item!("Bold", cmd: 'B', style: TextStyle::BOLD)
+///
+/// // Item with submenu
+/// item!("Recent Files", submenu: 200)
+/// ```
+#[macro_export]
+macro_rules! item {
+    // Basic item with just text
+    ($text:expr) => {
+        $crate::types::MenuItem {
+            text: $text,
+            icon: 0,
+            cmd_key: None,
+            mark: None,
+            style: $crate::types::TextStyle::PLAIN,
+            submenu: 0,
+        }
+    };
+    // Item with command key
+    ($text:expr, cmd: $key:expr) => {
+        $crate::types::MenuItem {
+            text: $text,
+            icon: 0,
+            cmd_key: Some($key),
+            mark: None,
+            style: $crate::types::TextStyle::PLAIN,
+            submenu: 0,
+        }
+    };
+    // Item with command key and style
+    ($text:expr, cmd: $key:expr, style: $style:expr) => {
+        $crate::types::MenuItem {
+            text: $text,
+            icon: 0,
+            cmd_key: Some($key),
+            mark: None,
+            style: $style,
+            submenu: 0,
+        }
+    };
+    // Item with submenu
+    ($text:expr, submenu: $id:expr) => {
+        $crate::types::MenuItem {
+            text: $text,
+            icon: 0,
+            cmd_key: None,
+            mark: None,
+            style: $crate::types::TextStyle::PLAIN,
+            submenu: $id,
+        }
+    };
+    // Item with icon
+    ($text:expr, icon: $icon:expr) => {
+        $crate::types::MenuItem {
+            text: $text,
+            icon: $icon,
+            cmd_key: None,
+            mark: None,
+            style: $crate::types::TextStyle::PLAIN,
+            submenu: 0,
+        }
+    };
+    // Item with mark
+    ($text:expr, mark: $mark:expr) => {
+        $crate::types::MenuItem {
+            text: $text,
+            icon: 0,
+            cmd_key: None,
+            mark: Some($mark),
+            style: $crate::types::TextStyle::PLAIN,
+            submenu: 0,
+        }
+    };
+}
+
+/// Create a menu separator.
+#[macro_export]
+macro_rules! separator {
+    () => {
+        $crate::types::MenuItem::SEPARATOR
+    };
+}
+
+/// Create a menu bar resource.
+///
+/// # Example
+///
+/// ```rust,ignore
+/// const MY_MBAR: MenuBarResource = menu_bar![128, 129, 130];
+/// ```
+#[macro_export]
+macro_rules! menu_bar {
+    [$($id:expr),* $(,)?] => {
+        $crate::types::MenuBarResource {
+            menus: &[$($id),*],
+        }
+    };
+}
+
+/// Create a dialog item list (DITL).
+///
+/// # Example
+///
+/// ```rust,ignore
+/// const ABOUT_ITEMS: DialogItemList = dialog! {
+///     items: [
+///         static_text!(bounds: [10, 10, 200, 30], "Welcome!"),
+///         button!(bounds: [110, 40, 190, 60], "OK"),
+///     ]
+/// };
+/// ```
+#[macro_export]
+macro_rules! dialog {
+    {
+        items: [$($item:expr),* $(,)?]
+    } => {
+        $crate::types::DialogItemList {
+            items: &[$($item),*],
+        }
+    };
+}
+
+/// Create a button dialog item.
+///
+/// # Examples
+///
+/// ```rust,ignore
+/// button!(bounds: [10, 10, 30, 80], "OK")
+/// button!(bounds: [10, 10, 30, 80], "OK", default: true)
+/// button!(bounds: [10, 10, 30, 80], "Cancel", enabled: false)
+/// ```
+#[macro_export]
+macro_rules! button {
+    (bounds: [$t:expr, $l:expr, $b:expr, $r:expr], $title:expr) => {
+        $crate::types::DialogItem::Button {
+            bounds: $crate::types::Rect::new($t, $l, $b, $r),
+            title: $title,
+            enabled: true,
+        }
+    };
+    (bounds: [$t:expr, $l:expr, $b:expr, $r:expr], $title:expr, default: true) => {
+        $crate::types::DialogItem::Button {
+            bounds: $crate::types::Rect::new($t, $l, $b, $r),
+            title: $title,
+            enabled: true,
+        }
+    };
+    (bounds: [$t:expr, $l:expr, $b:expr, $r:expr], $title:expr, enabled: $en:expr) => {
+        $crate::types::DialogItem::Button {
+            bounds: $crate::types::Rect::new($t, $l, $b, $r),
+            title: $title,
+            enabled: $en,
+        }
+    };
+}
+
+/// Create a static text dialog item.
+///
+/// # Example
+///
+/// ```rust,ignore
+/// static_text!(bounds: [10, 10, 30, 200], "Hello, World!")
+/// ```
+#[macro_export]
+macro_rules! static_text {
+    (bounds: [$t:expr, $l:expr, $b:expr, $r:expr], $text:expr) => {
+        $crate::types::DialogItem::StaticText {
+            bounds: $crate::types::Rect::new($t, $l, $b, $r),
+            text: $text,
+        }
+    };
+}
+
+/// Create an editable text dialog item.
+///
+/// # Example
+///
+/// ```rust,ignore
+/// edit_text!(bounds: [10, 10, 30, 200], "")  // Empty text field
+/// edit_text!(bounds: [10, 10, 30, 200], "Default value")
+/// ```
+#[macro_export]
+macro_rules! edit_text {
+    (bounds: [$t:expr, $l:expr, $b:expr, $r:expr], $text:expr) => {
+        $crate::types::DialogItem::EditText {
+            bounds: $crate::types::Rect::new($t, $l, $b, $r),
+            text: $text,
+        }
+    };
+}
+
+/// Create a checkbox dialog item.
+///
+/// # Example
+///
+/// ```rust,ignore
+/// checkbox!(bounds: [10, 10, 30, 150], "Enable feature")
+/// ```
+#[macro_export]
+macro_rules! checkbox {
+    (bounds: [$t:expr, $l:expr, $b:expr, $r:expr], $title:expr) => {
+        $crate::types::DialogItem::CheckBox {
+            bounds: $crate::types::Rect::new($t, $l, $b, $r),
+            title: $title,
+            enabled: true,
+        }
+    };
+    (bounds: [$t:expr, $l:expr, $b:expr, $r:expr], $title:expr, enabled: $en:expr) => {
+        $crate::types::DialogItem::CheckBox {
+            bounds: $crate::types::Rect::new($t, $l, $b, $r),
+            title: $title,
+            enabled: $en,
+        }
+    };
+}
+
+/// Create a radio button dialog item.
+///
+/// # Example
+///
+/// ```rust,ignore
+/// radio!(bounds: [10, 10, 30, 150], "Option A")
+/// ```
+#[macro_export]
+macro_rules! radio {
+    (bounds: [$t:expr, $l:expr, $b:expr, $r:expr], $title:expr) => {
+        $crate::types::DialogItem::RadioButton {
+            bounds: $crate::types::Rect::new($t, $l, $b, $r),
+            title: $title,
+            enabled: true,
+        }
+    };
+    (bounds: [$t:expr, $l:expr, $b:expr, $r:expr], $title:expr, enabled: $en:expr) => {
+        $crate::types::DialogItem::RadioButton {
+            bounds: $crate::types::Rect::new($t, $l, $b, $r),
+            title: $title,
+            enabled: $en,
+        }
+    };
+}
+
+/// Create an icon dialog item.
+///
+/// # Example
+///
+/// ```rust,ignore
+/// icon!(bounds: [10, 10, 42, 42], id: 128)
+/// ```
+#[macro_export]
+macro_rules! icon {
+    (bounds: [$t:expr, $l:expr, $b:expr, $r:expr], id: $id:expr) => {
+        $crate::types::DialogItem::Icon {
+            bounds: $crate::types::Rect::new($t, $l, $b, $r),
+            icon_id: $id,
+            enabled: false,
+        }
+    };
+}
+
+/// Create a picture dialog item.
+///
+/// # Example
+///
+/// ```rust,ignore
+/// picture!(bounds: [10, 10, 110, 110], id: 128)
+/// ```
+#[macro_export]
+macro_rules! picture {
+    (bounds: [$t:expr, $l:expr, $b:expr, $r:expr], id: $id:expr) => {
+        $crate::types::DialogItem::Picture {
+            bounds: $crate::types::Rect::new($t, $l, $b, $r),
+            pict_id: $id,
+            enabled: false,
+        }
+    };
+}
+
+/// Create a user item (for custom drawing).
+///
+/// # Example
+///
+/// ```rust,ignore
+/// user_item!(bounds: [10, 10, 110, 110])
+/// ```
+#[macro_export]
+macro_rules! user_item {
+    (bounds: [$t:expr, $l:expr, $b:expr, $r:expr]) => {
+        $crate::types::DialogItem::UserItem {
+            bounds: $crate::types::Rect::new($t, $l, $b, $r),
+            enabled: false,
+        }
+    };
+    (bounds: [$t:expr, $l:expr, $b:expr, $r:expr], enabled: $en:expr) => {
+        $crate::types::DialogItem::UserItem {
+            bounds: $crate::types::Rect::new($t, $l, $b, $r),
+            enabled: $en,
+        }
+    };
+}
+
+/// Create a string list resource (STR#).
+///
+/// # Example
+///
+/// ```rust,ignore
+/// const STRINGS: StringListResource = string_list![
+///     "Untitled",
+///     "Save changes?",
+///     "An error occurred.",
+/// ];
+/// ```
+#[macro_export]
+macro_rules! string_list {
+    [$($string:expr),* $(,)?] => {
+        $crate::types::StringListResource {
+            strings: &[$($string),*],
+        }
+    };
+}
+
+/// Create a window resource.
+///
+/// # Example
+///
+/// ```rust,ignore
+/// const MAIN_WINDOW: WindowResource = window! {
+///     bounds: [50, 50, 300, 500],
+///     title: "My Window",
+///     proc_id: WindowProc::Document,
+///     visible: true,
+///     go_away: true,
+/// };
+/// ```
+#[macro_export]
+macro_rules! window {
+    {
+        bounds: [$t:expr, $l:expr, $b:expr, $r:expr],
+        title: $title:expr,
+        proc_id: $proc:expr,
+        visible: $vis:expr,
+        go_away: $go:expr $(,)?
+    } => {
+        $crate::types::WindowResource {
+            bounds: $crate::types::Rect::new($t, $l, $b, $r),
+            title: $title,
+            proc_id: $proc,
+            visible: $vis,
+            go_away: $go,
+            ref_con: 0,
+        }
+    };
+    {
+        bounds: [$t:expr, $l:expr, $b:expr, $r:expr],
+        title: $title:expr,
+        proc_id: $proc:expr,
+        visible: $vis:expr,
+        go_away: $go:expr,
+        ref_con: $rc:expr $(,)?
+    } => {
+        $crate::types::WindowResource {
+            bounds: $crate::types::Rect::new($t, $l, $b, $r),
+            title: $title,
+            proc_id: $proc,
+            visible: $vis,
+            go_away: $go,
+            ref_con: $rc,
+        }
+    };
+}
+
+/// Create a dialog resource (DLOG).
+///
+/// # Example
+///
+/// ```rust,ignore
+/// const ABOUT_DIALOG: DialogResource = dlog! {
+///     bounds: [100, 100, 250, 400],
+///     title: "About",
+///     proc_id: 1,  // dBoxProc
+///     visible: true,
+///     go_away: false,
+///     ditl_id: 128,
+/// };
+/// ```
+#[macro_export]
+macro_rules! dlog {
+    {
+        bounds: [$t:expr, $l:expr, $b:expr, $r:expr],
+        title: $title:expr,
+        proc_id: $proc:expr,
+        visible: $vis:expr,
+        go_away: $go:expr,
+        ditl_id: $ditl:expr $(,)?
+    } => {
+        $crate::types::DialogResource {
+            bounds: $crate::types::Rect::new($t, $l, $b, $r),
+            title: $title,
+            proc_id: $proc,
+            visible: $vis,
+            go_away: $go,
+            ditl_id: $ditl,
+            ref_con: 0,
+        }
+    };
+}
+
+/// Create an alert resource (ALRT).
+///
+/// # Example
+///
+/// ```rust,ignore
+/// const ERROR_ALERT: AlertResource = alert! {
+///     bounds: [100, 100, 200, 400],
+///     ditl_id: 128,
+/// };
+/// ```
+#[macro_export]
+macro_rules! alert {
+    {
+        bounds: [$t:expr, $l:expr, $b:expr, $r:expr],
+        ditl_id: $ditl:expr $(,)?
+    } => {
+        $crate::types::AlertResource {
+            bounds: $crate::types::Rect::new($t, $l, $b, $r),
+            ditl_id: $ditl,
+            stages: $crate::types::AlertStages::DEFAULT,
+        }
+    };
+    {
+        bounds: [$t:expr, $l:expr, $b:expr, $r:expr],
+        ditl_id: $ditl:expr,
+        stages: $stages:expr $(,)?
+    } => {
+        $crate::types::AlertResource {
+            bounds: $crate::types::Rect::new($t, $l, $b, $r),
+            ditl_id: $ditl,
+            stages: $stages,
+        }
+    };
+}
+
+/// Create a version resource (vers).
+///
+/// # Example
+///
+/// ```rust,ignore
+/// const APP_VERSION: VersionResource = version! {
+///     major: 1,
+///     minor: 0,
+///     patch: 0,
+///     stage: ReleaseStage::Release,
+///     short: "1.0",
+///     long: "1.0, Mac OS PowerPC Application",
+/// };
+/// ```
+#[macro_export]
+macro_rules! version {
+    {
+        major: $maj:expr,
+        minor: $min:expr,
+        patch: $patch:expr,
+        stage: $stage:expr,
+        short: $short:expr,
+        long: $long:expr $(,)?
+    } => {
+        $crate::types::VersionResource {
+            major: $maj,
+            minor: $min,
+            patch: $patch,
+            stage: $stage,
+            non_release: 0,
+            region: 0,
+            short_string: $short,
+            long_string: $long,
+        }
+    };
+    {
+        major: $maj:expr,
+        minor: $min:expr,
+        patch: $patch:expr,
+        stage: $stage:expr,
+        non_release: $nr:expr,
+        region: $reg:expr,
+        short: $short:expr,
+        long: $long:expr $(,)?
+    } => {
+        $crate::types::VersionResource {
+            major: $maj,
+            minor: $min,
+            patch: $patch,
+            stage: $stage,
+            non_release: $nr,
+            region: $reg,
+            short_string: $short,
+            long_string: $long,
+        }
+    };
+}
