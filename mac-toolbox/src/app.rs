@@ -44,10 +44,10 @@ use crate::strings::pstr;
 use crate::sys;
 use crate::windows::{proc_id, ColorWindow, Window};
 use core::marker::PhantomData;
-use core::sync::atomic::{AtomicBool, Ordering};
 
 /// Flag to ensure MacApp is only created once.
-static MAC_APP_CREATED: AtomicBool = AtomicBool::new(false);
+/// Uses a simple static mut since Classic Mac OS is single-threaded.
+static mut MAC_APP_CREATED: bool = false;
 
 // ============================================================================
 // State markers - represent what has been initialized
@@ -126,17 +126,23 @@ pub struct MacApp<State = WithQuickDraw> {
 impl MacApp<WithQuickDraw> {
     /// Create a new MacApp and initialize QuickDraw.
     ///
-    /// # Panics
+    /// # Safety
     ///
-    /// Panics if MacApp has already been created. Only one MacApp instance
-    /// can exist per program.
+    /// If MacApp has already been created, the program will exit via ExitToShell.
+    /// Only one MacApp instance can exist per program.
     pub fn new() -> Self {
-        // Ensure only one MacApp is ever created
-        if MAC_APP_CREATED.swap(true, Ordering::SeqCst) {
-            panic!("MacApp::new() called more than once");
+        // Ensure only one MacApp is ever created.
+        // Safety: Classic Mac OS is single-threaded, so no synchronization needed.
+        unsafe {
+            if MAC_APP_CREATED {
+                // Double initialization - exit rather than panic
+                // to avoid pulling in core::fmt infrastructure
+                sys::ExitToShell();
+            }
+            MAC_APP_CREATED = true;
         }
 
-        // Safety: We've ensured single initialization via the atomic flag,
+        // Safety: We've ensured single initialization via the static flag,
         // and QD_GLOBALS is in static storage as required by Classic Mac OS.
         unsafe { init_graf(qd_globals_mut_ptr()) };
 

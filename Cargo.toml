@@ -5,3 +5,11 @@ resolver = "2"
 [profile.release]
 # PEF linker doesn't support --strip-debug
 strip = "none"
+# Optimize for size
+opt-level = "z"
+# Enable LTO for cross-crate inlining and dead code elimination
+lto = true
+# Single codegen unit for better optimization
+codegen-units = 1
+# Abort on panic (no unwinding infrastructure)
+panic = "abort"
