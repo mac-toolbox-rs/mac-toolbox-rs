@@ -1,14 +1,15 @@
 //! Procedural macros for Classic Mac OS resource fork generation.
 //!
 //! This crate provides the `#[resource]` attribute macro that transforms
-//! const definitions into type-safe resource IDs and generates Rez output
-//! for resource fork compilation.
+//! const definitions into type-safe resource IDs and generates binary
+//! resource data for macpak to compile into resource forks.
 
 use proc_macro::TokenStream;
 use quote::quote;
 use syn::parse::{Parse, ParseStream};
 use syn::{parse_macro_input, Ident, ItemConst, LitInt, Token};
 
+mod binary_emitter;
 mod parsers;
 mod registry;
 mod rez_emitter;
@@ -124,9 +125,9 @@ pub fn resource(attr: TokenStream, item: TokenStream) -> TokenStream {
         }
     };
 
-    // Generate Rez output from the expression
-    let rez_output = match rez_emitter::generate_rez(type_code, res_id, const_expr) {
-        Ok(rez) => rez,
+    // Generate binary resource data from the expression
+    let binary_data = match binary_emitter::generate_binary(type_code, res_id, const_expr) {
+        Ok(data) => data,
         Err(e) => {
             return syn::Error::new_spanned(const_expr, e)
                 .to_compile_error()
@@ -134,9 +135,9 @@ pub fn resource(attr: TokenStream, item: TokenStream) -> TokenStream {
         }
     };
 
-    // Write to registry (for build.rs to collect)
+    // Write to registry with binary data (for macpak to collect)
     if let Err(e) =
-        registry::register_resource(type_code, res_id, const_name.to_string(), &rez_output)
+        registry::register_resource_binary(type_code, res_id, &const_name.to_string(), &binary_data)
     {
         // Non-fatal: just emit a warning via the generated code
         eprintln!("Warning: Failed to register resource: {}", e);
@@ -144,17 +145,10 @@ pub fn resource(attr: TokenStream, item: TokenStream) -> TokenStream {
 
     // Generate the output:
     // - A const with the ResourceId type
-    // - A hidden const with the Rez output (for debugging/inspection)
-    let rez_const_name = quote::format_ident!("__{}_REZ", const_name);
-
     let output = quote! {
         /// Resource ID for this resource.
         #vis const #const_name: ::mac_toolbox_rsrc::ResourceId<#marker_type> =
             ::mac_toolbox_rsrc::ResourceId::new(#res_id);
-
-        #[doc(hidden)]
-        #[allow(dead_code)]
-        const #rez_const_name: &str = #rez_output;
     };
 
     output.into()

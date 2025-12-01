@@ -60,7 +60,10 @@ fn extract_string_field(expr: &Expr, field_name: &str) -> Result<String, String>
 }
 
 /// Extract a string field from macro body tokens like: title: "File", items: [...]
-fn extract_string_from_macro_body(tokens: &proc_macro2::TokenStream, field_name: &str) -> Result<String, String> {
+fn extract_string_from_macro_body(
+    tokens: &proc_macro2::TokenStream,
+    field_name: &str,
+) -> Result<String, String> {
     use quote::ToTokens;
 
     let mut iter = tokens.clone().into_iter().peekable();
@@ -77,7 +80,7 @@ fn extract_string_from_macro_body(tokens: &proc_macro2::TokenStream, field_name:
                             let lit_str = lit.to_string();
                             // Remove quotes
                             if lit_str.starts_with('"') && lit_str.ends_with('"') {
-                                let inner = &lit_str[1..lit_str.len()-1];
+                                let inner = &lit_str[1..lit_str.len() - 1];
                                 // Handle escape sequences
                                 return Ok(unescape_string(inner));
                             }
@@ -88,7 +91,10 @@ fn extract_string_from_macro_body(tokens: &proc_macro2::TokenStream, field_name:
         }
     }
 
-    Err(format!("Could not extract '{}' field from macro body", field_name))
+    Err(format!(
+        "Could not extract '{}' field from macro body",
+        field_name
+    ))
 }
 
 /// Unescape string escape sequences like \x14, \n, etc.
@@ -189,7 +195,9 @@ impl MenuItem {
 }
 
 /// Parse menu items from tokens like: items: [item!("New", cmd: 'N'), separator!(), ...]
-fn parse_menu_items_from_tokens(tokens: &proc_macro2::TokenStream) -> Result<Vec<MenuItem>, String> {
+fn parse_menu_items_from_tokens(
+    tokens: &proc_macro2::TokenStream,
+) -> Result<Vec<MenuItem>, String> {
     let mut items = Vec::new();
 
     // Find the `items:` field and extract the array contents
@@ -273,7 +281,7 @@ fn parse_item_macro(tokens: &proc_macro2::TokenStream) -> Result<MenuItem, Strin
     if let Some(proc_macro2::TokenTree::Literal(lit)) = iter.next() {
         let lit_str = lit.to_string();
         if lit_str.starts_with('"') && lit_str.ends_with('"') {
-            text = unescape_string(&lit_str[1..lit_str.len()-1]);
+            text = unescape_string(&lit_str[1..lit_str.len() - 1]);
         }
     }
 
@@ -287,7 +295,10 @@ fn parse_item_macro(tokens: &proc_macro2::TokenStream) -> Result<MenuItem, Strin
                         // Get the char literal
                         if let Some(proc_macro2::TokenTree::Literal(lit)) = iter.next() {
                             let lit_str = lit.to_string();
-                            if lit_str.starts_with('\'') && lit_str.ends_with('\'') && lit_str.len() == 3 {
+                            if lit_str.starts_with('\'')
+                                && lit_str.ends_with('\'')
+                                && lit_str.len() == 3
+                            {
                                 cmd_key = Some(lit_str.chars().nth(1).unwrap());
                             }
                         }
@@ -313,7 +324,8 @@ fn string_to_hex(s: &str) -> String {
 /// Convert a string to Pascal string hex (length byte + data).
 fn string_to_pascal_hex(s: &str) -> String {
     let mut bytes = Vec::new();
-    let macroman: Vec<u8> = s.chars()
+    let macroman: Vec<u8> = s
+        .chars()
         .map(|c| char_to_macroman(c).unwrap_or(b'?'))
         .collect();
     bytes.push(macroman.len() as u8);
@@ -323,7 +335,8 @@ fn string_to_pascal_hex(s: &str) -> String {
 
 /// Convert bytes to Rez hex string format.
 fn bytes_to_hex(bytes: &[u8]) -> String {
-    bytes.iter()
+    bytes
+        .iter()
         .map(|b| format!("{:02X}", b))
         .collect::<Vec<_>>()
         .chunks(2)
@@ -341,44 +354,133 @@ fn char_to_macroman(c: char) -> Option<u8> {
     // Lookup table for extended characters
     const UNICODE_TO_MACROMAN: &[(char, u8)] = &[
         ('\u{00A0}', 0xCA),
-        ('¡', 0xC1), ('¢', 0xA2), ('£', 0xA3), ('¥', 0xB4),
-        ('§', 0xA4), ('¨', 0xAC), ('©', 0xA9), ('ª', 0xBB),
-        ('«', 0xC7), ('¬', 0xC2), ('®', 0xA8), ('¯', 0xF8),
-        ('°', 0xA1), ('±', 0xB1), ('´', 0xAB), ('µ', 0xB5),
-        ('¶', 0xA6), ('·', 0xE1), ('¸', 0xFC), ('º', 0xBC),
-        ('»', 0xC8), ('¿', 0xC0),
-        ('À', 0xCB), ('Á', 0xE7), ('Â', 0xE5), ('Ã', 0xCC),
-        ('Ä', 0x80), ('Å', 0x81), ('Æ', 0xAE), ('Ç', 0x82),
-        ('È', 0xE9), ('É', 0x83), ('Ê', 0xE6), ('Ë', 0xE8),
-        ('Ì', 0xED), ('Í', 0xEA), ('Î', 0xEB), ('Ï', 0xEC),
-        ('Ñ', 0x84), ('Ò', 0xF1), ('Ó', 0xEE), ('Ô', 0xEF),
-        ('Õ', 0xCD), ('Ö', 0x85), ('Ø', 0xAF), ('Ù', 0xF4),
-        ('Ú', 0xF2), ('Û', 0xF3), ('Ü', 0x86),
+        ('¡', 0xC1),
+        ('¢', 0xA2),
+        ('£', 0xA3),
+        ('¥', 0xB4),
+        ('§', 0xA4),
+        ('¨', 0xAC),
+        ('©', 0xA9),
+        ('ª', 0xBB),
+        ('«', 0xC7),
+        ('¬', 0xC2),
+        ('®', 0xA8),
+        ('¯', 0xF8),
+        ('°', 0xA1),
+        ('±', 0xB1),
+        ('´', 0xAB),
+        ('µ', 0xB5),
+        ('¶', 0xA6),
+        ('·', 0xE1),
+        ('¸', 0xFC),
+        ('º', 0xBC),
+        ('»', 0xC8),
+        ('¿', 0xC0),
+        ('À', 0xCB),
+        ('Á', 0xE7),
+        ('Â', 0xE5),
+        ('Ã', 0xCC),
+        ('Ä', 0x80),
+        ('Å', 0x81),
+        ('Æ', 0xAE),
+        ('Ç', 0x82),
+        ('È', 0xE9),
+        ('É', 0x83),
+        ('Ê', 0xE6),
+        ('Ë', 0xE8),
+        ('Ì', 0xED),
+        ('Í', 0xEA),
+        ('Î', 0xEB),
+        ('Ï', 0xEC),
+        ('Ñ', 0x84),
+        ('Ò', 0xF1),
+        ('Ó', 0xEE),
+        ('Ô', 0xEF),
+        ('Õ', 0xCD),
+        ('Ö', 0x85),
+        ('Ø', 0xAF),
+        ('Ù', 0xF4),
+        ('Ú', 0xF2),
+        ('Û', 0xF3),
+        ('Ü', 0x86),
         ('ß', 0xA7),
-        ('à', 0x88), ('á', 0x87), ('â', 0x89), ('ã', 0x8B),
-        ('ä', 0x8A), ('å', 0x8C), ('æ', 0xBE), ('ç', 0x8D),
-        ('è', 0x8F), ('é', 0x8E), ('ê', 0x90), ('ë', 0x91),
-        ('ì', 0x93), ('í', 0x92), ('î', 0x94), ('ï', 0x95),
-        ('ñ', 0x96), ('ò', 0x98), ('ó', 0x97), ('ô', 0x99),
-        ('õ', 0x9B), ('ö', 0x9A), ('÷', 0xD6), ('ø', 0xBF),
-        ('ù', 0x9D), ('ú', 0x9C), ('û', 0x9E), ('ü', 0x9F),
-        ('ÿ', 0xD8), ('Ÿ', 0xD9),
-        ('Œ', 0xCE), ('œ', 0xCF), ('ƒ', 0xC4),
-        ('ˆ', 0xF6), ('˘', 0xF9), ('˙', 0xFA), ('˚', 0xFB),
-        ('˛', 0xFE), ('˜', 0xF7), ('˝', 0xFD),
-        ('π', 0xB9), ('Ω', 0xBD),
-        ('–', 0xD0), ('—', 0xD1),
-        ('\u{2018}', 0xD4), ('\u{2019}', 0xD5), ('‚', 0xE2),
-        ('"', 0xD2), ('"', 0xD3), ('„', 0xE3),
-        ('†', 0xA0), ('‡', 0xE0), ('•', 0xA5),
-        ('…', 0xC9), ('‰', 0xE4), ('‹', 0xDC), ('›', 0xDD),
-        ('€', 0xDB), ('™', 0xAA),
-        ('∂', 0xB6), ('∆', 0xC6), ('∏', 0xB8), ('∑', 0xB7),
-        ('√', 0xC3), ('∞', 0xB0), ('∫', 0xBA),
-        ('≈', 0xC5), ('≠', 0xAD), ('≤', 0xB2), ('≥', 0xB3),
+        ('à', 0x88),
+        ('á', 0x87),
+        ('â', 0x89),
+        ('ã', 0x8B),
+        ('ä', 0x8A),
+        ('å', 0x8C),
+        ('æ', 0xBE),
+        ('ç', 0x8D),
+        ('è', 0x8F),
+        ('é', 0x8E),
+        ('ê', 0x90),
+        ('ë', 0x91),
+        ('ì', 0x93),
+        ('í', 0x92),
+        ('î', 0x94),
+        ('ï', 0x95),
+        ('ñ', 0x96),
+        ('ò', 0x98),
+        ('ó', 0x97),
+        ('ô', 0x99),
+        ('õ', 0x9B),
+        ('ö', 0x9A),
+        ('÷', 0xD6),
+        ('ø', 0xBF),
+        ('ù', 0x9D),
+        ('ú', 0x9C),
+        ('û', 0x9E),
+        ('ü', 0x9F),
+        ('ÿ', 0xD8),
+        ('Ÿ', 0xD9),
+        ('Œ', 0xCE),
+        ('œ', 0xCF),
+        ('ƒ', 0xC4),
+        ('ˆ', 0xF6),
+        ('˘', 0xF9),
+        ('˙', 0xFA),
+        ('˚', 0xFB),
+        ('˛', 0xFE),
+        ('˜', 0xF7),
+        ('˝', 0xFD),
+        ('π', 0xB9),
+        ('Ω', 0xBD),
+        ('–', 0xD0),
+        ('—', 0xD1),
+        ('\u{2018}', 0xD4),
+        ('\u{2019}', 0xD5),
+        ('‚', 0xE2),
+        ('"', 0xD2),
+        ('"', 0xD3),
+        ('„', 0xE3),
+        ('†', 0xA0),
+        ('‡', 0xE0),
+        ('•', 0xA5),
+        ('…', 0xC9),
+        ('‰', 0xE4),
+        ('‹', 0xDC),
+        ('›', 0xDD),
+        ('€', 0xDB),
+        ('™', 0xAA),
+        ('∂', 0xB6),
+        ('∆', 0xC6),
+        ('∏', 0xB8),
+        ('∑', 0xB7),
+        ('√', 0xC3),
+        ('∞', 0xB0),
+        ('∫', 0xBA),
+        ('≈', 0xC5),
+        ('≠', 0xAD),
+        ('≤', 0xB2),
+        ('≥', 0xB3),
         ('◊', 0xD7),
-        ('\u{FB01}', 0xDE), ('\u{FB02}', 0xDF),
-        ('\u{F8FF}', 0xF0), ('ı', 0xF5), ('ˇ', 0xFF), ('⁄', 0xDA),
+        ('\u{FB01}', 0xDE),
+        ('\u{FB02}', 0xDF),
+        ('\u{F8FF}', 0xF0),
+        ('ı', 0xF5),
+        ('ˇ', 0xFF),
+        ('⁄', 0xDA),
     ];
 
     for &(ch, byte) in UNICODE_TO_MACROMAN {
@@ -403,14 +505,15 @@ fn generate_menu_rez(id: i16, expr: &Expr) -> Result<String, String> {
 
     // Menu header
     let mut data = Vec::new();
-    data.extend_from_slice(&(id as i16).to_be_bytes());  // Menu ID
-    data.extend_from_slice(&[0, 0, 0, 0]);  // Width, Height (calculated)
-    data.extend_from_slice(&[0, 0]);  // defProc
-    data.extend_from_slice(&[0, 0]);  // reserved
-    data.extend_from_slice(&0x7FFF_FFFFu32.to_be_bytes());  // enableFlags
+    data.extend_from_slice(&(id as i16).to_be_bytes()); // Menu ID
+    data.extend_from_slice(&[0, 0, 0, 0]); // Width, Height (calculated)
+    data.extend_from_slice(&[0, 0]); // defProc
+    data.extend_from_slice(&[0, 0]); // reserved
+    data.extend_from_slice(&0x7FFF_FFFFu32.to_be_bytes()); // enableFlags
 
     // Title (Pascal string)
-    let title_bytes: Vec<u8> = title.chars()
+    let title_bytes: Vec<u8> = title
+        .chars()
         .map(|c| char_to_macroman(c).unwrap_or(b'?'))
         .collect();
     data.push(title_bytes.len() as u8);
@@ -419,7 +522,9 @@ fn generate_menu_rez(id: i16, expr: &Expr) -> Result<String, String> {
     // Items
     for item in &items {
         // Item text (Pascal string)
-        let text_bytes: Vec<u8> = item.text.chars()
+        let text_bytes: Vec<u8> = item
+            .text
+            .chars()
             .map(|c| char_to_macroman(c).unwrap_or(b'?'))
             .collect();
         data.push(text_bytes.len() as u8);
@@ -544,7 +649,10 @@ fn generate_ditl_rez(id: i16, expr: &Expr) -> Result<String, String> {
 fn parse_dialog_item(expr: &Expr) -> Result<((i16, i16, i16, i16), u8, Vec<u8>), String> {
     // Dialog items are enum variants
     if let Expr::Struct(s) = expr {
-        let path_str = s.path.segments.last()
+        let path_str = s
+            .path
+            .segments
+            .last()
             .map(|seg| seg.ident.to_string())
             .unwrap_or_default();
 
@@ -557,7 +665,8 @@ fn parse_dialog_item(expr: &Expr) -> Result<((i16, i16, i16, i16), u8, Vec<u8>),
                 let enabled = extract_bool_field(expr, "enabled").unwrap_or(true);
                 let item_type = if enabled { 4 } else { 4 + 128 };
                 let mut item_data = Vec::new();
-                let title_bytes: Vec<u8> = title.chars()
+                let title_bytes: Vec<u8> = title
+                    .chars()
                     .map(|c| char_to_macroman(c).unwrap_or(b'?'))
                     .collect();
                 item_data.push(title_bytes.len() as u8);
@@ -569,7 +678,8 @@ fn parse_dialog_item(expr: &Expr) -> Result<((i16, i16, i16, i16), u8, Vec<u8>),
                 let enabled = extract_bool_field(expr, "enabled").unwrap_or(true);
                 let item_type = if enabled { 5 } else { 5 + 128 };
                 let mut item_data = Vec::new();
-                let title_bytes: Vec<u8> = title.chars()
+                let title_bytes: Vec<u8> = title
+                    .chars()
                     .map(|c| char_to_macroman(c).unwrap_or(b'?'))
                     .collect();
                 item_data.push(title_bytes.len() as u8);
@@ -581,7 +691,8 @@ fn parse_dialog_item(expr: &Expr) -> Result<((i16, i16, i16, i16), u8, Vec<u8>),
                 let enabled = extract_bool_field(expr, "enabled").unwrap_or(true);
                 let item_type = if enabled { 6 } else { 6 + 128 };
                 let mut item_data = Vec::new();
-                let title_bytes: Vec<u8> = title.chars()
+                let title_bytes: Vec<u8> = title
+                    .chars()
                     .map(|c| char_to_macroman(c).unwrap_or(b'?'))
                     .collect();
                 item_data.push(title_bytes.len() as u8);
@@ -590,9 +701,10 @@ fn parse_dialog_item(expr: &Expr) -> Result<((i16, i16, i16, i16), u8, Vec<u8>),
             }
             "StaticText" => {
                 let text = extract_string_field(expr, "text")?;
-                let item_type = 8 + 128;  // Static text is usually disabled
+                let item_type = 8 + 128; // Static text is usually disabled
                 let mut item_data = Vec::new();
-                let text_bytes: Vec<u8> = text.chars()
+                let text_bytes: Vec<u8> = text
+                    .chars()
                     .map(|c| char_to_macroman(c).unwrap_or(b'?'))
                     .collect();
                 item_data.push(text_bytes.len() as u8);
@@ -601,9 +713,10 @@ fn parse_dialog_item(expr: &Expr) -> Result<((i16, i16, i16, i16), u8, Vec<u8>),
             }
             "EditText" => {
                 let text = extract_string_field(expr, "text")?;
-                let item_type = 16;  // Edit text is enabled
+                let item_type = 16; // Edit text is enabled
                 let mut item_data = Vec::new();
-                let text_bytes: Vec<u8> = text.chars()
+                let text_bytes: Vec<u8> = text
+                    .chars()
                     .map(|c| char_to_macroman(c).unwrap_or(b'?'))
                     .collect();
                 item_data.push(text_bytes.len() as u8);
@@ -645,7 +758,9 @@ fn extract_rect_field(expr: &Expr, field_name: &str) -> Result<(i16, i16, i16, i
                 if ident == field_name {
                     // Rect::new(t, l, b, r) call
                     if let Expr::Call(call) = &field.expr {
-                        let args: Vec<i16> = call.args.iter()
+                        let args: Vec<i16> = call
+                            .args
+                            .iter()
                             .filter_map(|arg| {
                                 if let Expr::Lit(lit) = arg {
                                     if let syn::Lit::Int(i) = &lit.lit {
@@ -716,7 +831,8 @@ fn generate_dlog_rez(id: i16, expr: &Expr) -> Result<String, String> {
     data.extend_from_slice(&ditl_id.to_be_bytes());
 
     // Title (Pascal string)
-    let title_bytes: Vec<u8> = title.chars()
+    let title_bytes: Vec<u8> = title
+        .chars()
         .map(|c| char_to_macroman(c).unwrap_or(b'?'))
         .collect();
     data.push(title_bytes.len() as u8);
@@ -786,7 +902,8 @@ fn generate_wind_rez(id: i16, expr: &Expr) -> Result<String, String> {
     data.extend_from_slice(&0i32.to_be_bytes());
 
     // Title (Pascal string)
-    let title_bytes: Vec<u8> = title.chars()
+    let title_bytes: Vec<u8> = title
+        .chars()
         .map(|c| char_to_macroman(c).unwrap_or(b'?'))
         .collect();
     data.push(title_bytes.len() as u8);
@@ -807,7 +924,10 @@ fn extract_window_proc(expr: &Expr) -> Result<i16, String> {
                 if ident == "proc_id" {
                     // It's a WindowProc enum variant
                     if let Expr::Path(p) = &field.expr {
-                        let variant = p.path.segments.last()
+                        let variant = p
+                            .path
+                            .segments
+                            .last()
                             .map(|seg| seg.ident.to_string())
                             .unwrap_or_default();
                         return match variant.as_str() {
@@ -844,7 +964,8 @@ fn generate_strn_rez(id: i16, expr: &Expr) -> Result<String, String> {
         if let Expr::Lit(lit) = string_expr {
             if let syn::Lit::Str(s) = &lit.lit {
                 let text = s.value();
-                let text_bytes: Vec<u8> = text.chars()
+                let text_bytes: Vec<u8> = text
+                    .chars()
                     .map(|c| char_to_macroman(c).unwrap_or(b'?'))
                     .collect();
                 data.push(text_bytes.len() as u8);
@@ -884,14 +1005,16 @@ fn generate_vers_rez(id: i16, expr: &Expr) -> Result<String, String> {
     data.extend_from_slice(&0u16.to_be_bytes());
 
     // Short version string (Pascal)
-    let short_bytes: Vec<u8> = short_string.chars()
+    let short_bytes: Vec<u8> = short_string
+        .chars()
         .map(|c| char_to_macroman(c).unwrap_or(b'?'))
         .collect();
     data.push(short_bytes.len() as u8);
     data.extend_from_slice(&short_bytes);
 
     // Long version string (Pascal)
-    let long_bytes: Vec<u8> = long_string.chars()
+    let long_bytes: Vec<u8> = long_string
+        .chars()
         .map(|c| char_to_macroman(c).unwrap_or(b'?'))
         .collect();
     data.push(long_bytes.len() as u8);
@@ -911,7 +1034,10 @@ fn extract_release_stage(expr: &Expr) -> Result<u8, String> {
             if let syn::Member::Named(ident) = &field.member {
                 if ident == "stage" {
                     if let Expr::Path(p) = &field.expr {
-                        let variant = p.path.segments.last()
+                        let variant = p
+                            .path
+                            .segments
+                            .last()
                             .map(|seg| seg.ident.to_string())
                             .unwrap_or_default();
                         return match variant.as_str() {

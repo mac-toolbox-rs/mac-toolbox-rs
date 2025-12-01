@@ -1,12 +1,21 @@
 //! Resource registry for collecting resources across compilation.
 //!
 //! This module handles writing resource definitions to a registry file
-//! that the justfile can read to generate the final .r file.
+//! that macpak can read to generate resource forks.
 //!
 //! The registry uses `CARGO_MANIFEST_DIR` which is available to proc macros,
-//! and writes to `target/resources/{crate_name}.registry` relative to the
+//! and writes to `target/resources/mac-toolbox.registry` relative to the
 //! workspace root.
+//!
+//! ## Registry Format
+//!
+//! Each line contains: `TYPE|ID|NAME|BASE64_DATA`
+//! - TYPE: 4-character resource type code (e.g., "MENU")
+//! - ID: Resource ID as decimal integer
+//! - NAME: Resource name (can be empty)
+//! - BASE64_DATA: Binary resource data encoded as base64
 
+use base64::{engine::general_purpose::STANDARD, Engine};
 use std::fs::{create_dir_all, OpenOptions};
 use std::io::Write;
 use std::path::PathBuf;
@@ -45,13 +54,8 @@ fn registry_path() -> Option<PathBuf> {
         let resources_dir = path.join("target").join("resources");
         let _ = create_dir_all(&resources_dir);
 
-        // Get crate name from manifest dir (last component)
-        let crate_name = PathBuf::from(&manifest_dir)
-            .file_name()
-            .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_else(|| "unknown".to_string());
-
-        return Some(resources_dir.join(format!("{}.registry", crate_name)));
+        // Use a single registry file for the workspace
+        return Some(resources_dir.join("mac-toolbox.registry"));
     }
 
     // Fallback: try OUT_DIR (available in build scripts)
@@ -62,15 +66,15 @@ fn registry_path() -> Option<PathBuf> {
     None
 }
 
-/// Register a resource in the registry file.
+/// Register a resource in the registry file with binary data.
 ///
 /// This appends an entry to the registry file with the resource type,
-/// ID, name, and Rez output.
-pub fn register_resource(
+/// ID, name, and base64-encoded binary data.
+pub fn register_resource_binary(
     res_type: &str,
     id: i16,
-    name: String,
-    rez_output: &str,
+    name: &str,
+    data: &[u8],
 ) -> Result<(), String> {
     let path = match registry_path() {
         Some(p) => p,
@@ -85,9 +89,46 @@ pub fn register_resource(
         let _ = create_dir_all(parent);
     }
 
-    // Escape newlines in Rez output for single-line storage
-    let escaped_rez = rez_output.replace('\\', "\\\\").replace('\n', "\\n");
+    // Encode binary data as base64
+    let base64_data = STANDARD.encode(data);
 
+    let entry = format!("{}|{}|{}|{}\n", res_type, id, name, base64_data);
+
+    let mut file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .map_err(|e| format!("Failed to open registry file: {}", e))?;
+
+    file.write_all(entry.as_bytes())
+        .map_err(|e| format!("Failed to write to registry: {}", e))?;
+
+    Ok(())
+}
+
+/// Register a resource in the registry file (legacy Rez format).
+///
+/// This is kept for backward compatibility during the transition.
+/// New code should use `register_resource_binary` instead.
+#[allow(dead_code)]
+pub fn register_resource(
+    res_type: &str,
+    id: i16,
+    name: String,
+    rez_output: &str,
+) -> Result<(), String> {
+    let path = match registry_path() {
+        Some(p) => p,
+        None => {
+            return Ok(());
+        }
+    };
+
+    if let Some(parent) = path.parent() {
+        let _ = create_dir_all(parent);
+    }
+
+    let escaped_rez = rez_output.replace('\\', "\\\\").replace('\n', "\\n");
     let entry = format!("{}|{}|{}|{}\n", res_type, id, name, escaped_rez);
 
     let mut file = OpenOptions::new()
@@ -105,6 +146,7 @@ pub fn register_resource(
 /// Read all resources from the registry file.
 ///
 /// Returns a vector of (type, id, name, rez_output) tuples.
+#[allow(dead_code)]
 pub fn read_registry() -> Result<Vec<(String, i16, String, String)>, String> {
     let path = match registry_path() {
         Some(p) => p,
@@ -137,6 +179,7 @@ pub fn read_registry() -> Result<Vec<(String, i16, String, String)>, String> {
 /// Clear the registry file.
 ///
 /// Called at the start of a build to remove stale entries.
+#[allow(dead_code)]
 pub fn clear_registry() -> Result<(), String> {
     let path = match registry_path() {
         Some(p) => p,
@@ -154,6 +197,7 @@ pub fn clear_registry() -> Result<(), String> {
 ///
 /// This is called by build.rs after compilation to collect all
 /// registered resources into a single Rez source file.
+#[allow(dead_code)]
 pub fn generate_rez_file() -> Result<String, String> {
     let resources = read_registry()?;
 

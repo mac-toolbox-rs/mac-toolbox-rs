@@ -4,6 +4,7 @@
 //! 1. Define menu resources using mac-toolbox-rsrc macros
 //! 2. Load and install menus from resources
 //! 3. Handle menu selection in the event loop
+//! 4. Display an About dialog using ALRT/DITL resources
 //!
 //! Build: just build-example menu_bar
 //! Deploy: just release menu_bar
@@ -12,6 +13,7 @@
 #![no_main]
 
 use mac_toolbox::app::{Application, EventContext, MacApp};
+use mac_toolbox::dialogs::modal_dialog;
 use mac_toolbox::events::{DefaultBehaviorResult, KeyEvent, MouseEvent, WindowPart};
 use mac_toolbox::menus::{draw_menu_bar, hilite_menu, menu_select, Menu};
 use mac_toolbox::p;
@@ -65,6 +67,41 @@ const EDIT_MENU: MenuResource = menu! {
 };
 
 // ============================================================================
+// About Dialog Resources
+// ============================================================================
+
+// About dialog item list (DITL ID 256)
+// Layout copied from SimpleSound's About dialog
+// Dialog is 141 tall x 280 wide, items use local coordinates
+#[resource(DITL, id = 256)]
+const ABOUT_ITEMS: DialogItemList = dialog! {
+    items: [
+        // OK button (item 1) - bottom center
+        button!(bounds: [110, 120, 130, 178], "OK"),
+        // Version info (uses ^1 substitution in real apps)
+        static_text!(bounds: [30, 52, 47, 191], "Version 1.0"),
+        // Application name (uses ^0 substitution in real apps)
+        static_text!(bounds: [10, 52, 26, 191], "Menu Bar Demo"),
+        // Icon placeholder (32x32)
+        user_item!(bounds: [12, 10, 44, 42]),
+        // Copyright/description - multiline
+        static_text!(bounds: [60, 10, 96, 270], "A Rust application for Mac OS 9"),
+    ]
+};
+
+// About dialog (DLOG ID 256)
+// Centered approximately on a 640x480 screen
+#[resource(DLOG, id = 256)]
+const ABOUT_DIALOG: DialogResource = dlog! {
+    bounds: [100, 180, 241, 460],
+    title: "About Menu Bar Demo",
+    proc_id: 1,       // dBoxProc - modal dialog box
+    visible: true,
+    go_away: false,
+    ditl_id: 256,
+};
+
+// ============================================================================
 // Application State
 // ============================================================================
 
@@ -94,8 +131,8 @@ impl MenuApp {
         match (menu_id, item) {
             // Apple menu
             (128, 1) => {
-                // About - just beep for now
-                sys_beep(1);
+                // About - show the about dialog
+                modal_dialog(ABOUT_DIALOG.get());
             }
 
             // File menu
