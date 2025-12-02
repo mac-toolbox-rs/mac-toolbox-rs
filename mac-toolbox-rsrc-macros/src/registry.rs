@@ -176,6 +176,29 @@ pub fn read_registry() -> Result<Vec<(String, i16, String, String)>, String> {
     Ok(resources)
 }
 
+/// Look up a resource ID by const name from the registry.
+///
+/// This is used when a DLOG/ALRT references a DITL by const name
+/// (e.g., `ditl: ABOUT_ITEMS`) instead of a literal ID.
+pub fn lookup_resource_by_name(const_name: &str) -> Option<i16> {
+    let path = registry_path()?;
+
+    if !path.exists() {
+        return None;
+    }
+
+    let content = std::fs::read_to_string(&path).ok()?;
+
+    for line in content.lines() {
+        let parts: Vec<&str> = line.splitn(4, '|').collect();
+        if parts.len() >= 3 && parts[2] == const_name {
+            return parts[1].parse().ok();
+        }
+    }
+
+    None
+}
+
 /// Clear the registry file.
 ///
 /// Called at the start of a build to remove stale entries.

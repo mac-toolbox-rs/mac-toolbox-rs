@@ -52,8 +52,16 @@ pub mod encoding;
 pub mod id;
 pub mod types;
 
-// Re-export the proc macro
+// Re-export proc macros
 pub use mac_toolbox_rsrc_macros::resource;
+/// Re-export the `#[menu]` attribute macro for defining menus from enums.
+pub use mac_toolbox_rsrc_macros::menu;
+/// Re-export the `#[menu_bar]` attribute macro for unified menu selection.
+pub use mac_toolbox_rsrc_macros::menu_bar;
+/// Re-export the `#[dialog_items]` attribute macro for typed dialog items.
+pub use mac_toolbox_rsrc_macros::dialog_items;
+/// Re-export the `#[modal_dialog]` attribute macro for complete dialog definitions.
+pub use mac_toolbox_rsrc_macros::modal_dialog;
 
 // Re-export types for convenient use
 pub use id::*;
@@ -63,12 +71,15 @@ pub use types::*;
 // Declarative Macros
 // ============================================================================
 
-/// Create a menu resource.
+/// Create a menu resource definition (legacy API).
 ///
-/// # Example
+/// **Note**: For new code, prefer the `#[menu]` attribute macro instead,
+/// which provides exhaustive matching via Rust's pattern matching.
+///
+/// # Example (Legacy API)
 ///
 /// ```rust,ignore
-/// const FILE_MENU: MenuResource = menu! {
+/// const FILE_MENU: MenuResource = menu_def! {
 ///     title: "File",
 ///     items: [
 ///         item!("New", cmd: 'N'),
@@ -78,8 +89,23 @@ pub use types::*;
 ///     ]
 /// };
 /// ```
+///
+/// # New API
+///
+/// ```rust,ignore
+/// #[menu(id = 129, title = "File")]
+/// pub enum FileMenu {
+///     #[item("New", cmd = 'N')]
+///     New,
+///     #[item("Open...", cmd = 'O')]
+///     Open,
+///     #[separator]
+///     #[item("Quit", cmd = 'Q')]
+///     Quit,
+/// }
+/// ```
 #[macro_export]
-macro_rules! menu {
+macro_rules! menu_def {
     {
         title: $title:expr,
         items: [$($item:expr),* $(,)?]
@@ -198,15 +224,18 @@ macro_rules! separator {
     };
 }
 
-/// Create a menu bar resource.
+/// Create a menu bar resource (legacy API).
+///
+/// **Note**: For new code, prefer the `#[menu_bar]` attribute macro instead,
+/// which provides exhaustive matching via Rust's pattern matching.
 ///
 /// # Example
 ///
 /// ```rust,ignore
-/// const MY_MBAR: MenuBarResource = menu_bar![128, 129, 130];
+/// const MY_MBAR: MenuBarResource = mbar_def![128, 129, 130];
 /// ```
 #[macro_export]
-macro_rules! menu_bar {
+macro_rules! mbar_def {
     [$($id:expr),* $(,)?] => {
         $crate::types::MenuBarResource {
             menus: &[$($id),*],
@@ -487,13 +516,28 @@ macro_rules! window {
 
 /// Create a dialog resource (DLOG).
 ///
-/// # Example
+/// # Examples
 ///
 /// ```rust,ignore
+/// // Using a type-safe DITL reference (recommended)
+/// #[resource(DITL, id = 256)]
+/// const ABOUT_ITEMS: DialogItemList = dialog! { ... };
+///
+/// #[resource(DLOG, id = 256)]
 /// const ABOUT_DIALOG: DialogResource = dlog! {
 ///     bounds: [100, 100, 250, 400],
 ///     title: "About",
 ///     proc_id: 1,  // dBoxProc
+///     visible: true,
+///     go_away: false,
+///     ditl: ABOUT_ITEMS,  // Type-safe reference to DITL
+/// };
+///
+/// // Or using a raw ID (legacy)
+/// const OTHER_DIALOG: DialogResource = dlog! {
+///     bounds: [100, 100, 250, 400],
+///     title: "Other",
+///     proc_id: 1,
 ///     visible: true,
 ///     go_away: false,
 ///     ditl_id: 128,
@@ -501,6 +545,26 @@ macro_rules! window {
 /// ```
 #[macro_export]
 macro_rules! dlog {
+    // Type-safe DITL reference (recommended)
+    {
+        bounds: [$t:expr, $l:expr, $b:expr, $r:expr],
+        title: $title:expr,
+        proc_id: $proc:expr,
+        visible: $vis:expr,
+        go_away: $go:expr,
+        ditl: $ditl:ident $(,)?
+    } => {
+        $crate::types::DialogResource {
+            bounds: $crate::types::Rect::new($t, $l, $b, $r),
+            title: $title,
+            proc_id: $proc,
+            visible: $vis,
+            go_away: $go,
+            ditl_id: $ditl.get(),
+            ref_con: 0,
+        }
+    };
+    // Raw ID (legacy, for backwards compatibility)
     {
         bounds: [$t:expr, $l:expr, $b:expr, $r:expr],
         title: $title:expr,
@@ -523,16 +587,50 @@ macro_rules! dlog {
 
 /// Create an alert resource (ALRT).
 ///
-/// # Example
+/// # Examples
 ///
 /// ```rust,ignore
+/// // Using a type-safe DITL reference (recommended)
+/// #[resource(DITL, id = 128)]
+/// const ERROR_ITEMS: DialogItemList = dialog! { ... };
+///
+/// #[resource(ALRT, id = 128)]
 /// const ERROR_ALERT: AlertResource = alert! {
+///     bounds: [100, 100, 200, 400],
+///     ditl: ERROR_ITEMS,
+/// };
+///
+/// // Or using a raw ID (legacy)
+/// const OTHER_ALERT: AlertResource = alert! {
 ///     bounds: [100, 100, 200, 400],
 ///     ditl_id: 128,
 /// };
 /// ```
 #[macro_export]
 macro_rules! alert {
+    // Type-safe DITL reference (recommended)
+    {
+        bounds: [$t:expr, $l:expr, $b:expr, $r:expr],
+        ditl: $ditl:ident $(,)?
+    } => {
+        $crate::types::AlertResource {
+            bounds: $crate::types::Rect::new($t, $l, $b, $r),
+            ditl_id: $ditl.get(),
+            stages: $crate::types::AlertStages::DEFAULT,
+        }
+    };
+    {
+        bounds: [$t:expr, $l:expr, $b:expr, $r:expr],
+        ditl: $ditl:ident,
+        stages: $stages:expr $(,)?
+    } => {
+        $crate::types::AlertResource {
+            bounds: $crate::types::Rect::new($t, $l, $b, $r),
+            ditl_id: $ditl.get(),
+            stages: $stages,
+        }
+    };
+    // Raw ID (legacy, for backwards compatibility)
     {
         bounds: [$t:expr, $l:expr, $b:expr, $r:expr],
         ditl_id: $ditl:expr $(,)?

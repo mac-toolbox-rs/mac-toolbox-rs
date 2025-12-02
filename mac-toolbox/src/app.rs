@@ -38,8 +38,9 @@
 //!     .init_windows();  // Stop here - no menus, dialogs, etc.
 //! ```
 
+use crate::menus::{FromRawMenuSelection, MenuBar, RawMenuSelection};
 use crate::quickdraw::port::{BWGraphicsPort, GraphicsPort};
-use crate::quickdraw::{init_graf, qd_globals_mut_ptr, qd_rand_seed_ptr, QuickDraw, Rect};
+use crate::quickdraw::{init_graf, qd_globals_mut_ptr, qd_rand_seed_ptr, Point, QuickDraw, Rect};
 use crate::strings::pstr;
 use crate::sys;
 use crate::windows::{proc_id, AsBWWindow, AsWindow, BWWindow, Window};
@@ -63,16 +64,22 @@ pub struct WithFonts;
 pub struct WithWindows;
 
 /// Menus initialized (implies Windows).
-pub struct WithMenus;
+///
+/// The type parameter `M` is the menu selection type from `#[menu_bar]`.
+/// Use `()` for applications without menus.
+pub struct WithMenus<M = ()>(PhantomData<M>);
 
 /// TextEdit initialized (implies Menus).
-pub struct WithTextEdit;
+pub struct WithTextEdit<M = ()>(PhantomData<M>);
 
 /// Dialogs initialized (implies TextEdit).
-pub struct WithDialogs;
+pub struct WithDialogs<M = ()>(PhantomData<M>);
 
 /// Fully initialized including cursor.
-pub struct Ready;
+///
+/// The type parameter `M` is the menu selection type from `#[menu_bar]`.
+/// Use `()` for applications without menus.
+pub struct Ready<M = ()>(PhantomData<M>);
 
 /// Marker trait for states where the Window Manager is initialized.
 ///
@@ -81,10 +88,10 @@ pub struct Ready;
 pub trait WindowsInitialized {}
 
 impl WindowsInitialized for WithWindows {}
-impl WindowsInitialized for WithMenus {}
-impl WindowsInitialized for WithTextEdit {}
-impl WindowsInitialized for WithDialogs {}
-impl WindowsInitialized for Ready {}
+impl<M> WindowsInitialized for WithMenus<M> {}
+impl<M> WindowsInitialized for WithTextEdit<M> {}
+impl<M> WindowsInitialized for WithDialogs<M> {}
+impl<M> WindowsInitialized for Ready<M> {}
 
 // ============================================================================
 // MacApp - the application state machine
@@ -162,9 +169,21 @@ impl MacApp<WithQuickDraw> {
 
     /// Initialize all standard Toolbox managers in the correct order.
     ///
-    /// This is equivalent to calling each init method in sequence.
+    /// This is equivalent to calling each init method in sequence, using
+    /// `init_menus()` for applications without menus (menu type `()`).
+    ///
+    /// For applications with typed menus, use the explicit chain:
+    /// ```rust,ignore
+    /// MacApp::new()
+    ///     .init_fonts()
+    ///     .init_windows()
+    ///     .init_menus_with::<MenuSelection>()
+    ///     .init_textedit()
+    ///     .init_dialogs()
+    ///     .init_cursor()
+    /// ```
     #[inline]
-    pub fn init_all(self) -> MacApp<Ready> {
+    pub fn init_all(self) -> MacApp<Ready<()>> {
         self.init_fonts()
             .init_windows()
             .init_menus()
@@ -192,20 +211,65 @@ impl MacApp<WithFonts> {
 }
 
 impl MacApp<WithWindows> {
-    /// Initialize the Menu Manager (step 4).
+    /// Initialize the Menu Manager without menus (step 4).
+    ///
+    /// Use this for applications that don't need menus. For applications
+    /// with menus, use [`init_menus_with`](Self::init_menus_with) instead.
     #[inline]
-    pub fn init_menus(self) -> MacApp<WithMenus> {
+    pub fn init_menus(self) -> MacApp<WithMenus<()>> {
         unsafe { sys::InitMenus() };
+        MacApp {
+            _state: PhantomData,
+        }
+    }
+
+    /// Initialize the Menu Manager with a typed menu bar (step 4).
+    ///
+    /// This initializes the Menu Manager and sets up the menu bar using the
+    /// provided menu selection type from `#[menu_bar]`.
+    ///
+    /// # Example
+    ///
+    /// ```rust,ignore
+    /// use mac_toolbox_rsrc::*;
+    ///
+    /// #[menu(id = 128, title = "\x14")]
+    /// pub enum AppleMenu { /* ... */ }
+    ///
+    /// #[menu(id = 129, title = "File")]
+    /// pub enum FileMenu { /* ... */ }
+    ///
+    /// #[menu_bar]
+    /// pub enum MenuSelection {
+    ///     Apple(AppleMenu),
+    ///     File(FileMenu),
+    /// }
+    ///
+    /// let app = MacApp::new()
+    ///     .init_fonts()
+    ///     .init_windows()
+    ///     .init_menus_with::<MenuSelection>()  // Loads and displays menus
+    ///     .init_textedit()
+    ///     .init_dialogs()
+    ///     .init_cursor();
+    /// ```
+    #[inline]
+    pub fn init_menus_with<M: crate::menus::MenuBarSetup>(self) -> MacApp<WithMenus<M>> {
+        unsafe { sys::InitMenus() };
+        // Load and install all menus from the menu bar type
+        let menu_bar = MenuBar::new();
+        M::setup(&menu_bar);
+        menu_bar.draw();
         MacApp {
             _state: PhantomData,
         }
     }
 }
 
-impl MacApp<WithMenus> {
+impl<M> MacApp<WithMenus<M>> {
     /// Initialize TextEdit (step 5).
     #[inline]
-    pub fn init_textedit(self) -> MacApp<WithTextEdit> {
+    pub fn init_textedit(self) -> MacApp<WithTextEdit<M>> {
         unsafe { sys::TEInit() };
         MacApp {
             _state: PhantomData,
@@ -213,10 +277,10 @@ impl MacApp<WithMenus> {
     }
 }
 
-impl MacApp<WithTextEdit> {
+impl<M> MacApp<WithTextEdit<M>> {
     /// Initialize the Dialog Manager (step 6).
     #[inline]
-    pub fn init_dialogs(self) -> MacApp<WithDialogs> {
+    pub fn init_dialogs(self) -> MacApp<WithDialogs<M>> {
         unsafe { sys::InitDialogs(core::ptr::null_mut()) };
         MacApp {
             _state: PhantomData,
@@ -224,12 +288,12 @@ impl MacApp<WithTextEdit> {
     }
 }
 
-impl MacApp<WithDialogs> {
+impl<M> MacApp<WithDialogs<M>> {
     /// Initialize the cursor (step 7) - returns Ready state.
     ///
     /// This also seeds the random number generator from the current time.
     #[inline]
-    pub fn init_cursor(self) -> MacApp<Ready> {
+    pub fn init_cursor(self) -> MacApp<Ready<M>> {
         unsafe { sys::InitCursor() };
         // Seed random number generator from current time
         unsafe { sys::GetDateTime(qd_rand_seed_ptr(qd_globals_mut_ptr())) };
@@ -239,7 +303,7 @@ impl MacApp<WithDialogs> {
     }
 }
 
-impl MacApp<Ready> {
+impl<M> MacApp<Ready<M>> {
     /// Re-seed the random number generator from current time.
     #[inline]
     pub fn reseed_random(&mut self) {
@@ -337,6 +401,10 @@ pub enum ControlFlow {
 /// Implement this trait to create an event-driven Mac application. The event loop
 /// calls these methods as events arrive from the system.
 ///
+/// The trait is generic over the menu selection type `M`, which should be the
+/// unified enum generated by the `#[menu_bar]` macro. This enables compile-time
+/// exhaustive matching of all menu items.
+///
 /// All methods have default no-op implementations, so you only need to implement
 /// the events you care about.
 ///
@@ -344,34 +412,40 @@ pub enum ControlFlow {
 ///
 /// ```rust,ignore
 /// use mac_toolbox::app::{Application, EventContext, MacApp};
-/// use mac_toolbox::events::{MouseEvent, KeyEvent, find_window, WindowPart};
+/// use mac_toolbox::events::{MouseEvent, KeyEvent};
 /// use mac_toolbox::windows::Window;
+/// use mac_toolbox_rsrc::*;
+///
+/// // Define menus with #[menu] and #[menu_bar]
+/// #[menu(id = 129, title = "File")]
+/// pub enum FileMenu {
+///     #[item("Quit", cmd = 'Q')]
+///     Quit,
+/// }
+///
+/// #[menu_bar]
+/// pub enum MenuSelection {
+///     File(FileMenu),
+/// }
 ///
 /// struct MyApp {
 ///     window: Option<Window>,
 ///     running: bool,
 /// }
 ///
-/// impl Application for MyApp {
+/// impl Application<MenuSelection> for MyApp {
 ///     fn started(&mut self, ctx: &mut EventContext) {
+///         setup_menu_bar(ctx);  // Generated by #[menu_bar]
 ///         let bounds = ctx.screen_bounds().inset_by(50, 50);
 ///         self.window = Some(ctx.new_window(&bounds, p!("My App"), true));
 ///         self.running = true;
 ///     }
 ///
-///     fn mouse_down(&mut self, event: MouseEvent, ctx: &mut EventContext) {
-///         match find_window(event.where_) {
-///             WindowPart::GoAway(_) => self.running = false,
-///             WindowPart::Drag(w) => {
-///                 Window::from_ptr(w).drag(event.where_, &ctx.drag_bounds());
-///             }
-///             _ => {}
-///         }
-///     }
-///
-///     fn key_down(&mut self, event: KeyEvent, _ctx: &mut EventContext) {
-///         if event.modifiers.command() && event.char_code == b'q' {
-///             self.running = false;
+///     fn menu_command(&mut self, sel: MenuSelection, _ctx: &mut EventContext) {
+///         match sel {
+///             MenuSelection::File(item) => match item {
+///                 FileMenu::Quit => self.running = false,
+///             },
 ///         }
 ///     }
 ///
@@ -385,7 +459,7 @@ pub enum ControlFlow {
 ///     MacApp::new().init_all().run(MyApp { window: None, running: false });
 /// }
 /// ```
-pub trait Application {
+pub trait Application<M: FromRawMenuSelection = ()> {
     // ========================================================================
     // Lifecycle
     // ========================================================================
@@ -471,6 +545,36 @@ pub trait Application {
     fn high_level_event(&mut self, event: crate::events::HighLevelEvent, ctx: &mut EventContext) {}
 
     // ========================================================================
+    // Menu Events
+    // ========================================================================
+
+    /// Called when a menu item is selected.
+    ///
+    /// This method is called automatically by the event loop when the user
+    /// selects a menu item. The selection is your typed `MenuSelection` enum
+    /// generated by `#[menu_bar]`, enabling exhaustive pattern matching.
+    ///
+    /// # Example
+    ///
+    /// ```rust,ignore
+    /// fn menu_command(&mut self, sel: MenuSelection, _ctx: &mut EventContext) {
+    ///     match sel {
+    ///         MenuSelection::File(item) => match item {
+    ///             FileMenu::New => self.new_document(),
+    ///             FileMenu::Quit => self.running = false,
+    ///         },
+    ///         MenuSelection::Edit(item) => match item {
+    ///             EditMenu::Cut => self.cut(),
+    ///             EditMenu::Copy => self.copy(),
+    ///             EditMenu::Paste => self.paste(),
+    ///         },
+    ///     }
+    /// }
+    /// ```
+    #[allow(unused_variables)]
+    fn menu_command(&mut self, selection: M, ctx: &mut EventContext) {}
+
+    // ========================================================================
     // Idle Processing
     // ========================================================================
 
@@ -538,6 +642,90 @@ impl EventContext {
     }
 
     // ========================================================================
+    // Menu Operations
+    // ========================================================================
+
+    /// Get a handle to the menu bar for type-safe menu operations.
+    ///
+    /// # Example
+    ///
+    /// ```rust,ignore
+    /// fn started(&mut self, ctx: &mut EventContext) {
+    ///     let menus = ctx.menu_bar();
+    ///     menus.append(APPLE_MENU);
+    ///     menus.append(FILE_MENU);
+    ///     menus.draw();
+    /// }
+    /// ```
+    #[inline]
+    pub fn menu_bar(&self) -> MenuBar {
+        MenuBar::new()
+    }
+
+    /// Set up the menu bar for a typed menu selection enum.
+    ///
+    /// This loads and installs all menus defined in the `#[menu_bar]` enum,
+    /// then draws the menu bar to display them.
+    ///
+    /// # Example
+    ///
+    /// ```rust,ignore
+    /// use mac_toolbox_rsrc::*;
+    ///
+    /// #[menu(id = 128, title = "\x14")]
+    /// pub enum AppleMenu { /* ... */ }
+    ///
+    /// #[menu(id = 129, title = "File")]
+    /// pub enum FileMenu { /* ... */ }
+    ///
+    /// #[menu_bar]
+    /// pub enum MenuSelection {
+    ///     Apple(AppleMenu),
+    ///     File(FileMenu),
+    /// }
+    ///
+    /// // In Application::started():
+    /// fn started(&mut self, ctx: &mut EventContext) {
+    ///     ctx.setup_menu_bar::<MenuSelection>();
+    ///     // ... create windows, etc.
+    /// }
+    /// ```
+    #[inline]
+    pub fn setup_menu_bar<M: crate::menus::MenuBarSetup>(&self) {
+        let menu_bar = self.menu_bar();
+        M::setup(&menu_bar);
+        menu_bar.draw();
+    }
+
+    /// Handle a menu bar click and return a raw selection.
+    ///
+    /// This tracks the mouse through the menus until the user releases.
+    /// The returned `RawMenuSelection` can be converted to your typed `MenuSelection` enum
+    /// using `FromRawMenuSelection::from_raw()`.
+    ///
+    /// Note: This is typically called automatically by the event loop. You only need
+    /// to call it directly if implementing custom menu handling.
+    ///
+    /// # Example
+    ///
+    /// ```rust,ignore
+    /// use mac_toolbox::menus::{RawMenuSelection, FromRawMenuSelection};
+    ///
+    /// // In your event handler:
+    /// if let Some(raw) = ctx.handle_menu_click_raw(event.location()) {
+    ///     if let Some(sel) = MenuSelection::from_raw(raw) {
+    ///         // Handle with exhaustive match...
+    ///     }
+    /// }
+    /// ctx.menu_bar().unhighlight();
+    /// ```
+    #[inline]
+    pub fn handle_menu_click_raw(&self, point: Point) -> Option<RawMenuSelection> {
+        let result = unsafe { sys::MenuSelect(point.to_sys()) };
+        RawMenuSelection::from_menu_select(result as i32)
+    }
+
+    // ========================================================================
     // Screen and Drawing
     // ========================================================================
 
@@ -601,6 +789,86 @@ impl EventContext {
     #[inline]
     pub fn end_update(&self, window: sys::WindowRef) {
         unsafe { sys::EndUpdate(window) }
+    }
+
+    // ========================================================================
+    // Dialogs
+    // ========================================================================
+
+    /// Show a typed modal dialog with exhaustive matching.
+    ///
+    /// The dialog is defined by a type implementing [`DialogItems`](crate::dialogs::DialogItems),
+    /// which specifies the DLOG resource ID and maps item numbers to enum variants.
+    ///
+    /// Returns `Some(variant)` for recognized item clicks, `None` if the dialog
+    /// failed to load or an unrecognized item was clicked.
+    ///
+    /// # Example
+    ///
+    /// ```rust,ignore
+    /// use mac_toolbox::dialogs::DialogItems;
+    ///
+    /// #[derive(Debug, Clone, Copy)]
+    /// enum AboutItem { Ok }
+    ///
+    /// impl DialogItems for AboutItem {
+    ///     const DIALOG_ID: i16 = 256;
+    ///     fn from_item(item: i16) -> Option<Self> {
+    ///         match item { 1 => Some(Self::Ok), _ => None }
+    ///     }
+    /// }
+    ///
+    /// fn menu_command(&mut self, sel: MenuSelection, ctx: &mut EventContext) {
+    ///     match sel {
+    ///         MenuSelection::Apple(AppleMenu::About) => {
+    ///             match ctx.modal_dialog::<AboutItem>() {
+    ///                 Some(AboutItem::Ok) => { /* dismissed */ }
+    ///                 None => { /* dialog failed */ }
+    ///             }
+    ///         }
+    ///         // ...
+    ///     }
+    /// }
+    /// ```
+    #[inline]
+    pub fn modal_dialog<T: crate::dialogs::DialogItems>(&mut self) -> Option<T> {
+        crate::dialogs::modal_dialog_typed::<T>()
+    }
+
+    /// Show a note alert (information icon).
+    ///
+    /// Use for informational messages that don't indicate a problem.
+    /// Returns the item number that was clicked (1-based).
+    #[inline]
+    pub fn note_alert(
+        &mut self,
+        alert_id: mac_toolbox_rsrc::id::ResourceId<mac_toolbox_rsrc::id::Alert>,
+    ) -> i16 {
+        crate::dialogs::note_alert(alert_id)
+    }
+
+    /// Show a caution alert (warning icon).
+    ///
+    /// Use to warn the user about a potentially dangerous action.
+    /// Returns the item number that was clicked (1-based).
+    #[inline]
+    pub fn caution_alert(
+        &mut self,
+        alert_id: mac_toolbox_rsrc::id::ResourceId<mac_toolbox_rsrc::id::Alert>,
+    ) -> i16 {
+        crate::dialogs::caution_alert(alert_id)
+    }
+
+    /// Show a stop alert (error icon).
+    ///
+    /// Use to indicate a serious problem or error condition.
+    /// Returns the item number that was clicked (1-based).
+    #[inline]
+    pub fn stop_alert(
+        &mut self,
+        alert_id: mac_toolbox_rsrc::id::ResourceId<mac_toolbox_rsrc::id::Alert>,
+    ) -> i16 {
+        crate::dialogs::stop_alert(alert_id)
     }
 
     // ========================================================================
@@ -703,11 +971,15 @@ impl EventContext {
 // MacApp::run - Run with Application trait
 // ============================================================================
 
-impl MacApp<Ready> {
+impl<M: FromRawMenuSelection> MacApp<Ready<M>> {
     /// Run the application's main event loop with an Application handler.
     ///
     /// This method takes an [`Application`] implementor and runs the Classic Mac OS
     /// event loop, dispatching events to the appropriate handler methods.
+    ///
+    /// The menu type `M` is determined by the initialization chain - if you used
+    /// `init_menus_with::<MenuSelection>()`, then your `Application` impl must use
+    /// `MenuSelection` as its menu type.
     ///
     /// # Example
     ///
@@ -729,8 +1001,8 @@ impl MacApp<Ready> {
     ///     MacApp::new().init_all().run(MyApp { running: false });
     /// }
     /// ```
-    pub fn run<A: Application>(self, mut app: A) -> ! {
-        use crate::events::{event_mask, wait_next_event, Event, EventRecord};
+    pub fn run<A: Application<M>>(self, mut app: A) -> ! {
+        use crate::events::{event_mask, wait_next_event, Event, EventRecord, WindowPart};
 
         let mut ctx = EventContext::new();
 
@@ -753,7 +1025,27 @@ impl MacApp<Ready> {
             // Parse and dispatch
             match event.parse() {
                 Event::Null => app.idle(&mut ctx),
-                Event::MouseDown(e) => app.mouse_down(e, &mut ctx),
+                Event::MouseDown(e) => {
+                    // Check if click is in menu bar - handle automatically
+                    let part = e.find_window();
+                    if let WindowPart::MenuBar = part {
+                        // Track through menus until user releases
+                        let result = unsafe { sys::MenuSelect(e.location().to_sys()) };
+                        // Unhighlight the menu title
+                        unsafe { sys::HiliteMenu(0) };
+                        // Convert to typed selection and dispatch
+                        if let Some(raw) =
+                            crate::menus::RawMenuSelection::from_menu_select(result as i32)
+                        {
+                            if let Some(selection) = M::from_raw(raw) {
+                                app.menu_command(selection, &mut ctx);
+                            }
+                        }
+                    } else {
+                        // Non-menu-bar click - dispatch to app
+                        app.mouse_down(e, &mut ctx);
+                    }
+                }
                 Event::MouseUp(e) => app.mouse_up(e, &mut ctx),
                 Event::KeyDown(e) => app.key_down(e, &mut ctx),
                 Event::KeyUp(e) => app.key_up(e, &mut ctx),

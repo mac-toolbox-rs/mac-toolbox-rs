@@ -13,30 +13,105 @@
 //! use mac_toolbox::dialogs::note_alert;
 //!
 //! // Show a simple note alert (requires ALRT + DITL resources)
-//! note_alert(128);
+//! note_alert(MY_ALERT);
 //! ```
 //!
 //! # Modal Dialogs
 //!
-//! For more control, use `modal_dialog` with a DLOG resource:
+//! For typed modal dialogs with exhaustive matching, define an enum for your
+//! dialog items and implement [`DialogItems`]:
 //!
 //! ```rust,ignore
-//! use mac_toolbox::dialogs::modal_dialog;
+//! use mac_toolbox::dialogs::DialogItems;
 //!
-//! // Show a modal dialog and wait for button click
-//! let item = modal_dialog(256);
+//! #[derive(Debug, Clone, Copy)]
+//! enum AboutItem {
+//!     Ok,
+//! }
+//!
+//! impl DialogItems for AboutItem {
+//!     const DIALOG_ID: i16 = 256;
+//!
+//!     fn from_item(item: i16) -> Option<Self> {
+//!         match item {
+//!             1 => Some(Self::Ok),
+//!             _ => None,
+//!         }
+//!     }
+//! }
+//!
+//! // In your menu_command:
+//! fn menu_command(&mut self, sel: MenuSelection, ctx: &mut EventContext) {
+//!     match sel {
+//!         MenuSelection::Apple(AppleMenu::About) => {
+//!             match ctx.modal_dialog::<AboutItem>() {
+//!                 Some(AboutItem::Ok) => { /* dismissed */ }
+//!                 None => { /* dialog failed to load */ }
+//!             }
+//!         }
+//!         // ...
+//!     }
+//! }
 //! ```
 
 use core::ptr;
+use mac_toolbox_rsrc::id::{Alert as AlertMarker, Dialog as DialogMarker, ResourceId};
 use mac_toolbox_sys::{Alert, CautionAlert, DisposeDialog, GetNewDialog, ModalDialog, NoteAlert, StopAlert};
+
+// ============================================================================
+// DialogItems Trait
+// ============================================================================
+
+/// Trait for typed dialog item enums.
+///
+/// Implement this trait on an enum to get type-safe, exhaustive matching
+/// for modal dialog results.
+///
+/// # Example
+///
+/// ```rust,ignore
+/// #[derive(Debug, Clone, Copy)]
+/// enum SaveDialogItem {
+///     Save,
+///     DontSave,
+///     Cancel,
+/// }
+///
+/// impl DialogItems for SaveDialogItem {
+///     const DIALOG_ID: i16 = 200;
+///
+///     fn from_item(item: i16) -> Option<Self> {
+///         match item {
+///             1 => Some(Self::Save),
+///             2 => Some(Self::DontSave),
+///             3 => Some(Self::Cancel),
+///             _ => None,
+///         }
+///     }
+/// }
+/// ```
+pub trait DialogItems: Sized + Copy {
+    /// The DLOG resource ID this enum is associated with.
+    const DIALOG_ID: i16;
+
+    /// Convert a 1-based item number to an enum variant.
+    ///
+    /// Returns `None` if the item number doesn't correspond to a variant
+    /// (e.g., clicking a non-button item).
+    fn from_item(item: i16) -> Option<Self>;
+}
+
+// ============================================================================
+// Alert Functions
+// ============================================================================
 
 /// Shows a generic alert dialog.
 ///
 /// The alert is defined by ALRT and DITL resources with the given ID.
 /// Returns the item number that was clicked (1-based).
 #[inline]
-pub fn alert(alert_id: i16) -> i16 {
-    unsafe { Alert(alert_id, ptr::null_mut()) }
+pub fn alert(alert_id: ResourceId<AlertMarker>) -> i16 {
+    unsafe { Alert(alert_id.get(), ptr::null_mut()) }
 }
 
 /// Shows a note alert (information icon).
@@ -44,8 +119,8 @@ pub fn alert(alert_id: i16) -> i16 {
 /// Use for informational messages that don't indicate a problem.
 /// Returns the item number that was clicked (1-based).
 #[inline]
-pub fn note_alert(alert_id: i16) -> i16 {
-    unsafe { NoteAlert(alert_id, ptr::null_mut()) }
+pub fn note_alert(alert_id: ResourceId<AlertMarker>) -> i16 {
+    unsafe { NoteAlert(alert_id.get(), ptr::null_mut()) }
 }
 
 /// Shows a caution alert (warning icon).
@@ -53,8 +128,8 @@ pub fn note_alert(alert_id: i16) -> i16 {
 /// Use to warn the user about a potentially dangerous action.
 /// Returns the item number that was clicked (1-based).
 #[inline]
-pub fn caution_alert(alert_id: i16) -> i16 {
-    unsafe { CautionAlert(alert_id, ptr::null_mut()) }
+pub fn caution_alert(alert_id: ResourceId<AlertMarker>) -> i16 {
+    unsafe { CautionAlert(alert_id.get(), ptr::null_mut()) }
 }
 
 /// Shows a stop alert (error icon).
@@ -62,9 +137,13 @@ pub fn caution_alert(alert_id: i16) -> i16 {
 /// Use to indicate a serious problem or error condition.
 /// Returns the item number that was clicked (1-based).
 #[inline]
-pub fn stop_alert(alert_id: i16) -> i16 {
-    unsafe { StopAlert(alert_id, ptr::null_mut()) }
+pub fn stop_alert(alert_id: ResourceId<AlertMarker>) -> i16 {
+    unsafe { StopAlert(alert_id.get(), ptr::null_mut()) }
 }
+
+// ============================================================================
+// Modal Dialog Functions
+// ============================================================================
 
 /// Shows a modal dialog and runs the event loop until an item is clicked.
 ///
@@ -72,12 +151,12 @@ pub fn stop_alert(alert_id: i16) -> i16 {
 /// Returns the item number that was clicked (1-based).
 /// Item 1 is typically the OK or default button.
 ///
-/// This is the standard way to show an About dialog or other simple
-/// modal dialogs. Unlike alerts, this doesn't play sounds or show icons.
+/// This is the low-level API. For type-safe dialogs with exhaustive matching,
+/// use [`modal_dialog_typed`] or [`EventContext::modal_dialog`].
 #[inline]
-pub fn modal_dialog(dialog_id: i16) -> i16 {
+pub fn modal_dialog(dialog_id: ResourceId<DialogMarker>) -> i16 {
     unsafe {
-        let dialog = GetNewDialog(dialog_id, ptr::null_mut(), -1isize as *mut _);
+        let dialog = GetNewDialog(dialog_id.get(), ptr::null_mut(), -1isize as *mut _);
         if dialog.is_null() {
             return 0;
         }
@@ -87,5 +166,43 @@ pub fn modal_dialog(dialog_id: i16) -> i16 {
 
         DisposeDialog(dialog);
         item_hit
+    }
+}
+
+/// Shows a typed modal dialog with exhaustive matching.
+///
+/// The dialog is defined by a type implementing [`DialogItems`], which
+/// specifies the DLOG resource ID and maps item numbers to enum variants.
+///
+/// Returns `Some(variant)` for recognized item clicks, `None` if the dialog
+/// failed to load or an unrecognized item was clicked.
+///
+/// # Example
+///
+/// ```rust,ignore
+/// #[derive(Debug, Clone, Copy)]
+/// enum AboutItem {
+///     Ok,
+/// }
+///
+/// impl DialogItems for AboutItem {
+///     const DIALOG_ID: i16 = 256;
+///     fn from_item(item: i16) -> Option<Self> {
+///         match item { 1 => Some(Self::Ok), _ => None }
+///     }
+/// }
+///
+/// // Show the dialog with type-safe result
+/// if let Some(AboutItem::Ok) = modal_dialog_typed::<AboutItem>() {
+///     // User clicked OK
+/// }
+/// ```
+#[inline]
+pub fn modal_dialog_typed<T: DialogItems>() -> Option<T> {
+    let item = modal_dialog(ResourceId::new(T::DIALOG_ID));
+    if item == 0 {
+        None
+    } else {
+        T::from_item(item)
     }
 }

@@ -6,31 +6,33 @@
 //! # Example
 //!
 //! ```rust,ignore
-//! use mac_toolbox::menus::{Menu, draw_menu_bar, menu_select, hilite_menu};
+//! use mac_toolbox::app::{Application, EventContext};
+//! use mac_toolbox::menus::MenuSelection;
 //!
-//! // Load menus from resources
-//! let apple_menu = Menu::from_resource(128).unwrap();
-//! let file_menu = Menu::from_resource(129).unwrap();
+//! // Define your menu item enums
+//! #[derive(Clone, Copy)]
+//! enum FileItem { New, Open, Quit }
 //!
-//! // Install in the menu bar
-//! apple_menu.insert(0);  // 0 means append to end
-//! file_menu.insert(0);
-//!
-//! // Draw the menu bar
-//! draw_menu_bar();
-//!
-//! // Handle menu clicks in event loop
-//! if let Some(sel) = menu_select(click_point) {
-//!     match (sel.menu_id, sel.item) {
-//!         (129, 4) => quit(),  // File > Quit
-//!         _ => {}
+//! impl Application for MyApp {
+//!     fn started(&mut self, ctx: &mut EventContext) {
+//!         let menus = ctx.menu_bar();
+//!         menus.append(FILE_MENU);  // FILE_MENU is a ResourceId<Menu>
+//!         menus.draw();
 //!     }
-//!     hilite_menu(0);  // Unhighlight after handling
+//!
+//!     fn menu_command(&mut self, sel: MenuSelection, _ctx: &mut EventContext) {
+//!         if let Some(item) = sel.as_item::<FileItem>() {
+//!             match item {
+//!                 FileItem::Quit => self.running = false,
+//!                 _ => {}
+//!             }
+//!         }
+//!     }
 //! }
 //! ```
 
-use crate::quickdraw::Point;
 use crate::sys;
+use mac_toolbox_rsrc::id::{Menu as MenuMarker, ResourceId};
 
 /// A menu loaded from a resource.
 ///
@@ -43,18 +45,19 @@ pub struct Menu {
 }
 
 impl Menu {
-    /// Load a menu from a resource ID.
+    /// Load a menu from a type-safe resource ID.
     ///
     /// Returns `None` if the resource could not be found.
     ///
     /// # Example
     ///
     /// ```rust,ignore
-    /// let file_menu = Menu::from_resource(129).expect("Missing File menu resource");
+    /// // FILE_MENU is ResourceId<Menu> from #[resource(MENU, id = 129)]
+    /// let file_menu = Menu::from_resource(FILE_MENU).expect("Missing File menu resource");
     /// ```
     #[inline]
-    pub fn from_resource(id: i16) -> Option<Self> {
-        let handle = unsafe { sys::GetMenu(id) };
+    pub fn from_resource(id: ResourceId<MenuMarker>) -> Option<Self> {
+        let handle = unsafe { sys::GetMenu(id.get()) };
         if handle.is_null() {
             None
         } else {
@@ -137,51 +140,329 @@ impl MenuSelection {
     }
 }
 
-/// Handle a click in the menu bar area.
+
+// ============================================================================
+// MenuBar - Type-safe menu bar handle
+// ============================================================================
+
+/// A handle to the menu bar for type-safe menu operations.
 ///
-/// Call this when `find_window` returns `WindowPart::MenuBar`. This function
-/// tracks the mouse through the menus and returns the selection when the
-/// user releases the mouse button.
-///
-/// Returns `None` if the user released without selecting an item.
+/// Obtain an instance via [`EventContext::menu_bar()`](crate::app::EventContext::menu_bar).
 ///
 /// # Example
 ///
 /// ```rust,ignore
-/// match event.find_window() {
-///     WindowPart::MenuBar => {
-///         if let Some(sel) = menu_select(event.where_global()) {
-///             handle_menu_selection(sel.menu_id, sel.item);
-///         }
-///         hilite_menu(0);  // Always unhighlight after handling
-///     }
-///     // ...
+/// fn started(&mut self, ctx: &mut EventContext) {
+///     let menus = ctx.menu_bar();
+///     menus.append(APPLE_MENU);
+///     menus.append(FILE_MENU);
+///     menus.append(EDIT_MENU);
+///     menus.draw();
 /// }
 /// ```
-#[inline]
-pub fn menu_select(point: Point) -> Option<MenuSelection> {
-    let result = unsafe { sys::MenuSelect(point.to_sys()) };
-    MenuSelection::from_raw(result as i32)
+pub struct MenuBar;
+
+impl MenuBar {
+    /// Create a new MenuBar handle.
+    ///
+    /// Typically obtained via `EventContext::menu_bar()` rather than directly.
+    #[inline]
+    pub(crate) fn new() -> Self {
+        Self
+    }
+
+    /// Append a menu to the end of the menu bar.
+    ///
+    /// Returns the loaded Menu if successful, or `None` if the resource
+    /// could not be found.
+    #[inline]
+    pub fn append(&self, menu_id: ResourceId<MenuMarker>) -> Option<Menu> {
+        let menu = Menu::from_resource(menu_id)?;
+        unsafe { sys::InsertMenu(menu.handle, 0) };
+        Some(menu)
+    }
+
+    /// Insert a menu before another menu.
+    ///
+    /// The `menu_id` is inserted before the menu with `before` ID.
+    #[inline]
+    pub fn insert_before(
+        &self,
+        menu_id: ResourceId<MenuMarker>,
+        before: ResourceId<MenuMarker>,
+    ) -> Option<Menu> {
+        let menu = Menu::from_resource(menu_id)?;
+        unsafe { sys::InsertMenu(menu.handle, before.get()) };
+        Some(menu)
+    }
+
+    /// Draw the menu bar to reflect any changes.
+    #[inline]
+    pub fn draw(&self) {
+        unsafe { sys::DrawMenuBar() };
+    }
+
+    /// Unhighlight all menu titles.
+    ///
+    /// Call this after handling a menu selection.
+    #[inline]
+    pub fn unhighlight(&self) {
+        unsafe { sys::HiliteMenu(0) };
+    }
+
+    /// Highlight a specific menu title.
+    #[inline]
+    pub fn highlight(&self, menu_id: ResourceId<MenuMarker>) {
+        unsafe { sys::HiliteMenu(menu_id.get()) };
+    }
 }
 
-/// Redraw the menu bar.
+// ============================================================================
+// MenuItemLookup - Trait for type-safe menu item enums
+// ============================================================================
+
+/// Trait for converting between menu item positions and typed enum variants.
 ///
-/// Call this after making changes to the menu bar, such as inserting or
-/// deleting menus, to update the display.
-#[inline]
-pub fn draw_menu_bar() {
-    unsafe { sys::DrawMenuBar() };
+/// This trait is implemented automatically by the `#[resource(MENU, ...)]` macro
+/// for user-defined enums associated with menu items.
+///
+/// # Example
+///
+/// The macro generates this implementation:
+///
+/// ```rust,ignore
+/// #[derive(Clone, Copy)]
+/// enum FileItem { New, Open, Close, Quit }
+///
+/// #[resource(MENU, id = 129)]
+/// const FILE_MENU: MenuResource = menu! {
+///     title: "File",
+///     items: [
+///         item!("New", cmd: 'N') => FileItem::New,
+///         item!("Open...", cmd: 'O') => FileItem::Open,
+///         separator!(),
+///         item!("Close", cmd: 'W') => FileItem::Close,
+///         separator!(),
+///         item!("Quit", cmd: 'Q') => FileItem::Quit,
+///     ]
+/// };
+///
+/// // Generated implementation:
+/// impl MenuItemLookup for FileItem {
+///     const MENU_ID: i16 = 129;
+///     fn from_item_position(pos: i16) -> Option<Self> { ... }
+///     fn to_item_position(self) -> i16 { ... }
+/// }
+/// ```
+pub trait MenuItemLookup: Sized + Copy {
+    /// The menu resource ID this enum is associated with.
+    const MENU_ID: i16;
+
+    /// Convert a 1-based menu item position to an enum variant.
+    ///
+    /// Returns `None` if the position doesn't correspond to a variant
+    /// (e.g., it's a separator).
+    fn from_item_position(pos: i16) -> Option<Self>;
+
+    /// Convert an enum variant to its 1-based menu item position.
+    fn to_item_position(self) -> i16;
 }
 
-/// Highlight or unhighlight a menu title.
+impl MenuSelection {
+    /// Try to interpret this selection as a typed menu item.
+    ///
+    /// Returns `Some(variant)` if the menu ID matches and the item position
+    /// corresponds to a variant in the enum. Returns `None` otherwise.
+    ///
+    /// # Example
+    ///
+    /// ```rust,ignore
+    /// fn menu_command(&mut self, sel: MenuSelection, _ctx: &mut EventContext) {
+    ///     if let Some(item) = sel.as_item::<FileItem>() {
+    ///         match item {
+    ///             FileItem::New => self.new_document(),
+    ///             FileItem::Open => self.open_document(),
+    ///             FileItem::Close => self.close_document(),
+    ///             FileItem::Quit => self.running = false,
+    ///         }
+    ///     } else if let Some(item) = sel.as_item::<EditItem>() {
+    ///         // Handle edit menu...
+    ///     }
+    /// }
+    /// ```
+    #[inline]
+    pub fn as_item<T: MenuItemLookup>(&self) -> Option<T> {
+        if self.menu_id == T::MENU_ID {
+            T::from_item_position(self.item)
+        } else {
+            None
+        }
+    }
+}
+
+// ============================================================================
+// RawMenuSelection - Low-level menu selection for exhaustive matching
+// ============================================================================
+
+/// Raw menu selection from the Menu Manager.
 ///
-/// After processing a menu selection, call `hilite_menu(0)` to unhighlight
-/// the currently highlighted menu title.
+/// This struct is used with the [`MenuHandler`] trait to enable compile-time
+/// exhaustive matching of menu items. The `#[menu_bar]` macro generates a
+/// `from_raw()` method on your selection enum that converts this to typed variants.
 ///
-/// # Arguments
+/// # Example
 ///
-/// * `menu_id` - The ID of the menu to highlight, or 0 to unhighlight all.
-#[inline]
-pub fn hilite_menu(menu_id: i16) {
-    unsafe { sys::HiliteMenu(menu_id) };
+/// ```rust,ignore
+/// // The #[menu_bar] macro generates:
+/// impl MenuSelection {
+///     pub fn from_raw(raw: RawMenuSelection) -> Option<Self> {
+///         if raw.menu_id == FileMenu::MENU_ID {
+///             FileMenu::from_item_position(raw.item).map(MenuSelection::File)
+///         } else {
+///             None
+///         }
+///     }
+/// }
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RawMenuSelection {
+    /// The ID of the menu that was selected.
+    pub menu_id: i16,
+    /// The item number within the menu (1-based).
+    pub item: i16,
+}
+
+impl RawMenuSelection {
+    /// Parse the result of MenuSelect into a raw selection.
+    ///
+    /// Returns `None` if no menu was selected (menu_id is 0).
+    #[inline]
+    pub fn from_menu_select(result: i32) -> Option<Self> {
+        let menu_id = (result >> 16) as i16;
+        let item = (result & 0xFFFF) as i16;
+        if menu_id == 0 {
+            None
+        } else {
+            Some(Self { menu_id, item })
+        }
+    }
+}
+
+// ============================================================================
+// MenuHandler - Trait for exhaustive menu handling
+// ============================================================================
+
+/// Trait for applications that handle menus via exhaustive matching.
+///
+/// This trait enables compile-time verification that all menu items are handled.
+/// The associated `Selection` type is generated by the `#[menu_bar]` macro and
+/// wraps all menu enums, ensuring exhaustive matching.
+///
+/// # Example
+///
+/// ```rust,ignore
+/// use mac_toolbox::app::EventContext;
+/// use mac_toolbox::menus::MenuHandler;
+///
+/// #[menu_bar]
+/// pub enum MenuSelection {
+///     Apple(AppleMenu),
+///     File(FileMenu),
+///     Edit(EditMenu),
+/// }
+///
+/// struct MyApp { running: bool }
+///
+/// impl MenuHandler for MyApp {
+///     type Selection = MenuSelection;
+///
+///     fn handle_menu(&mut self, sel: MenuSelection, ctx: &mut EventContext) {
+///         match sel {
+///             MenuSelection::Apple(item) => match item {
+///                 AppleMenu::About => { /* show about dialog */ }
+///                 AppleMenu::_DAs => {}
+///             },
+///             MenuSelection::File(item) => match item {
+///                 FileMenu::New => { /* new document */ }
+///                 FileMenu::Open => { /* open document */ }
+///                 FileMenu::Close => { /* close document */ }
+///                 FileMenu::Quit => self.running = false,
+///             },
+///             MenuSelection::Edit(item) => match item {
+///                 // Compiler ERROR if any variant is missing!
+///                 EditMenu::Undo => { /* undo */ }
+///                 EditMenu::Cut => { /* cut */ }
+///                 EditMenu::Copy => { /* copy */ }
+///                 EditMenu::Paste => { /* paste */ }
+///                 EditMenu::Clear => { /* clear */ }
+///                 EditMenu::SelectAll => { /* select all */ }
+///             },
+///         }
+///     }
+/// }
+/// ```
+pub trait MenuHandler {
+    /// The unified selection enum generated by `#[menu_bar]`.
+    type Selection;
+
+    /// Handle a menu selection with exhaustive matching.
+    ///
+    /// This method is called by the event loop when the user selects a menu item.
+    fn handle_menu(&mut self, selection: Self::Selection, ctx: &mut crate::app::EventContext);
+}
+
+/// Trait for types that can be constructed from a raw menu selection.
+///
+/// This trait is automatically implemented by the `#[menu_bar]` macro on the
+/// unified selection enum.
+pub trait FromRawMenuSelection: Sized {
+    /// Convert a raw menu selection to the typed selection enum.
+    ///
+    /// Returns `None` if the menu ID doesn't match any known menu.
+    fn from_raw(raw: RawMenuSelection) -> Option<Self>;
+}
+
+/// Default implementation for applications without menus.
+///
+/// This allows `Application<()>` for apps that don't use the menu system.
+impl FromRawMenuSelection for () {
+    fn from_raw(_raw: RawMenuSelection) -> Option<Self> {
+        None
+    }
+}
+
+// ============================================================================
+// MenuBarSetup - Trait for menu bar initialization
+// ============================================================================
+
+/// Trait for setting up the menu bar from a unified selection type.
+///
+/// This trait is automatically implemented by the `#[menu_bar]` macro on the
+/// unified selection enum. It provides a way to load and install all menus
+/// defined in the menu bar.
+///
+/// # Example
+///
+/// ```rust,ignore
+/// use mac_toolbox::menus::MenuBarSetup;
+///
+/// // In your Application::started():
+/// fn started(&mut self, ctx: &mut EventContext) {
+///     ctx.setup_menu_bar::<MenuSelection>();
+///     // ... create windows, etc.
+/// }
+/// ```
+pub trait MenuBarSetup {
+    /// Load and install all menus for this menu bar.
+    ///
+    /// This method is called by `EventContext::setup_menu_bar()` to set up
+    /// the menu bar. It loads each menu resource and appends it to the menu bar.
+    fn setup(menu_bar: &MenuBar);
+}
+
+/// Default implementation for applications without menus.
+impl MenuBarSetup for () {
+    fn setup(_menu_bar: &MenuBar) {
+        // No menus to set up
+    }
 }

@@ -10,6 +10,10 @@ use syn::parse::{Parse, ParseStream};
 use syn::{parse_macro_input, Ident, ItemConst, LitInt, Token};
 
 mod binary_emitter;
+mod dialog_enum;
+mod dialog_full_enum;
+mod menu_bar_enum;
+mod menu_enum;
 mod parsers;
 mod registry;
 mod rez_emitter;
@@ -143,13 +147,430 @@ pub fn resource(attr: TokenStream, item: TokenStream) -> TokenStream {
         eprintln!("Warning: Failed to register resource: {}", e);
     }
 
+    // Generate MenuItemLookup impl for MENU resources with enum variants
+    let menu_lookup_impl = if type_code == "MENU" {
+        generate_menu_item_lookup(res_id, const_expr)
+    } else {
+        None
+    };
+
     // Generate the output:
     // - A const with the ResourceId type
-    let output = quote! {
-        /// Resource ID for this resource.
-        #vis const #const_name: ::mac_toolbox_rsrc::ResourceId<#marker_type> =
-            ::mac_toolbox_rsrc::ResourceId::new(#res_id);
+    // - For MENU: optionally a MenuItemLookup impl if variants are specified
+    let output = if let Some(lookup_impl) = menu_lookup_impl {
+        quote! {
+            /// Resource ID for this resource.
+            #vis const #const_name: ::mac_toolbox_rsrc::ResourceId<#marker_type> =
+                ::mac_toolbox_rsrc::ResourceId::new(#res_id);
+
+            #lookup_impl
+        }
+    } else {
+        quote! {
+            /// Resource ID for this resource.
+            #vis const #const_name: ::mac_toolbox_rsrc::ResourceId<#marker_type> =
+                ::mac_toolbox_rsrc::ResourceId::new(#res_id);
+        }
     };
 
     output.into()
+}
+
+/// Generate a `MenuItemLookup` impl for a menu with enum variant associations.
+///
+/// Returns `None` if no items have enum variants specified.
+fn generate_menu_item_lookup(menu_id: i16, expr: &syn::Expr) -> Option<proc_macro2::TokenStream> {
+    // Extract menu items with their enum variants
+    let items = match binary_emitter::extract_menu_items_from_macro(expr) {
+        Ok(items) => items,
+        Err(_) => return None,
+    };
+
+    // Collect items that have enum variants, tracking their 1-based positions
+    let mut variant_mappings: Vec<(i16, String)> = Vec::new();
+    let mut position: i16 = 1;
+
+    for item in &items {
+        if let Some(variant) = &item.enum_variant {
+            variant_mappings.push((position, variant.clone()));
+        }
+        position += 1;
+    }
+
+    // No variants specified - don't generate impl
+    if variant_mappings.is_empty() {
+        return None;
+    }
+
+    // Extract the enum type from the first variant (e.g., "FileItem" from "FileItem::New")
+    let first_variant = &variant_mappings[0].1;
+    let enum_type = first_variant
+        .split("::")
+        .next()
+        .expect("variant should have :: separator");
+
+    // Convert enum_type to an identifier
+    let enum_ident: proc_macro2::TokenStream = enum_type.parse().ok()?;
+
+    // Generate match arms for from_item_position
+    let from_arms: Vec<proc_macro2::TokenStream> = variant_mappings
+        .iter()
+        .filter_map(|(pos, variant)| {
+            let variant_path: proc_macro2::TokenStream = variant.parse().ok()?;
+            Some(quote! {
+                #pos => ::core::option::Option::Some(#variant_path),
+            })
+        })
+        .collect();
+
+    // Generate match arms for to_item_position
+    let to_arms: Vec<proc_macro2::TokenStream> = variant_mappings
+        .iter()
+        .filter_map(|(pos, variant)| {
+            let variant_path: proc_macro2::TokenStream = variant.parse().ok()?;
+            Some(quote! {
+                #variant_path => #pos,
+            })
+        })
+        .collect();
+
+    Some(quote! {
+        impl ::mac_toolbox::menus::MenuItemLookup for #enum_ident {
+            const MENU_ID: i16 = #menu_id;
+
+            fn from_item_position(pos: i16) -> ::core::option::Option<Self> {
+                match pos {
+                    #(#from_arms)*
+                    _ => ::core::option::Option::None,
+                }
+            }
+
+            fn to_item_position(self) -> i16 {
+                match self {
+                    #(#to_arms)*
+                }
+            }
+        }
+    })
+}
+
+/// Define a menu resource from an enum.
+///
+/// This attribute macro transforms an enum into a type-safe menu definition.
+/// Each variant represents a menu item, and separators are added using the
+/// `#[separator]` attribute on a variant (meaning "separator BEFORE this item").
+///
+/// # Generated Code
+///
+/// The macro generates:
+/// 1. The enum with `Debug`, `Clone`, `Copy`, `PartialEq`, `Eq` derives (if not present)
+/// 2. A `MENU_ID` associated constant on the enum
+/// 3. A `MenuItemLookup` impl for converting between positions and variants
+/// 4. A `ENUM_NAME` constant of type `ResourceId<Menu>` (e.g., `FILE_MENU`)
+/// 5. Binary MENU resource data registered with macpak
+///
+/// # Syntax
+///
+/// ```rust,ignore
+/// #[menu(id = 129, title = "File")]
+/// pub enum FileMenu {
+///     #[item("New", cmd = 'N')]
+///     New,
+///     #[item("Open...", cmd = 'O')]
+///     Open,
+///     #[separator]  // Separator inserted BEFORE Close
+///     #[item("Close", cmd = 'W')]
+///     Close,
+///     #[separator]  // Separator inserted BEFORE Quit
+///     #[item("Quit", cmd = 'Q')]
+///     Quit,
+/// }
+/// ```
+///
+/// # Attributes
+///
+/// - `#[menu(id = N, title = "...")]` - Required. Specifies the menu resource ID and title.
+/// - `#[item("text")]` - Required on each variant. Specifies the menu item text.
+/// - `#[item("text", cmd = 'X')]` - Optional command key equivalent.
+/// - `#[separator]` - Optional. Adds a separator line BEFORE this menu item.
+///
+/// # Example
+///
+/// ```rust,ignore
+/// use mac_toolbox_rsrc::*;
+///
+/// #[menu(id = 128, title = "\x14")]  // Apple logo character
+/// pub enum AppleMenu {
+///     #[item("About MyApp...")]
+///     About,
+///     #[separator]  // Separator before the DA placeholder
+///     #[item("")]   // Placeholder for DAs (required for trailing separator)
+///     _DAs,
+/// }
+///
+/// // The macro generates:
+/// // - AppleMenu enum with derives
+/// // - AppleMenu::MENU_ID = 128
+/// // - impl MenuItemLookup for AppleMenu
+/// // - const APPLE_MENU: ResourceId<Menu> = ResourceId::new(128)
+/// ```
+#[proc_macro_attribute]
+pub fn menu(attr: TokenStream, item: TokenStream) -> TokenStream {
+    let attr_args = parse_macro_input!(attr as menu_enum::MenuAttr);
+    let item_enum = parse_macro_input!(item as syn::ItemEnum);
+
+    match menu_enum::process_menu_enum(attr_args, item_enum) {
+        Ok(tokens) => tokens.into(),
+        Err(e) => e.to_compile_error().into(),
+    }
+}
+
+/// Define a unified menu selection enum for exhaustive matching.
+///
+/// This attribute macro transforms an enum into a unified menu selection type
+/// that provides compile-time exhaustive matching over all menu items.
+///
+/// # Generated Code
+///
+/// The macro generates:
+/// 1. The enum with `Debug`, `Clone`, `Copy`, `PartialEq`, `Eq` derives (if not present)
+/// 2. A `FromRawMenuSelection` impl for converting raw selections to typed variants
+/// 3. A `MenuBarSetup` impl for loading menus via `ctx.setup_menu_bar::<T>()`
+///
+/// # Syntax
+///
+/// ```rust,ignore
+/// #[menu_bar]
+/// pub enum MenuSelection {
+///     Apple(AppleMenu),
+///     File(FileMenu),
+///     Edit(EditMenu),
+/// }
+/// ```
+///
+/// Each variant must:
+/// - Be a tuple variant with exactly one field
+/// - Wrap a type that was defined with `#[menu]`
+///
+/// # Example
+///
+/// ```rust,ignore
+/// use mac_toolbox_rsrc::*;
+/// use mac_toolbox::app::{Application, EventContext};
+/// use mac_toolbox::events::DefaultBehaviorResult;
+/// use mac_toolbox::menus::FromRawMenuSelection;
+///
+/// // Define menu enums with #[menu]
+/// #[menu(id = 128, title = "\x14")]
+/// pub enum AppleMenu {
+///     #[item("About...")]
+///     About,
+/// }
+///
+/// #[menu(id = 129, title = "File")]
+/// pub enum FileMenu {
+///     #[item("Quit", cmd = 'Q')]
+///     Quit,
+/// }
+///
+/// // Define unified selection enum
+/// #[menu_bar]
+/// pub enum MenuSelection {
+///     Apple(AppleMenu),
+///     File(FileMenu),
+/// }
+///
+/// impl Application for MyApp {
+///     fn started(&mut self, ctx: &mut EventContext) {
+///         // Set up menus via the context
+///         ctx.setup_menu_bar::<MenuSelection>();
+///     }
+///
+///     fn mouse_down(&mut self, event: MouseEvent, ctx: &mut EventContext) {
+///         match event.find_window().default_behavior(&event, &ctx.drag_bounds()) {
+///             DefaultBehaviorResult::MenuSelected(raw) => {
+///                 if let Some(sel) = MenuSelection::from_raw(raw) {
+///                     self.handle_menu(sel);
+///                 }
+///             }
+///             // ... handle other results
+///         }
+///     }
+/// }
+/// ```
+#[proc_macro_attribute]
+pub fn menu_bar(attr: TokenStream, item: TokenStream) -> TokenStream {
+    let attr_args = parse_macro_input!(attr as menu_bar_enum::MenuBarAttr);
+    let item_enum = parse_macro_input!(item as syn::ItemEnum);
+
+    match menu_bar_enum::process_menu_bar_enum(attr_args, item_enum) {
+        Ok(tokens) => tokens.into(),
+        Err(e) => e.to_compile_error().into(),
+    }
+}
+
+/// Define typed dialog items from an enum.
+///
+/// This attribute macro transforms an enum into a type-safe dialog item definition.
+/// Each variant represents a dialog item (button, etc.) with its 1-based item number.
+///
+/// # Generated Code
+///
+/// The macro generates:
+/// 1. The enum with `Debug`, `Clone`, `Copy`, `PartialEq`, `Eq` derives (if not present)
+/// 2. A `DIALOG_ID` associated constant on the enum
+/// 3. A `DialogItems` impl for converting item numbers to variants
+///
+/// # Syntax
+///
+/// ```rust,ignore
+/// #[dialog_items(id = 256)]
+/// pub enum AboutDialogItem {
+///     #[button(1)]
+///     Ok,
+/// }
+/// ```
+///
+/// # Attributes
+///
+/// - `#[dialog_items(id = N)]` - Required. Specifies the DLOG resource ID.
+/// - `#[button(N)]` - Required on each variant. Specifies the 1-based item number.
+/// - `#[item(N)]` - Alias for `#[button(N)]` for non-button items.
+///
+/// # Example
+///
+/// ```rust,ignore
+/// use mac_toolbox_rsrc::*;
+/// use mac_toolbox::dialogs::DialogItems;
+///
+/// #[dialog_items(id = 256)]
+/// pub enum AboutDialogItem {
+///     #[button(1)]
+///     Ok,
+/// }
+///
+/// #[dialog_items(id = 200)]
+/// pub enum SaveDialogItem {
+///     #[button(1)]
+///     Save,
+///     #[button(2)]
+///     DontSave,
+///     #[button(3)]
+///     Cancel,
+/// }
+///
+/// // Usage in menu_command:
+/// fn menu_command(&mut self, sel: MenuSelection, ctx: &mut EventContext) {
+///     match sel {
+///         MenuSelection::Apple(AppleMenu::About) => {
+///             match ctx.modal_dialog::<AboutDialogItem>() {
+///                 Some(AboutDialogItem::Ok) => { /* dismissed */ }
+///                 None => { /* dialog failed */ }
+///             }
+///         }
+///         // ...
+///     }
+/// }
+/// ```
+#[proc_macro_attribute]
+pub fn dialog_items(attr: TokenStream, item: TokenStream) -> TokenStream {
+    let attr_args = parse_macro_input!(attr as dialog_enum::DialogAttr);
+    let item_enum = parse_macro_input!(item as syn::ItemEnum);
+
+    match dialog_enum::process_dialog_enum(attr_args, item_enum) {
+        Ok(tokens) => tokens.into(),
+        Err(e) => e.to_compile_error().into(),
+    }
+}
+
+/// Define a complete modal dialog with typed items from an enum.
+///
+/// This attribute macro transforms an enum into a complete dialog definition,
+/// generating both the DLOG/DITL resources and the typed enum for exhaustive matching.
+///
+/// # Generated Code
+///
+/// The macro generates:
+/// 1. DITL (dialog item list) binary resource
+/// 2. DLOG (dialog) binary resource
+/// 3. The enum with `Debug`, `Clone`, `Copy`, `PartialEq`, `Eq` derives
+/// 4. A `DIALOG_ID` associated constant on the enum
+/// 5. A `DialogItems` impl for converting item numbers to variants
+///
+/// # Syntax
+///
+/// ```rust,ignore
+/// #[modal_dialog(
+///     id = 256,
+///     bounds = [100, 180, 241, 460],
+///     title = "About My App",
+///     items = [
+///         static_text(bounds = [30, 52, 47, 191], "Version 2.0"),
+///         static_text(bounds = [10, 52, 26, 191], "My App"),
+///         user_item(bounds = [12, 10, 44, 42]),
+///     ]
+/// )]
+/// enum AboutDialog {
+///     #[button(bounds = [110, 120, 130, 178], text = "OK")]
+///     Ok,
+/// }
+/// ```
+///
+/// # Attributes
+///
+/// ## On the enum
+/// - `id = N` - Required. The DLOG/DITL resource ID.
+/// - `bounds = [top, left, bottom, right]` - Required. Dialog window bounds.
+/// - `title = "..."` - Optional. Dialog window title.
+/// - `proc_id = N` - Optional. Dialog proc ID (default: 1 = dBoxProc).
+/// - `visible = bool` - Optional. Initially visible (default: true).
+/// - `go_away = bool` - Optional. Has close box (default: false).
+/// - `items = [...]` - Optional. Non-clickable items (static text, icons, etc.).
+///
+/// ## On variants
+/// - `#[button(bounds = [...], text = "...")]` - Required. Defines a button item.
+///
+/// ## Item types for `items = [...]`
+/// - `static_text(bounds = [...], "text")` - Static text label
+/// - `user_item(bounds = [...])` - User-drawn item
+/// - `edit_text(bounds = [...], "default")` - Editable text field
+/// - `icon(bounds = [...])` - Icon item
+/// - `picture(bounds = [...])` - Picture item
+///
+/// # Example
+///
+/// ```rust,ignore
+/// use mac_toolbox_rsrc::*;
+///
+/// #[modal_dialog(
+///     id = 256,
+///     bounds = [100, 180, 241, 460],
+///     title = "About Menu Bar Demo",
+///     items = [
+///         static_text(bounds = [30, 52, 47, 191], "Version 2.0"),
+///         static_text(bounds = [10, 52, 26, 191], "Menu Bar Demo"),
+///         user_item(bounds = [12, 10, 44, 42]),
+///         static_text(bounds = [60, 10, 96, 270], "A Rust application for Mac OS 9"),
+///     ]
+/// )]
+/// enum AboutDialog {
+///     #[button(bounds = [110, 120, 130, 178], text = "OK")]
+///     Ok,
+/// }
+///
+/// // Usage:
+/// match ctx.modal_dialog::<AboutDialog>() {
+///     Some(AboutDialog::Ok) => { /* dismissed */ }
+///     None => { /* dialog failed */ }
+/// }
+/// ```
+#[proc_macro_attribute]
+pub fn modal_dialog(attr: TokenStream, item: TokenStream) -> TokenStream {
+    let attr_args = parse_macro_input!(attr as dialog_full_enum::DialogFullAttr);
+    let item_enum = parse_macro_input!(item as syn::ItemEnum);
+
+    match dialog_full_enum::process_dialog_full_enum(attr_args, item_enum) {
+        Ok(tokens) => tokens.into(),
+        Err(e) => e.to_compile_error().into(),
+    }
 }

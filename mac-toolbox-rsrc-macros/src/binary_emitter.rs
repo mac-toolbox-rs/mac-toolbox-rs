@@ -126,15 +126,50 @@ fn unescape_string(s: &str) -> String {
 }
 
 fn extract_int_field(expr: &Expr, field_name: &str) -> Result<i64, String> {
+    use crate::registry::lookup_resource_by_name;
+
     // Handle struct expressions
     if let Expr::Struct(s) = expr {
         for field in &s.fields {
             if let syn::Member::Named(ident) = &field.member {
                 if ident == field_name {
-                    if let Expr::Lit(lit) = &field.expr {
-                        if let syn::Lit::Int(i) = &lit.lit {
-                            return i.base10_parse().map_err(|e| e.to_string());
+                    match &field.expr {
+                        Expr::Lit(lit) => {
+                            if let syn::Lit::Int(i) = &lit.lit {
+                                return i.base10_parse().map_err(|e| e.to_string());
+                            }
                         }
+                        Expr::Path(path) => {
+                            // Handle const reference like `ABOUT_ITEMS`
+                            if let Some(ident) = path.path.get_ident() {
+                                let name = ident.to_string();
+                                if let Some(id) = lookup_resource_by_name(&name) {
+                                    return Ok(id as i64);
+                                }
+                                return Err(format!(
+                                    "Resource '{}' not found in registry. Make sure it is defined before this resource.",
+                                    name
+                                ));
+                            }
+                        }
+                        Expr::MethodCall(call) => {
+                            // Handle `ABOUT_ITEMS.get()` - extract the receiver
+                            if call.method == "get" {
+                                if let Expr::Path(path) = call.receiver.as_ref() {
+                                    if let Some(ident) = path.path.get_ident() {
+                                        let name = ident.to_string();
+                                        if let Some(id) = lookup_resource_by_name(&name) {
+                                            return Ok(id as i64);
+                                        }
+                                        return Err(format!(
+                                            "Resource '{}' not found in registry. Make sure it is defined before this resource.",
+                                            name
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                        _ => {}
                     }
                 }
             }
@@ -149,11 +184,13 @@ fn extract_int_field(expr: &Expr, field_name: &str) -> Result<i64, String> {
     Err(format!("Could not extract '{}' field", field_name))
 }
 
-/// Extract an integer field from macro body tokens (e.g., ditl_id: 128).
+/// Extract an integer field from macro body tokens (e.g., ditl_id: 128 or ditl: ABOUT_ITEMS).
 fn extract_int_from_macro_body(
     tokens: &proc_macro2::TokenStream,
     field_name: &str,
 ) -> Result<i64, String> {
+    use crate::registry::lookup_resource_by_name;
+
     let mut iter = tokens.clone().into_iter().peekable();
 
     while let Some(token) = iter.next() {
@@ -162,11 +199,27 @@ fn extract_int_from_macro_body(
                 // Skip the colon
                 if let Some(proc_macro2::TokenTree::Punct(p)) = iter.next() {
                     if p.as_char() == ':' {
-                        // Expect a literal integer
-                        if let Some(proc_macro2::TokenTree::Literal(lit)) = iter.next() {
-                            let lit_str = lit.to_string();
-                            if let Ok(val) = lit_str.parse::<i64>() {
-                                return Ok(val);
+                        // Check what follows - could be a literal or an identifier
+                        if let Some(next_token) = iter.next() {
+                            match next_token {
+                                proc_macro2::TokenTree::Literal(lit) => {
+                                    let lit_str = lit.to_string();
+                                    if let Ok(val) = lit_str.parse::<i64>() {
+                                        return Ok(val);
+                                    }
+                                }
+                                proc_macro2::TokenTree::Ident(const_name) => {
+                                    // Look up the const name in the registry
+                                    let name = const_name.to_string();
+                                    if let Some(id) = lookup_resource_by_name(&name) {
+                                        return Ok(id as i64);
+                                    }
+                                    return Err(format!(
+                                        "Resource '{}' not found in registry. Make sure it is defined before this resource.",
+                                        name
+                                    ));
+                                }
+                                _ => {}
                             }
                         }
                     }
@@ -388,18 +441,24 @@ fn string_to_macroman(s: &str) -> Vec<u8> {
 // Menu item parsing
 // ============================================================================
 
-struct MenuItem {
-    text: String,
-    cmd_key: Option<char>,
+/// A parsed menu item with optional enum variant association.
+pub struct MenuItem {
+    pub text: String,
+    pub cmd_key: Option<char>,
+    /// The enum variant path (e.g., "FileItem::New") if specified with `=> Variant`.
+    pub enum_variant: Option<String>,
 }
 
 impl MenuItem {
-    fn is_separator(&self) -> bool {
+    pub fn is_separator(&self) -> bool {
         self.text == "-"
     }
 }
 
-fn extract_menu_items_from_macro(expr: &Expr) -> Result<Vec<MenuItem>, String> {
+/// Extract menu items from a menu! macro expression.
+///
+/// This is used by the proc macro to generate `MenuItemLookup` implementations.
+pub fn extract_menu_items_from_macro(expr: &Expr) -> Result<Vec<MenuItem>, String> {
     if let Expr::Macro(m) = expr {
         return parse_menu_items_from_tokens(&m.mac.tokens);
     }
@@ -446,7 +505,9 @@ fn parse_item_array(tokens: &proc_macro2::TokenStream) -> Result<Vec<MenuItem>, 
                         match name.as_str() {
                             "item" => {
                                 if let Some(proc_macro2::TokenTree::Group(group)) = iter.next() {
-                                    let item = parse_item_macro(&group.stream())?;
+                                    let mut item = parse_item_macro(&group.stream())?;
+                                    // Check for `=> Variant` after the item macro
+                                    item.enum_variant = parse_enum_variant(&mut iter);
                                     items.push(item);
                                 }
                             }
@@ -454,9 +515,12 @@ fn parse_item_array(tokens: &proc_macro2::TokenStream) -> Result<Vec<MenuItem>, 
                                 if let Some(proc_macro2::TokenTree::Group(_)) = iter.peek() {
                                     iter.next();
                                 }
+                                // Separators don't have enum variants - skip any `=> ...` that follows
+                                // (though it would be an error to put one there)
                                 items.push(MenuItem {
                                     text: "-".to_string(),
                                     cmd_key: None,
+                                    enum_variant: None,
                                 });
                             }
                             _ => {}
@@ -470,6 +534,53 @@ fn parse_item_array(tokens: &proc_macro2::TokenStream) -> Result<Vec<MenuItem>, 
     }
 
     Ok(items)
+}
+
+/// Parse an optional `=> Variant::Path` after a menu item.
+fn parse_enum_variant<I>(iter: &mut std::iter::Peekable<I>) -> Option<String>
+where
+    I: Iterator<Item = proc_macro2::TokenTree>,
+{
+    // Look for `=>` (two Punct tokens: '=' and '>')
+    if let Some(proc_macro2::TokenTree::Punct(p)) = iter.peek() {
+        if p.as_char() == '=' {
+            iter.next(); // consume '='
+            if let Some(proc_macro2::TokenTree::Punct(p2)) = iter.peek() {
+                if p2.as_char() == '>' {
+                    iter.next(); // consume '>'
+
+                    // Now collect the path tokens (e.g., FileItem::New)
+                    let mut path_parts = Vec::new();
+                    while let Some(token) = iter.peek() {
+                        match token {
+                            proc_macro2::TokenTree::Ident(ident) => {
+                                path_parts.push(ident.to_string());
+                                iter.next();
+                            }
+                            proc_macro2::TokenTree::Punct(p) => {
+                                let ch = p.as_char();
+                                if ch == ':' {
+                                    path_parts.push(":".to_string());
+                                    iter.next();
+                                } else if ch == ',' {
+                                    // End of this item, but don't consume the comma
+                                    break;
+                                } else {
+                                    break;
+                                }
+                            }
+                            _ => break,
+                        }
+                    }
+
+                    if !path_parts.is_empty() {
+                        return Some(path_parts.join(""));
+                    }
+                }
+            }
+        }
+    }
+    None
 }
 
 fn parse_item_macro(tokens: &proc_macro2::TokenStream) -> Result<MenuItem, String> {
@@ -504,7 +615,11 @@ fn parse_item_macro(tokens: &proc_macro2::TokenStream) -> Result<MenuItem, Strin
         }
     }
 
-    Ok(MenuItem { text, cmd_key })
+    Ok(MenuItem {
+        text,
+        cmd_key,
+        enum_variant: None, // Will be filled in by parse_item_array
+    })
 }
 
 // ============================================================================
@@ -977,7 +1092,13 @@ fn generate_dlog_binary(expr: &Expr) -> Result<Vec<u8>, String> {
     let proc_id = extract_int_field(expr, "proc_id")? as i16;
     let visible = extract_bool_field(expr, "visible").unwrap_or(true);
     let go_away = extract_bool_field(expr, "go_away").unwrap_or(false);
-    let ditl_id = extract_int_field(expr, "ditl_id")? as i16;
+    // Try "ditl" first (type-safe const reference), then "ditl_id" (raw i16)
+    // If "ditl" returns a registry error, propagate it; only fall back to "ditl_id" if field not found
+    let ditl_id = match extract_int_field(expr, "ditl") {
+        Ok(id) => id,
+        Err(e) if e.contains("not found in registry") => return Err(e),
+        Err(_) => extract_int_field(expr, "ditl_id")?,
+    } as i16;
 
     let mut data = Vec::new();
 
@@ -1012,7 +1133,13 @@ fn generate_dlog_binary(expr: &Expr) -> Result<Vec<u8>, String> {
 
 fn generate_alrt_binary(expr: &Expr) -> Result<Vec<u8>, String> {
     let bounds = extract_rect_field(expr, "bounds")?;
-    let ditl_id = extract_int_field(expr, "ditl_id")? as i16;
+    // Try "ditl" first (type-safe const reference), then "ditl_id" (raw i16)
+    // If "ditl" returns a registry error, propagate it; only fall back to "ditl_id" if field not found
+    let ditl_id = match extract_int_field(expr, "ditl") {
+        Ok(id) => id,
+        Err(e) if e.contains("not found in registry") => return Err(e),
+        Err(_) => extract_int_field(expr, "ditl_id")?,
+    } as i16;
 
     let mut data = Vec::new();
 

@@ -1110,8 +1110,12 @@ impl WindowPart {
     /// - **Drag**: Drags the window within the given bounds
     /// - **GoAway**: Tracks the close box and returns `CloseRequested` if confirmed
     ///
-    /// For other window parts (MenuBar, Grow, Zoom, etc.), this does nothing
+    /// For other window parts (Desktop, MenuBar, Grow, Zoom, etc.), this does nothing
     /// and returns `None` - you should handle those cases yourself.
+    ///
+    /// **Note**: Menu bar clicks are handled automatically by the event loop when using
+    /// `MacApp::run()` with the `Application` trait. They are dispatched to your
+    /// `menu_command()` method with the typed selection.
     ///
     /// # Arguments
     ///
@@ -1126,14 +1130,13 @@ impl WindowPart {
     /// # Example
     ///
     /// ```rust,ignore
-    /// Event::MouseDown(mouse) => {
-    ///     match mouse.find_window().default_behavior(&mouse, &drag_bounds) {
+    /// fn mouse_down(&mut self, event: MouseEvent, ctx: &mut EventContext) {
+    ///     // Menu bar clicks are handled automatically - this only receives non-menu clicks
+    ///     match event.find_window().default_behavior(&event, &ctx.drag_bounds()) {
     ///         DefaultBehaviorResult::CloseRequested(_) => {
-    ///             running = false;
+    ///             self.running = false;
     ///         }
-    ///         DefaultBehaviorResult::None => {
-    ///             // Handle other cases like MenuBar clicks here
-    ///         }
+    ///         DefaultBehaviorResult::None => {}
     ///     }
     /// }
     /// ```
@@ -1179,8 +1182,8 @@ impl WindowPart {
 /// if event.what() == event_kind::MOUSE_DOWN {
 ///     match find_window(event.where_()) {
 ///         WindowPart::MenuBar => {
-///             let selection = menu_select(event.where_());
-///             handle_menu(selection);
+///             // Menu bar clicks are handled automatically by MacApp::run()
+///             // via the menu_command() trait method
 ///         }
 ///         WindowPart::Content(window) => {
 ///             // Handle content click
