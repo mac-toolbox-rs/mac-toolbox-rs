@@ -234,6 +234,15 @@ impl BWWindowRef {
     pub fn track_go_away(&self, start: crate::quickdraw::Point) -> bool {
         unsafe { sys::TrackGoAway(self.0, start.to_sys()) != 0 }
     }
+
+    /// Track a click in the zoom box until the mouse is released.
+    ///
+    /// Returns true if the mouse was released inside the zoom box.
+    /// The `part_code` should be the part code from FindWindow (inZoomIn or inZoomOut).
+    #[inline]
+    pub fn track_box(&self, start: crate::quickdraw::Point, part_code: i16) -> bool {
+        unsafe { sys::TrackBox(self.0, start.to_sys(), part_code) != 0 }
+    }
 }
 
 impl AsBWWindow for BWWindowRef {
@@ -429,6 +438,12 @@ impl BWWindow {
     pub fn track_go_away(&self, start: crate::quickdraw::Point) -> bool {
         self.as_ref().track_go_away(start)
     }
+
+    /// Track a click in the zoom box until the mouse is released.
+    #[inline]
+    pub fn track_box(&self, start: crate::quickdraw::Point, part_code: i16) -> bool {
+        self.as_ref().track_box(start, part_code)
+    }
 }
 
 impl Drop for BWWindow {
@@ -616,6 +631,15 @@ impl WindowRef {
     #[inline]
     pub fn track_go_away(&self, start: crate::quickdraw::Point) -> bool {
         unsafe { sys::TrackGoAway(self.0, start.to_sys()) != 0 }
+    }
+
+    /// Track a click in the zoom box until the mouse is released.
+    ///
+    /// Returns true if the mouse was released inside the zoom box.
+    /// The `part_code` should be the part code from FindWindow (inZoomIn or inZoomOut).
+    #[inline]
+    pub fn track_box(&self, start: crate::quickdraw::Point, part_code: i16) -> bool {
+        unsafe { sys::TrackBox(self.0, start.to_sys(), part_code) != 0 }
     }
 }
 
@@ -831,6 +855,12 @@ impl Window {
     pub fn track_go_away(&self, start: crate::quickdraw::Point) -> bool {
         self.as_ref().track_go_away(start)
     }
+
+    /// Track a click in the zoom box until the mouse is released.
+    #[inline]
+    pub fn track_box(&self, start: crate::quickdraw::Point, part_code: i16) -> bool {
+        self.as_ref().track_box(start, part_code)
+    }
 }
 
 impl Drop for Window {
@@ -892,5 +922,68 @@ pub fn front_window() -> Option<WindowRef> {
         None
     } else {
         Some(WindowRef(ptr))
+    }
+}
+
+// ============================================================================
+// WindowTemplate trait
+// ============================================================================
+
+/// Trait for typed window template enums.
+///
+/// Implement this trait on an enum to get type-safe access to WIND resources.
+/// The `#[window_rsrc]` proc macro generates this implementation automatically.
+///
+/// # Example
+///
+/// ```rust,ignore
+/// use mac_toolbox_rsrc::*;
+///
+/// #[window_rsrc(base_id = 128)]
+/// enum AppWindows {
+///     #[wind(bounds = [50, 50, 300, 400], title = "Main Window")]
+///     Main,
+///     #[wind(bounds = [100, 100, 250, 350], title = "Settings", proc = NoGrowDoc)]
+///     Settings,
+/// }
+///
+/// // Usage with EventContext:
+/// let window = ctx.new_window_from_template(AppWindows::Main);
+/// window.show();
+/// ```
+pub trait WindowTemplate: Sized + Copy {
+    /// Returns the WIND resource ID for this window template.
+    fn resource_id(self) -> i16;
+
+    /// Creates a new black-and-white window from this template.
+    ///
+    /// Loads the WIND resource and creates a window with the specified parameters.
+    /// Returns `None` if the window could not be created.
+    #[inline]
+    fn create_bw(self) -> Option<BWWindow> {
+        let ptr = unsafe {
+            sys::GetNewWindow(self.resource_id(), ptr::null_mut(), -1i32 as sys::WindowRef)
+        };
+        if ptr.is_null() {
+            None
+        } else {
+            Some(BWWindow(ptr))
+        }
+    }
+
+    /// Creates a new color window from this template.
+    ///
+    /// Loads the WIND resource and creates a color window with the specified parameters.
+    /// Returns `None` if the window could not be created.
+    #[inline]
+    fn create(self) -> Option<Window> {
+        let ptr = unsafe {
+            sys::GetNewCWindow(self.resource_id(), ptr::null_mut(), -1i32 as sys::WindowRef)
+        };
+        if ptr.is_null() {
+            None
+        } else {
+            Some(Window(ptr))
+        }
     }
 }

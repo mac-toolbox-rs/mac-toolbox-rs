@@ -128,11 +128,23 @@ pub fn process_menu_bar_enum(_attr: MenuBarAttr, item: ItemEnum) -> syn::Result<
         quote! { #[derive(Debug, Clone, Copy, PartialEq, Eq)] }
     };
 
+    // Check if enum already has repr attribute
+    // Note: menu_bar enums have tuple variants, but we still use repr(i16)
+    // for consistency and to save memory on discriminants
+    let has_repr = attrs.iter().any(|a| a.path().is_ident("repr"));
+    let repr_attr = if has_repr {
+        quote! {}
+    } else {
+        // Use i16 to match Classic Mac OS resource ID types and save memory
+        quote! { #[repr(i16)] }
+    };
+
     // Collect just the variant definitions (without modification)
     let variants: Vec<_> = item.variants.iter().collect();
 
     Ok(quote! {
         #derive_attr
+        #repr_attr
         #(#attrs)*
         #vis enum #enum_name {
             #(#variants),*

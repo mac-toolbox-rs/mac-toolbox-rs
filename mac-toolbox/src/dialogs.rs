@@ -101,6 +101,44 @@ pub trait DialogItems: Sized + Copy {
     fn from_item(item: i16) -> Option<Self>;
 }
 
+/// Trait for typed alert item enums.
+///
+/// This trait is similar to [`DialogItems`] but for alerts (ALRT resources).
+/// Implement this on an enum to get type-safe, exhaustive matching for alert results.
+///
+/// # Example
+///
+/// ```rust,ignore
+/// #[derive(Debug, Clone, Copy)]
+/// enum SaveAlert {
+///     Save,
+///     DontSave,
+///     Cancel,
+/// }
+///
+/// impl AlertItems for SaveAlert {
+///     const ALERT_ID: i16 = 128;
+///
+///     fn from_item(item: i16) -> Option<Self> {
+///         match item {
+///             1 => Some(Self::Save),
+///             2 => Some(Self::DontSave),
+///             3 => Some(Self::Cancel),
+///             _ => None,
+///         }
+///     }
+/// }
+/// ```
+pub trait AlertItems: Sized + Copy {
+    /// The ALRT resource ID this enum is associated with.
+    const ALERT_ID: i16;
+
+    /// Convert a 1-based item number to an enum variant.
+    ///
+    /// Returns `None` if the item number doesn't correspond to a variant.
+    fn from_item(item: i16) -> Option<Self>;
+}
+
 // ============================================================================
 // Alert Functions
 // ============================================================================
@@ -139,6 +177,70 @@ pub fn caution_alert(alert_id: ResourceId<AlertMarker>) -> i16 {
 #[inline]
 pub fn stop_alert(alert_id: ResourceId<AlertMarker>) -> i16 {
     unsafe { StopAlert(alert_id.get(), ptr::null_mut()) }
+}
+
+/// Shows a typed alert with exhaustive matching.
+///
+/// **Note**: Prefer using [`EventContext::alert`](crate::app::EventContext::alert)
+/// for consistency with other dialog methods.
+///
+/// The alert is defined by a type implementing [`AlertItems`], which
+/// specifies the ALRT resource ID and maps item numbers to enum variants.
+///
+/// Returns `Some(variant)` for recognized item clicks, `None` if an
+/// unrecognized item was clicked.
+///
+/// # Example
+///
+/// ```rust,ignore
+/// // Prefer using ctx.alert::<SaveAlert>() instead
+/// match ctx.alert::<SaveAlert>() {
+///     Some(SaveAlert::Save) => { /* save and continue */ }
+///     Some(SaveAlert::DontSave) => { /* discard and continue */ }
+///     Some(SaveAlert::Cancel) => { /* cancel operation */ }
+///     None => { /* unexpected item */ }
+/// }
+/// ```
+#[inline]
+pub fn alert_typed<T: AlertItems>() -> Option<T> {
+    let item = alert(ResourceId::new(T::ALERT_ID));
+    T::from_item(item)
+}
+
+/// Shows a typed note alert with exhaustive matching.
+///
+/// **Note**: Prefer using [`EventContext::note_alert`](crate::app::EventContext::note_alert)
+/// for consistency.
+///
+/// Like [`alert_typed`] but displays the note (information) icon.
+#[inline]
+pub fn note_alert_typed<T: AlertItems>() -> Option<T> {
+    let item = note_alert(ResourceId::new(T::ALERT_ID));
+    T::from_item(item)
+}
+
+/// Shows a typed caution alert with exhaustive matching.
+///
+/// **Note**: Prefer using [`EventContext::caution_alert`](crate::app::EventContext::caution_alert)
+/// for consistency.
+///
+/// Like [`alert_typed`] but displays the caution (warning) icon.
+#[inline]
+pub fn caution_alert_typed<T: AlertItems>() -> Option<T> {
+    let item = caution_alert(ResourceId::new(T::ALERT_ID));
+    T::from_item(item)
+}
+
+/// Shows a typed stop alert with exhaustive matching.
+///
+/// **Note**: Prefer using [`EventContext::stop_alert`](crate::app::EventContext::stop_alert)
+/// for consistency.
+///
+/// Like [`alert_typed`] but displays the stop (error) icon.
+#[inline]
+pub fn stop_alert_typed<T: AlertItems>() -> Option<T> {
+    let item = stop_alert(ResourceId::new(T::ALERT_ID));
+    T::from_item(item)
 }
 
 // ============================================================================

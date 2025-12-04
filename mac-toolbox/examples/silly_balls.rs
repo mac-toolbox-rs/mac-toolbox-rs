@@ -13,7 +13,7 @@
 use mac_toolbox::events::button;
 use mac_toolbox::os::sys_environs;
 use mac_toolbox::p;
-use mac_toolbox::quickdraw::{random, GraphicsPort, RGBColor, Rect};
+use mac_toolbox::quickdraw::{random, GraphicsPen, RGBColor, Rect};
 use mac_toolbox::sound::sys_beep;
 use mac_toolbox::MacApp;
 use mac_toolbox_macros::mac_main;
@@ -24,7 +24,7 @@ const BALL_HEIGHT: i16 = 20;
 const BALL_SIZE: i16 = 8; // Size of text in each ball
 
 /// Draw a new ball at a random location with a random color.
-fn new_ball(port: &GraphicsPort, wind_rect: &Rect) {
+fn new_ball(port: &GraphicsPen, wind_rect: &Rect) {
     // Make a random new color for the ball.
     let mut ball_color = RGBColor::new(random() as u16, random() as u16, random() as u16);
 

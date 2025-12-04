@@ -46,3 +46,6 @@
 
 /* Tool Utilities - Random, etc. */
 #include <ToolUtils.h>
+
+/* Text Utilities - GetIndString, etc. */
+#include <TextUtils.h>

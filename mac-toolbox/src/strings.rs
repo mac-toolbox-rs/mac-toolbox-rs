@@ -352,3 +352,335 @@ pub static EMPTY: &pstr = {
     // Safety: a single zero byte is a valid empty Pascal string
     unsafe { pstr::from_bytes_unchecked(&DATA) }
 };
+
+// ============================================================================
+// StringListItem trait
+// ============================================================================
+
+/// Trait for typed string list item enums.
+///
+/// Implement this trait on an enum to get type-safe access to STR# resource strings.
+/// The `#[string_list]` proc macro generates this implementation automatically.
+///
+/// # Example
+///
+/// ```rust,ignore
+/// use mac_toolbox_rsrc::string_list;
+///
+/// #[string_list(id = 128)]
+/// enum ErrorStrings {
+///     #[string("File not found")]
+///     FileNotFound,
+///     #[string("Permission denied")]
+///     PermissionDenied,
+/// }
+///
+/// // Usage:
+/// let buf = ErrorStrings::FileNotFound.get_pstr();
+/// let msg = pstr::from_bytes(&buf).unwrap();
+/// ```
+pub trait StringListItem: Sized + Copy {
+    /// The STR# resource ID this enum is associated with.
+    const RESOURCE_ID: i16;
+
+    /// Returns the 1-based index of this string in the STR# resource.
+    fn index(self) -> i16;
+}
+
+// ============================================================================
+// Pstr buffers - Owned Pascal string buffers of various sizes
+// ============================================================================
+
+/// Macro to generate Pascal string buffer types.
+///
+/// This generates types like `Pstr255`, `Pstr63`, etc. that correspond to
+/// the Mac OS Toolbox string types `Str255`, `Str63`, etc.
+macro_rules! define_pstr_buffer {
+    (
+        $(#[$meta:meta])*
+        $name:ident, $max_len:literal, $buf_size:literal
+    ) => {
+        $(#[$meta])*
+        #[repr(transparent)]
+        #[derive(Clone, Copy)]
+        pub struct $name {
+            data: [u8; $buf_size],
+        }
+
+        impl $name {
+            /// Maximum string length (excluding length byte).
+            pub const MAX_LEN: usize = $max_len;
+
+            /// Buffer size in bytes (including length byte).
+            pub const BUF_SIZE: usize = $buf_size;
+
+            /// Creates a new empty Pascal string buffer.
+            #[inline]
+            pub const fn new() -> Self {
+                Self { data: [0u8; $buf_size] }
+            }
+
+            /// Creates a buffer from a raw byte array.
+            ///
+            /// # Safety
+            ///
+            /// The caller must ensure that `data[0]` contains a valid length byte
+            /// (0 to MAX_LEN) and that the subsequent bytes contain the string data.
+            #[inline]
+            pub const unsafe fn from_raw(data: [u8; $buf_size]) -> Self {
+                Self { data }
+            }
+
+            /// Returns a reference to the Pascal string.
+            #[inline]
+            pub fn as_pstr(&self) -> &pstr {
+                let len = (self.data[0] as usize).min($max_len);
+                // Safety: we always maintain a valid Pascal string in the buffer
+                unsafe { pstr::from_bytes_unchecked(&self.data[..len + 1]) }
+            }
+
+            /// Returns a mutable reference to the Pascal string.
+            #[inline]
+            pub fn as_pstr_mut(&mut self) -> &mut pstr {
+                let len = (self.data[0] as usize).min($max_len);
+                // Safety: we always maintain a valid Pascal string in the buffer
+                unsafe { pstr::from_bytes_unchecked_mut(&mut self.data[..len + 1]) }
+            }
+
+            /// Returns a mutable pointer to the buffer for use with Toolbox functions.
+            #[inline]
+            pub fn as_mut_ptr(&mut self) -> *mut u8 {
+                self.data.as_mut_ptr()
+            }
+
+            /// Returns a pointer to the Pascal string.
+            #[inline]
+            pub fn as_ptr(&self) -> *const u8 {
+                self.data.as_ptr()
+            }
+
+            /// Returns the length of the string (not including the length byte).
+            #[inline]
+            pub fn len(&self) -> usize {
+                (self.data[0] as usize).min($max_len)
+            }
+
+            /// Returns `true` if the string is empty.
+            #[inline]
+            pub fn is_empty(&self) -> bool {
+                self.data[0] == 0
+            }
+
+            /// Returns the raw buffer.
+            #[inline]
+            pub fn as_bytes(&self) -> &[u8; $buf_size] {
+                &self.data
+            }
+
+            /// Returns a mutable reference to the raw buffer.
+            #[inline]
+            pub fn as_bytes_mut(&mut self) -> &mut [u8; $buf_size] {
+                &mut self.data
+            }
+
+            /// Returns the maximum length this buffer can hold.
+            #[inline]
+            pub const fn capacity(&self) -> usize {
+                $max_len
+            }
+        }
+
+        impl Default for $name {
+            #[inline]
+            fn default() -> Self {
+                Self::new()
+            }
+        }
+
+        impl core::ops::Deref for $name {
+            type Target = pstr;
+
+            #[inline]
+            fn deref(&self) -> &pstr {
+                self.as_pstr()
+            }
+        }
+
+        impl core::ops::DerefMut for $name {
+            #[inline]
+            fn deref_mut(&mut self) -> &mut pstr {
+                self.as_pstr_mut()
+            }
+        }
+
+        impl AsRef<pstr> for $name {
+            #[inline]
+            fn as_ref(&self) -> &pstr {
+                self.as_pstr()
+            }
+        }
+
+        impl core::fmt::Debug for $name {
+            fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+                write!(f, concat!(stringify!($name), "({:?})"), self.as_pstr())
+            }
+        }
+
+        impl PartialEq for $name {
+            #[inline]
+            fn eq(&self, other: &Self) -> bool {
+                self.as_pstr() == other.as_pstr()
+            }
+        }
+
+        impl Eq for $name {}
+
+        impl PartialEq<pstr> for $name {
+            #[inline]
+            fn eq(&self, other: &pstr) -> bool {
+                self.as_pstr() == other
+            }
+        }
+
+        impl PartialEq<$name> for pstr {
+            #[inline]
+            fn eq(&self, other: &$name) -> bool {
+                self == other.as_pstr()
+            }
+        }
+
+        impl core::borrow::Borrow<pstr> for $name {
+            #[inline]
+            fn borrow(&self) -> &pstr {
+                self.as_pstr()
+            }
+        }
+    };
+}
+
+// Generate all the standard Mac OS Pascal string buffer types
+
+define_pstr_buffer!(
+    /// A 256-byte buffer for Pascal strings (`Str255` equivalent).
+    ///
+    /// This is the most common Pascal string type, used for general-purpose
+    /// strings throughout the Mac OS Toolbox. It can hold up to 255 characters.
+    ///
+    /// # Example
+    ///
+    /// ```rust,ignore
+    /// use mac_toolbox::strings::Pstr255;
+    ///
+    /// // Load a string from resources
+    /// let msg = ErrorStrings::FileNotFound.get_pstr();
+    /// port.draw_string(&msg);  // Pstr255 derefs to &pstr
+    /// ```
+    Pstr255, 255, 256
+);
+
+define_pstr_buffer!(
+    /// A 64-byte buffer for Pascal strings (`Str63` equivalent).
+    ///
+    /// Used for file names in the File Manager. Can hold up to 63 characters,
+    /// which is the maximum length for HFS file names.
+    Pstr63, 63, 64
+);
+
+define_pstr_buffer!(
+    /// A 33-byte buffer for Pascal strings (`Str32` equivalent).
+    ///
+    /// Used for font names and some resource names. Can hold up to 32 characters.
+    Pstr32, 32, 33
+);
+
+define_pstr_buffer!(
+    /// A 32-byte buffer for Pascal strings (`Str31` equivalent).
+    ///
+    /// Used for volume names in the File Manager. Can hold up to 31 characters,
+    /// which is the maximum length for HFS volume names.
+    Pstr31, 31, 32
+);
+
+define_pstr_buffer!(
+    /// A 28-byte buffer for Pascal strings (`Str27` equivalent).
+    ///
+    /// Used in Finder info structures. Can hold up to 27 characters.
+    Pstr27, 27, 28
+);
+
+define_pstr_buffer!(
+    /// A 16-byte buffer for Pascal strings (`Str15` equivalent).
+    ///
+    /// Used for short strings throughout the Toolbox. Can hold up to 15 characters.
+    Pstr15, 15, 16
+);
+
+// ============================================================================
+// Shared string resource support (for p_rsrc! macro)
+// ============================================================================
+
+/// Resource ID for the shared string list used by `p_rsrc!` macro.
+pub const SHARED_STR_RSRC_ID: i16 = 32000;
+
+/// Resource ID for the hash lookup table used by `p_rsrc!` macro.
+pub const SHARED_STR_LOOKUP_ID: i16 = 32001;
+
+/// Lookup table loaded from resource fork.
+///
+/// This is initialized on first use from STR# 32001 which contains
+/// a binary lookup table of (hash, index) pairs sorted by hash.
+static mut LOOKUP_TABLE: Option<&'static [(u16, u16)]> = None;
+
+/// Initialize the lookup table from the resource fork.
+///
+/// Loads STR# 32001 which contains a raw binary lookup table.
+/// The table is a sequence of (hash: u16, index: u16) pairs sorted by hash.
+fn init_lookup_table() -> &'static [(u16, u16)] {
+    // Load the lookup table resource as raw bytes
+    // For now, return empty table - will be populated by macpak at build time
+    //
+    // The actual implementation will:
+    // 1. Call GetResource('STR#', SHARED_STR_LOOKUP_ID)
+    // 2. Lock the handle
+    // 3. Parse the binary data as (u16, u16) pairs
+    // 4. Return a static reference (resource handles are never purged if locked)
+    //
+    // TODO: Implement actual resource loading once we have Handle support
+    static EMPTY: [(u16, u16); 0] = [];
+    &EMPTY
+}
+
+/// Find the 1-based string index for a given hash.
+///
+/// This function is called by `p_rsrc!` macro-generated code to convert
+/// a compile-time string hash into a runtime 1-based STR# index.
+///
+/// Uses binary search on the sorted lookup table for O(log n) lookup.
+///
+/// # Returns
+///
+/// The 1-based index into STR# 32000, or 0 if the hash is not found.
+/// A return value of 0 indicates a hash collision or missing string,
+/// and `GetIndString` will return an empty string.
+#[inline]
+pub fn lookup_shared_string(hash: u16) -> i16 {
+    // Safety: We only read/write LOOKUP_TABLE in single-threaded Classic Mac OS
+    // and the write only happens once during initialization.
+    let table = unsafe {
+        let ptr = core::ptr::addr_of_mut!(LOOKUP_TABLE);
+        match (*ptr).as_ref() {
+            Some(t) => *t,
+            None => {
+                let t = init_lookup_table();
+                *ptr = Some(t);
+                t
+            }
+        }
+    };
+
+    // Binary search for hash
+    match table.binary_search_by_key(&hash, |&(h, _)| h) {
+        Ok(i) => table[i].1 as i16,
+        Err(_) => 0, // Not found - return invalid index
+    }
+}

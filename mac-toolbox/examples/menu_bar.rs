@@ -1,10 +1,10 @@
 //! Menu bar example - demonstrates menus with exhaustive compile-time matching.
 //!
 //! This example shows how to:
-//! 1. Define menu resources using `#[menu]` attribute macros
-//! 2. Use `#[menu_bar]` for unified menu selection with exhaustive matching
+//! 1. Define menu resources using `#[menu_rsrc]` attribute macros
+//! 2. Use `#[menu_bar_rsrc]` for unified menu selection with exhaustive matching
 //! 3. Handle menu selection with compile-time guaranteed exhaustiveness
-//! 4. Display an About dialog using DLOG/DITL resources
+//! 4. Display an About dialog using `#[modal_dialog_rsrc]`
 //!
 //! Build: just build-example menu_bar
 //! Deploy: just release menu_bar
@@ -21,12 +21,12 @@ use mac_toolbox_macros::mac_main;
 use mac_toolbox_rsrc::*;
 
 // ============================================================================
-// Menu Definitions - Using #[menu] attribute macro
+// Menu Definitions - Using #[menu_rsrc] attribute macro
 // ============================================================================
 
 /// Apple menu (ID 128) - the  menu on the left
 /// The #[separator] attribute adds a separator BEFORE the variant.
-#[menu(id = 128, title = "\x14")]
+#[menu_rsrc(id = 128, title = "\x14")]
 pub enum AppleMenu {
     #[item("About Menu Demo...")]
     About,
@@ -36,7 +36,7 @@ pub enum AppleMenu {
 }
 
 /// File menu (ID 129)
-#[menu(id = 129, title = "File")]
+#[menu_rsrc(id = 129, title = "File")]
 pub enum FileMenu {
     #[item("New", cmd = 'N')]
     New,
@@ -51,7 +51,7 @@ pub enum FileMenu {
 }
 
 /// Edit menu (ID 130)
-#[menu(id = 130, title = "Edit")]
+#[menu_rsrc(id = 130, title = "Edit")]
 pub enum EditMenu {
     #[item("Undo", cmd = 'Z')]
     Undo,
@@ -75,10 +75,10 @@ pub enum EditMenu {
 
 /// Unified menu selection enum.
 ///
-/// The `#[menu_bar]` macro generates:
+/// The `#[menu_bar_rsrc]` macro generates:
 /// - `FromRawMenuSelection` impl for converting raw selections
 /// - `setup_menu_bar()` function to load and install all menus
-#[menu_bar]
+#[menu_bar_rsrc]
 pub enum MenuSelection {
     Apple(AppleMenu),
     File(FileMenu),
@@ -91,11 +91,11 @@ pub enum MenuSelection {
 
 /// About dialog with typed items for exhaustive pattern matching.
 ///
-/// The `#[modal_dialog]` macro generates:
+/// The `#[modal_dialog_rsrc]` macro generates:
 /// - DLOG resource (id = 256)
 /// - DITL resource (id = 256)
 /// - `DialogItems` impl for the enum
-#[modal_dialog(
+#[modal_dialog_rsrc(
     id = 256,
     bounds = [100, 180, 241, 460],
     title = "About Menu Bar Demo",

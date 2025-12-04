@@ -274,7 +274,7 @@ pub fn pen_normal() {
 // ============================================================================
 //
 // These free functions operate on the current graphics port.
-// For safer, more explicit drawing, prefer using GraphicsPort methods:
+// For safer, more explicit drawing, prefer using GraphicsPen methods:
 //
 //     let port = ctx.set_port(window);
 //     port.frame_rect(&bounds);
@@ -283,7 +283,7 @@ pub fn pen_normal() {
 
 /// Draw the outline of a rectangle on the current port.
 ///
-/// **Note:** Prefer using [`GraphicsPort::frame_rect`](crate::quickdraw::GraphicsPort::frame_rect)
+/// **Note:** Prefer using [`GraphicsPen::frame_rect`](crate::quickdraw::GraphicsPen::frame_rect)
 /// for explicit port management.
 #[inline]
 pub fn frame_rect(r: &Rect) {
@@ -292,7 +292,7 @@ pub fn frame_rect(r: &Rect) {
 
 /// Paint a rectangle with the current pen pattern on the current port.
 ///
-/// **Note:** Prefer using [`GraphicsPort::paint_rect`](crate::quickdraw::GraphicsPort::paint_rect)
+/// **Note:** Prefer using [`GraphicsPen::paint_rect`](crate::quickdraw::GraphicsPen::paint_rect)
 /// for explicit port management.
 #[inline]
 pub fn paint_rect(r: &Rect) {
@@ -301,7 +301,7 @@ pub fn paint_rect(r: &Rect) {
 
 /// Erase a rectangle (fill with background pattern) on the current port.
 ///
-/// **Note:** Prefer using [`GraphicsPort::erase_rect`](crate::quickdraw::GraphicsPort::erase_rect)
+/// **Note:** Prefer using [`GraphicsPen::erase_rect`](crate::quickdraw::GraphicsPen::erase_rect)
 /// for explicit port management.
 #[inline]
 pub fn erase_rect(r: &Rect) {
@@ -314,7 +314,7 @@ pub fn erase_rect(r: &Rect) {
 
 /// Draw the outline of an oval inscribed in the given rectangle on the current port.
 ///
-/// **Note:** Prefer using [`GraphicsPort::frame_oval`](crate::quickdraw::GraphicsPort::frame_oval)
+/// **Note:** Prefer using [`GraphicsPen::frame_oval`](crate::quickdraw::GraphicsPen::frame_oval)
 /// for explicit port management.
 #[inline]
 pub fn frame_oval(r: &Rect) {
@@ -323,7 +323,7 @@ pub fn frame_oval(r: &Rect) {
 
 /// Paint an oval with the current pen pattern on the current port.
 ///
-/// **Note:** Prefer using [`GraphicsPort::paint_oval`](crate::quickdraw::GraphicsPort::paint_oval)
+/// **Note:** Prefer using [`GraphicsPen::paint_oval`](crate::quickdraw::GraphicsPen::paint_oval)
 /// for explicit port management.
 #[inline]
 pub fn paint_oval(r: &Rect) {
@@ -332,7 +332,7 @@ pub fn paint_oval(r: &Rect) {
 
 /// Erase an oval (fill with background pattern) on the current port.
 ///
-/// **Note:** Prefer using [`GraphicsPort::erase_oval`](crate::quickdraw::GraphicsPort::erase_oval)
+/// **Note:** Prefer using [`GraphicsPen::erase_oval`](crate::quickdraw::GraphicsPen::erase_oval)
 /// for explicit port management.
 #[inline]
 pub fn erase_oval(r: &Rect) {
@@ -341,7 +341,7 @@ pub fn erase_oval(r: &Rect) {
 
 /// Invert the pixels in an oval on the current port.
 ///
-/// **Note:** Prefer using [`GraphicsPort::invert_oval`](crate::quickdraw::GraphicsPort::invert_oval)
+/// **Note:** Prefer using [`GraphicsPen::invert_oval`](crate::quickdraw::GraphicsPen::invert_oval)
 /// for explicit port management.
 #[inline]
 pub fn invert_oval(r: &Rect) {

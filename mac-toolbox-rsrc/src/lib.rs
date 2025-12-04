@@ -54,13 +54,54 @@ pub mod types;
 
 // Re-export proc macros
 pub use mac_toolbox_rsrc_macros::resource;
-/// Re-export the `#[menu]` attribute macro for defining menus from enums.
+
+/// Define a menu resource from an enum with exhaustive matching.
+///
+/// This is the recommended way to define menus. Each variant represents a menu item,
+/// and separators are added using the `#[separator]` attribute.
+pub use mac_toolbox_rsrc_macros::menu as menu_rsrc;
+
+/// Define a unified menu bar selection enum for exhaustive matching.
+///
+/// Wraps multiple menu enums into a single selection type for compile-time
+/// exhaustive pattern matching over all menu items.
+pub use mac_toolbox_rsrc_macros::menu_bar as menu_bar_rsrc;
+
+/// Define typed dialog items from an enum.
+///
+/// Maps dialog item numbers to enum variants for type-safe dialog handling.
+pub use mac_toolbox_rsrc_macros::dialog_items as dialog_items_rsrc;
+
+/// Define a complete modal dialog with typed items.
+///
+/// Generates both DLOG/DITL resources and the typed enum for exhaustive matching.
+pub use mac_toolbox_rsrc_macros::modal_dialog as modal_dialog_rsrc;
+
+/// Define a complete alert with typed button responses.
+///
+/// Generates ALRT/DITL resources and provides exhaustive matching over button responses.
+pub use mac_toolbox_rsrc_macros::alert as alert_rsrc;
+
+/// Define a typed string list with runtime loading from STR# resource.
+///
+/// Strings are stored in the resource fork and loaded via `GetIndString` at runtime.
+/// Only the resource ID and indices are compiled into the binary.
+pub use mac_toolbox_rsrc_macros::string_list as string_list_rsrc;
+
+/// Define window templates from WIND resources.
+///
+/// Each enum variant represents a window template with its bounds, title, and proc type.
+/// Windows are created at runtime via `GetNewWindow`/`GetNewCWindow`.
+pub use mac_toolbox_rsrc_macros::window as window_rsrc;
+
+// Legacy aliases for backwards compatibility
+#[doc(hidden)]
 pub use mac_toolbox_rsrc_macros::menu;
-/// Re-export the `#[menu_bar]` attribute macro for unified menu selection.
+#[doc(hidden)]
 pub use mac_toolbox_rsrc_macros::menu_bar;
-/// Re-export the `#[dialog_items]` attribute macro for typed dialog items.
+#[doc(hidden)]
 pub use mac_toolbox_rsrc_macros::dialog_items;
-/// Re-export the `#[modal_dialog]` attribute macro for complete dialog definitions.
+#[doc(hidden)]
 pub use mac_toolbox_rsrc_macros::modal_dialog;
 
 // Re-export types for convenient use
@@ -73,7 +114,7 @@ pub use types::*;
 
 /// Create a menu resource definition (legacy API).
 ///
-/// **Note**: For new code, prefer the `#[menu]` attribute macro instead,
+/// **Note**: For new code, prefer the `#[menu_rsrc]` attribute macro instead,
 /// which provides exhaustive matching via Rust's pattern matching.
 ///
 /// # Example (Legacy API)
@@ -93,7 +134,7 @@ pub use types::*;
 /// # New API
 ///
 /// ```rust,ignore
-/// #[menu(id = 129, title = "File")]
+/// #[menu_rsrc(id = 129, title = "File")]
 /// pub enum FileMenu {
 ///     #[item("New", cmd = 'N')]
 ///     New,
@@ -226,7 +267,7 @@ macro_rules! separator {
 
 /// Create a menu bar resource (legacy API).
 ///
-/// **Note**: For new code, prefer the `#[menu_bar]` attribute macro instead,
+/// **Note**: For new code, prefer the `#[menu_bar_rsrc]` attribute macro instead,
 /// which provides exhaustive matching via Rust's pattern matching.
 ///
 /// # Example

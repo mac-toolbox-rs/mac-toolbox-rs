@@ -413,8 +413,18 @@ pub fn process_menu_enum(attr: MenuAttr, item: ItemEnum) -> syn::Result<TokenStr
         quote! { #[derive(Debug, Clone, Copy, PartialEq, Eq)] }
     };
 
+    // Check if enum already has repr attribute
+    let has_repr = attrs.iter().any(|a| a.path().is_ident("repr"));
+    let repr_attr = if has_repr {
+        quote! {}
+    } else {
+        // Use i16 to match Classic Mac OS resource ID types and save memory
+        quote! { #[repr(i16)] }
+    };
+
     Ok(quote! {
         #derive_attr
+        #repr_attr
         #(#attrs)*
         #vis enum #enum_name {
             #(#variants),*
@@ -449,13 +459,25 @@ pub fn process_menu_enum(attr: MenuAttr, item: ItemEnum) -> syn::Result<TokenStr
 }
 
 /// Convert a CamelCase name to SCREAMING_SNAKE_CASE.
-fn to_screaming_snake_case(s: &str) -> String {
+pub fn to_screaming_snake_case(s: &str) -> String {
     let mut result = String::new();
     for (i, c) in s.chars().enumerate() {
         if c.is_uppercase() && i > 0 {
             result.push('_');
         }
         result.push(c.to_ascii_uppercase());
+    }
+    result
+}
+
+/// Convert a CamelCase name to snake_case.
+pub fn to_snake_case(s: &str) -> String {
+    let mut result = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if c.is_uppercase() && i > 0 {
+            result.push('_');
+        }
+        result.push(c.to_ascii_lowercase());
     }
     result
 }

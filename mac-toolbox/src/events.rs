@@ -1006,7 +1006,7 @@ impl EventRecord {
 // ============================================================================
 
 /// Window part codes returned by [`find_window`].
-mod window_part_code {
+pub mod window_part_code {
     /// Click on desktop (not in any window).
     pub const IN_DESK: i16 = 0;
     /// Click in menu bar.
@@ -1161,7 +1161,19 @@ impl WindowPart {
                     DefaultBehaviorResult::None
                 }
             }
-            // Other cases (Desktop, MenuBar, Grow, Zoom, etc.) - do nothing
+            Self::ZoomIn(window) => {
+                if window.track_box(mouse.location(), window_part_code::IN_ZOOM_IN) {
+                    window.zoom(window_part_code::IN_ZOOM_IN, true);
+                }
+                DefaultBehaviorResult::None
+            }
+            Self::ZoomOut(window) => {
+                if window.track_box(mouse.location(), window_part_code::IN_ZOOM_OUT) {
+                    window.zoom(window_part_code::IN_ZOOM_OUT, true);
+                }
+                DefaultBehaviorResult::None
+            }
+            // Other cases (Desktop, MenuBar, Grow, etc.) - do nothing
             _ => DefaultBehaviorResult::None,
         }
     }

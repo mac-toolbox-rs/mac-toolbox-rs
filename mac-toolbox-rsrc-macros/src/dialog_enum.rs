@@ -140,8 +140,18 @@ pub fn process_dialog_enum(attr: DialogAttr, item: ItemEnum) -> syn::Result<Toke
         quote! { #[derive(Debug, Clone, Copy, PartialEq, Eq)] }
     };
 
+    // Check if enum already has repr attribute
+    let has_repr = attrs.iter().any(|a| a.path().is_ident("repr"));
+    let repr_attr = if has_repr {
+        quote! {}
+    } else {
+        // Use i16 to match Classic Mac OS resource ID types and save memory
+        quote! { #[repr(i16)] }
+    };
+
     Ok(quote! {
         #derive_attr
+        #repr_attr
         #(#attrs)*
         #vis enum #enum_name {
             #(#variants),*

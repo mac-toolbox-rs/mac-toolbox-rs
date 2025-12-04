@@ -7,10 +7,10 @@
 //! # Port Types
 //!
 //! There are two kinds of graphics ports:
-//! - [`GraphicsPort`]: Color port from a [`Window`](crate::windows::Window) (Color QuickDraw, the default)
-//! - [`BWGraphicsPort`]: Black-and-white port from a [`BWWindow`](crate::windows::BWWindow) (legacy)
+//! - [`GraphicsPen`]: Color port from a [`Window`](crate::windows::Window) (Color QuickDraw, the default)
+//! - [`BWGraphicsPen`]: Black-and-white port from a [`BWWindow`](crate::windows::BWWindow) (legacy)
 //!
-//! Color-specific APIs like `rgb_fore_color()` are only available on [`GraphicsPort`].
+//! Color-specific APIs like `rgb_fore_color()` are only available on [`GraphicsPen`].
 //!
 //! # Port Exclusivity
 //!
@@ -29,7 +29,7 @@
 //! let window = app.new_window(&bounds, p!("Demo"), true);
 //!
 //! // Get exclusive drawing access - qd() borrows &mut app
-//! let port = app.set_port(&window);  // GraphicsPort
+//! let port = app.set_port(&window);  // GraphicsPen
 //! port.rgb_fore_color(&RGBColor::RED);
 //! port.paint_oval(&bounds.to_local());
 //! // port dropped here, app is no longer borrowed
@@ -42,28 +42,28 @@ use crate::sys;
 use core::marker::PhantomData;
 
 // ============================================================================
-// BWGraphicsPort (legacy black-and-white)
+// BWGraphicsPen (legacy black-and-white)
 // ============================================================================
 
-/// A black-and-white graphics port context for QuickDraw drawing operations (legacy).
+/// A black-and-white graphics port pen for QuickDraw drawing operations (legacy).
 ///
 /// This type is returned by [`MacApp::set_bw_port`](crate::app::MacApp::set_bw_port)
 /// when called with a [`BWWindow`](crate::windows::BWWindow) and provides standard
 /// QuickDraw drawing methods.
 ///
-/// For most Mac OS 8/9 applications, use [`GraphicsPort`] with a
+/// For most Mac OS 8/9 applications, use [`GraphicsPen`] with a
 /// [`Window`](crate::windows::Window) instead for Color QuickDraw support.
 ///
 /// # Lifetime
 ///
 /// The lifetime parameter ties the port to the `MacApp` that created it,
 /// ensuring only one port exists at a time.
-pub struct BWGraphicsPort<'a> {
+pub struct BWGraphicsPen<'a> {
     _marker: PhantomData<&'a ()>,
 }
 
-impl<'a> BWGraphicsPort<'a> {
-    /// Create a new black-and-white BWGraphicsPort.
+impl<'a> BWGraphicsPen<'a> {
+    /// Create a new black-and-white BWGraphicsPen.
     ///
     /// # Safety
     ///
@@ -77,10 +77,10 @@ impl<'a> BWGraphicsPort<'a> {
 }
 
 // ============================================================================
-// GraphicsPort (Color QuickDraw)
+// GraphicsPen (Color QuickDraw)
 // ============================================================================
 
-/// A color graphics port context for Color QuickDraw drawing operations.
+/// A color graphics port pen for Color QuickDraw drawing operations.
 ///
 /// This type is returned by [`MacApp::set_port`](crate::app::MacApp::set_port)
 /// when called with a [`Window`](crate::windows::Window) and provides
@@ -106,12 +106,12 @@ impl<'a> BWGraphicsPort<'a> {
 /// port.rgb_fore_color(&RGBColor::RED);
 /// port.paint_oval(&bounds.to_local());
 /// ```
-pub struct GraphicsPort<'a> {
+pub struct GraphicsPen<'a> {
     _marker: PhantomData<&'a ()>,
 }
 
-impl<'a> GraphicsPort<'a> {
-    /// Create a new color GraphicsPort.
+impl<'a> GraphicsPen<'a> {
+    /// Create a new color GraphicsPen.
     ///
     /// # Safety
     ///
@@ -278,7 +278,13 @@ macro_rules! impl_common_port_ops {
 
             /// Fill a round rectangle with the specified pattern.
             #[inline]
-            pub fn fill_round_rect(&self, r: &Rect, oval_width: i16, oval_height: i16, pat: &Pattern) {
+            pub fn fill_round_rect(
+                &self,
+                r: &Rect,
+                oval_width: i16,
+                oval_height: i16,
+                pat: &Pattern,
+            ) {
                 unsafe { sys::FillRoundRect(r.as_ptr(), oval_width, oval_height, pat.as_ptr()) }
             }
 
@@ -324,14 +330,14 @@ macro_rules! impl_common_port_ops {
 }
 
 // Apply the macro to both port types
-impl_common_port_ops!(BWGraphicsPort<'a>);
-impl_common_port_ops!(GraphicsPort<'a>);
+impl_common_port_ops!(BWGraphicsPen<'a>);
+impl_common_port_ops!(GraphicsPen<'a>);
 
 // ============================================================================
-// Color QuickDraw operations (only available on GraphicsPort)
+// Color QuickDraw operations (only available on GraphicsPen)
 // ============================================================================
 
-impl<'a> GraphicsPort<'a> {
+impl<'a> GraphicsPen<'a> {
     /// Set the foreground color for subsequent drawing.
     ///
     /// This is only available on color graphics ports (from [`Window`](crate::windows::Window)).

@@ -39,7 +39,7 @@
 //! ```
 
 use crate::menus::{FromRawMenuSelection, MenuBar, RawMenuSelection};
-use crate::quickdraw::port::{BWGraphicsPort, GraphicsPort};
+use crate::quickdraw::port::{BWGraphicsPen, GraphicsPen};
 use crate::quickdraw::{init_graf, qd_globals_mut_ptr, qd_rand_seed_ptr, Point, QuickDraw, Rect};
 use crate::strings::pstr;
 use crate::sys;
@@ -769,6 +769,53 @@ impl EventContext {
         BWWindow::new(bounds, title, true, proc_id::DOCUMENT_PROC, go_away)
     }
 
+    /// Create a new window from a typed window template.
+    ///
+    /// This loads the WIND resource for the given template and creates
+    /// a color window. Returns `None` if the window could not be created.
+    ///
+    /// # Example
+    ///
+    /// ```rust,ignore
+    /// use mac_toolbox::windows::WindowTemplate;
+    /// use mac_toolbox_rsrc::*;
+    ///
+    /// #[window_rsrc(base_id = 128)]
+    /// enum AppWindows {
+    ///     #[wind(bounds = [50, 50, 350, 500], title = "Main")]
+    ///     Main,
+    ///     #[wind(bounds = [100, 100, 200, 300], title = "Tools", proc = NoGrowDoc)]
+    ///     Palette,
+    /// }
+    ///
+    /// // In your Application impl:
+    /// fn started(&mut self, ctx: &mut EventContext) {
+    ///     if let Some(window) = ctx.new_window_from_template(AppWindows::Main) {
+    ///         window.show();
+    ///         self.main_window = Some(window);
+    ///     }
+    /// }
+    /// ```
+    #[inline]
+    pub fn new_window_from_template<T: crate::windows::WindowTemplate>(
+        &self,
+        template: T,
+    ) -> Option<Window> {
+        template.create()
+    }
+
+    /// Create a new black-and-white window from a typed window template.
+    ///
+    /// This loads the WIND resource for the given template and creates
+    /// a legacy B&W window. Returns `None` if the window could not be created.
+    #[inline]
+    pub fn new_bw_window_from_template<T: crate::windows::WindowTemplate>(
+        &self,
+        template: T,
+    ) -> Option<BWWindow> {
+        template.create_bw()
+    }
+
     // ========================================================================
     // Window Operations
     // ========================================================================
@@ -835,40 +882,94 @@ impl EventContext {
         crate::dialogs::modal_dialog_typed::<T>()
     }
 
-    /// Show a note alert (information icon).
+    /// Show a typed alert with exhaustive matching.
     ///
-    /// Use for informational messages that don't indicate a problem.
-    /// Returns the item number that was clicked (1-based).
+    /// The alert is defined by a type implementing [`AlertItems`], which
+    /// specifies the ALRT resource ID and maps item numbers to enum variants.
+    ///
+    /// Returns `Some(variant)` for recognized item clicks, `None` if an
+    /// unrecognized item was clicked.
+    ///
+    /// # Example
+    ///
+    /// ```rust,ignore
+    /// #[alert_rsrc(
+    ///     id = 128,
+    ///     bounds = [100, 150, 200, 400],
+    ///     items = [static_text(bounds = [10, 50, 60, 240], "Save changes?")]
+    /// )]
+    /// enum SaveAlert {
+    ///     #[button(bounds = [70, 20, 90, 80], text = "Save")]
+    ///     Save,
+    ///     #[button(bounds = [70, 90, 90, 160], text = "Don't Save")]
+    ///     DontSave,
+    ///     #[button(bounds = [70, 170, 90, 240], text = "Cancel")]
+    ///     Cancel,
+    /// }
+    ///
+    /// // Show the alert with type-safe result
+    /// match ctx.alert::<SaveAlert>() {
+    ///     Some(SaveAlert::Save) => { /* save and continue */ }
+    ///     Some(SaveAlert::DontSave) => { /* discard and continue */ }
+    ///     Some(SaveAlert::Cancel) => { /* cancel operation */ }
+    ///     None => { /* unexpected item */ }
+    /// }
+    /// ```
     #[inline]
-    pub fn note_alert(
-        &mut self,
-        alert_id: mac_toolbox_rsrc::id::ResourceId<mac_toolbox_rsrc::id::Alert>,
-    ) -> i16 {
-        crate::dialogs::note_alert(alert_id)
+    pub fn alert<T: crate::dialogs::AlertItems>(&mut self) -> Option<T> {
+        crate::dialogs::alert_typed::<T>()
     }
 
-    /// Show a caution alert (warning icon).
+    /// Show a typed note alert (information icon) with exhaustive matching.
     ///
-    /// Use to warn the user about a potentially dangerous action.
-    /// Returns the item number that was clicked (1-based).
+    /// Like [`alert`](Self::alert) but displays the note (information) icon.
+    ///
+    /// # Example
+    ///
+    /// ```rust,ignore
+    /// match ctx.note_alert::<InfoAlert>() {
+    ///     Some(InfoAlert::Ok) => { /* acknowledged */ }
+    ///     None => { /* unexpected item */ }
+    /// }
+    /// ```
     #[inline]
-    pub fn caution_alert(
-        &mut self,
-        alert_id: mac_toolbox_rsrc::id::ResourceId<mac_toolbox_rsrc::id::Alert>,
-    ) -> i16 {
-        crate::dialogs::caution_alert(alert_id)
+    pub fn note_alert<T: crate::dialogs::AlertItems>(&mut self) -> Option<T> {
+        crate::dialogs::note_alert_typed::<T>()
     }
 
-    /// Show a stop alert (error icon).
+    /// Show a typed caution alert (warning icon) with exhaustive matching.
     ///
-    /// Use to indicate a serious problem or error condition.
-    /// Returns the item number that was clicked (1-based).
+    /// Like [`alert`](Self::alert) but displays the caution (warning) icon.
+    ///
+    /// # Example
+    ///
+    /// ```rust,ignore
+    /// match ctx.caution_alert::<WarningAlert>() {
+    ///     Some(WarningAlert::Proceed) => { /* continue with action */ }
+    ///     Some(WarningAlert::Cancel) => { /* cancel action */ }
+    ///     None => { /* unexpected item */ }
+    /// }
+    /// ```
     #[inline]
-    pub fn stop_alert(
-        &mut self,
-        alert_id: mac_toolbox_rsrc::id::ResourceId<mac_toolbox_rsrc::id::Alert>,
-    ) -> i16 {
-        crate::dialogs::stop_alert(alert_id)
+    pub fn caution_alert<T: crate::dialogs::AlertItems>(&mut self) -> Option<T> {
+        crate::dialogs::caution_alert_typed::<T>()
+    }
+
+    /// Show a typed stop alert (error icon) with exhaustive matching.
+    ///
+    /// Like [`alert`](Self::alert) but displays the stop (error) icon.
+    ///
+    /// # Example
+    ///
+    /// ```rust,ignore
+    /// match ctx.stop_alert::<ErrorAlert>() {
+    ///     Some(ErrorAlert::Ok) => { /* error acknowledged */ }
+    ///     None => { /* unexpected item */ }
+    /// }
+    /// ```
+    #[inline]
+    pub fn stop_alert<T: crate::dialogs::AlertItems>(&mut self) -> Option<T> {
+        crate::dialogs::stop_alert_typed::<T>()
     }
 
     // ========================================================================
@@ -929,8 +1030,8 @@ impl EventContext {
     /// Accepts any type implementing [`AsWindow`](crate::windows::AsWindow), including
     /// both owned [`Window`](crate::windows::Window) and borrowed [`WindowRef`](crate::windows::WindowRef).
     ///
-    /// The returned [`GraphicsPort`] provides both standard QuickDraw methods
-    /// and color-specific operations like [`rgb_fore_color`](GraphicsPort::rgb_fore_color).
+    /// The returned [`GraphicsPen`] provides both standard QuickDraw methods
+    /// and color-specific operations like [`rgb_fore_color`](GraphicsPen::rgb_fore_color).
     ///
     /// # Example
     ///
@@ -946,9 +1047,9 @@ impl EventContext {
     /// });
     /// ```
     #[inline]
-    pub fn set_port(&mut self, window: impl crate::windows::AsWindow) -> GraphicsPort<'_> {
+    pub fn set_port(&mut self, window: impl crate::windows::AsWindow) -> GraphicsPen<'_> {
         window.as_window().set_port_internal();
-        unsafe { GraphicsPort::new() }
+        unsafe { GraphicsPen::new() }
     }
 
     /// Set a black-and-white window as the current graphics port and return a port for drawing (legacy).
@@ -961,9 +1062,9 @@ impl EventContext {
     /// For most Mac OS 8/9 applications, use [`set_port`](Self::set_port) with a
     /// [`Window`](crate::windows::Window) instead for Color QuickDraw support.
     #[inline]
-    pub fn set_bw_port(&mut self, window: impl crate::windows::AsBWWindow) -> BWGraphicsPort<'_> {
+    pub fn set_bw_port(&mut self, window: impl crate::windows::AsBWWindow) -> BWGraphicsPen<'_> {
         window.as_bw_window().set_port_internal();
-        unsafe { BWGraphicsPort::new() }
+        unsafe { BWGraphicsPen::new() }
     }
 }
 
@@ -1185,8 +1286,8 @@ impl<State: WindowsInitialized> MacApp<State> {
     /// Accepts any type implementing [`AsWindow`](crate::windows::AsWindow), including
     /// both owned [`Window`](crate::windows::Window) and borrowed [`WindowRef`](crate::windows::WindowRef).
     ///
-    /// The returned [`GraphicsPort`] provides both standard QuickDraw methods
-    /// and color-specific operations like [`rgb_fore_color`](GraphicsPort::rgb_fore_color).
+    /// The returned [`GraphicsPen`] provides both standard QuickDraw methods
+    /// and color-specific operations like [`rgb_fore_color`](GraphicsPen::rgb_fore_color).
     ///
     /// # Example
     ///
@@ -1201,9 +1302,9 @@ impl<State: WindowsInitialized> MacApp<State> {
     /// // port is dropped here, releasing the borrow on app
     /// ```
     #[inline]
-    pub fn set_port(&mut self, window: impl AsWindow) -> GraphicsPort<'_> {
+    pub fn set_port(&mut self, window: impl AsWindow) -> GraphicsPen<'_> {
         window.as_window().set_port_internal();
-        unsafe { GraphicsPort::new() }
+        unsafe { GraphicsPen::new() }
     }
 
     /// Set a black-and-white window as the current graphics port and return a port for drawing (legacy).
@@ -1228,8 +1329,8 @@ impl<State: WindowsInitialized> MacApp<State> {
     /// // port is dropped here, releasing the borrow on app
     /// ```
     #[inline]
-    pub fn set_bw_port(&mut self, window: impl AsBWWindow) -> BWGraphicsPort<'_> {
+    pub fn set_bw_port(&mut self, window: impl AsBWWindow) -> BWGraphicsPen<'_> {
         window.as_bw_window().set_port_internal();
-        unsafe { BWGraphicsPort::new() }
+        unsafe { BWGraphicsPen::new() }
     }
 }

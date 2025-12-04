@@ -9,6 +9,7 @@ use quote::quote;
 use syn::parse::{Parse, ParseStream};
 use syn::{parse_macro_input, Ident, ItemConst, LitInt, Token};
 
+mod alert_enum;
 mod binary_emitter;
 mod dialog_enum;
 mod dialog_full_enum;
@@ -17,6 +18,8 @@ mod menu_enum;
 mod parsers;
 mod registry;
 mod rez_emitter;
+mod string_list_enum;
+mod window_enum;
 
 /// Arguments to the `#[resource]` attribute.
 struct ResourceAttr {
@@ -272,7 +275,7 @@ fn generate_menu_item_lookup(menu_id: i16, expr: &syn::Expr) -> Option<proc_macr
 /// # Syntax
 ///
 /// ```rust,ignore
-/// #[menu(id = 129, title = "File")]
+/// #[menu_rsrc(id = 129, title = "File")]
 /// pub enum FileMenu {
 ///     #[item("New", cmd = 'N')]
 ///     New,
@@ -289,7 +292,7 @@ fn generate_menu_item_lookup(menu_id: i16, expr: &syn::Expr) -> Option<proc_macr
 ///
 /// # Attributes
 ///
-/// - `#[menu(id = N, title = "...")]` - Required. Specifies the menu resource ID and title.
+/// - `#[menu_rsrc(id = N, title = "...")]` - Required. Specifies the menu resource ID and title.
 /// - `#[item("text")]` - Required on each variant. Specifies the menu item text.
 /// - `#[item("text", cmd = 'X')]` - Optional command key equivalent.
 /// - `#[separator]` - Optional. Adds a separator line BEFORE this menu item.
@@ -299,7 +302,7 @@ fn generate_menu_item_lookup(menu_id: i16, expr: &syn::Expr) -> Option<proc_macr
 /// ```rust,ignore
 /// use mac_toolbox_rsrc::*;
 ///
-/// #[menu(id = 128, title = "\x14")]  // Apple logo character
+/// #[menu_rsrc(id = 128, title = "\x14")]  // Apple logo character
 /// pub enum AppleMenu {
 ///     #[item("About MyApp...")]
 ///     About,
@@ -340,7 +343,7 @@ pub fn menu(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// # Syntax
 ///
 /// ```rust,ignore
-/// #[menu_bar]
+/// #[menu_bar_rsrc]
 /// pub enum MenuSelection {
 ///     Apple(AppleMenu),
 ///     File(FileMenu),
@@ -350,7 +353,7 @@ pub fn menu(attr: TokenStream, item: TokenStream) -> TokenStream {
 ///
 /// Each variant must:
 /// - Be a tuple variant with exactly one field
-/// - Wrap a type that was defined with `#[menu]`
+/// - Wrap a type that was defined with `#[menu_rsrc]`
 ///
 /// # Example
 ///
@@ -360,21 +363,21 @@ pub fn menu(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// use mac_toolbox::events::DefaultBehaviorResult;
 /// use mac_toolbox::menus::FromRawMenuSelection;
 ///
-/// // Define menu enums with #[menu]
-/// #[menu(id = 128, title = "\x14")]
+/// // Define menu enums with #[menu_rsrc]
+/// #[menu_rsrc(id = 128, title = "\x14")]
 /// pub enum AppleMenu {
 ///     #[item("About...")]
 ///     About,
 /// }
 ///
-/// #[menu(id = 129, title = "File")]
+/// #[menu_rsrc(id = 129, title = "File")]
 /// pub enum FileMenu {
 ///     #[item("Quit", cmd = 'Q')]
 ///     Quit,
 /// }
 ///
 /// // Define unified selection enum
-/// #[menu_bar]
+/// #[menu_bar_rsrc]
 /// pub enum MenuSelection {
 ///     Apple(AppleMenu),
 ///     File(FileMenu),
@@ -424,7 +427,7 @@ pub fn menu_bar(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// # Syntax
 ///
 /// ```rust,ignore
-/// #[dialog_items(id = 256)]
+/// #[dialog_items_rsrc(id = 256)]
 /// pub enum AboutDialogItem {
 ///     #[button(1)]
 ///     Ok,
@@ -433,7 +436,7 @@ pub fn menu_bar(attr: TokenStream, item: TokenStream) -> TokenStream {
 ///
 /// # Attributes
 ///
-/// - `#[dialog_items(id = N)]` - Required. Specifies the DLOG resource ID.
+/// - `#[dialog_items_rsrc(id = N)]` - Required. Specifies the DLOG resource ID.
 /// - `#[button(N)]` - Required on each variant. Specifies the 1-based item number.
 /// - `#[item(N)]` - Alias for `#[button(N)]` for non-button items.
 ///
@@ -443,13 +446,13 @@ pub fn menu_bar(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// use mac_toolbox_rsrc::*;
 /// use mac_toolbox::dialogs::DialogItems;
 ///
-/// #[dialog_items(id = 256)]
+/// #[dialog_items_rsrc(id = 256)]
 /// pub enum AboutDialogItem {
 ///     #[button(1)]
 ///     Ok,
 /// }
 ///
-/// #[dialog_items(id = 200)]
+/// #[dialog_items_rsrc(id = 200)]
 /// pub enum SaveDialogItem {
 ///     #[button(1)]
 ///     Save,
@@ -500,7 +503,7 @@ pub fn dialog_items(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// # Syntax
 ///
 /// ```rust,ignore
-/// #[modal_dialog(
+/// #[modal_dialog_rsrc(
 ///     id = 256,
 ///     bounds = [100, 180, 241, 460],
 ///     title = "About My App",
@@ -542,7 +545,7 @@ pub fn dialog_items(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// ```rust,ignore
 /// use mac_toolbox_rsrc::*;
 ///
-/// #[modal_dialog(
+/// #[modal_dialog_rsrc(
 ///     id = 256,
 ///     bounds = [100, 180, 241, 460],
 ///     title = "About Menu Bar Demo",
@@ -570,6 +573,269 @@ pub fn modal_dialog(attr: TokenStream, item: TokenStream) -> TokenStream {
     let item_enum = parse_macro_input!(item as syn::ItemEnum);
 
     match dialog_full_enum::process_dialog_full_enum(attr_args, item_enum) {
+        Ok(tokens) => tokens.into(),
+        Err(e) => e.to_compile_error().into(),
+    }
+}
+
+/// Define a complete modal alert with typed items from an enum.
+///
+/// This attribute macro is similar to [`modal_dialog`] but generates an
+/// ALRT resource instead of a DLOG resource. Alerts are simpler dialogs
+/// typically used for displaying messages with OK/Cancel buttons.
+///
+/// # Generated Code
+///
+/// The macro generates:
+/// 1. DITL (dialog item list) binary resource
+/// 2. ALRT (alert) binary resource
+/// 3. The enum with `Debug`, `Clone`, `Copy`, `PartialEq`, `Eq` derives
+/// 4. An `ALERT_ID` associated constant on the enum
+/// 5. An `AlertItems` impl for converting item numbers to variants
+///
+/// # Syntax
+///
+/// ```rust,ignore
+/// #[alert_rsrc(
+///     id = 128,
+///     bounds = [100, 150, 200, 400],
+///     style = Note,  // Note, Caution, Stop, or Plain
+///     items = [
+///         static_text(bounds = [10, 50, 60, 240], "Save changes before closing?"),
+///     ]
+/// )]
+/// enum SaveAlert {
+///     #[button(bounds = [70, 20, 90, 80], text = "Save")]
+///     Save,
+///     #[button(bounds = [70, 90, 90, 160], text = "Don't Save")]
+///     DontSave,
+///     #[button(bounds = [70, 170, 90, 240], text = "Cancel")]
+///     Cancel,
+/// }
+/// ```
+///
+/// # Attributes
+///
+/// ## On the enum
+/// - `id = N` - Required. The ALRT/DITL resource ID.
+/// - `bounds = [top, left, bottom, right]` - Required. Alert window bounds.
+/// - `style = Style` - Optional. Alert style: `Stop`, `Note`, `Caution`, or `Plain` (default: Note).
+/// - `items = [...]` - Optional. Non-clickable items (static text, icons, etc.).
+///
+/// ## On variants
+/// - `#[button(bounds = [...], text = "...")]` - Required. Defines a button item.
+///
+/// # Example
+///
+/// ```rust,ignore
+/// use mac_toolbox_rsrc::*;
+///
+/// #[alert_rsrc(
+///     id = 128,
+///     bounds = [100, 150, 200, 400],
+///     style = Note,
+///     items = [
+///         static_text(bounds = [10, 50, 60, 240], "Save changes before closing?"),
+///     ]
+/// )]
+/// enum SaveAlert {
+///     #[button(bounds = [70, 20, 90, 80], text = "Save")]
+///     Save,
+///     #[button(bounds = [70, 90, 90, 160], text = "Don't Save")]
+///     DontSave,
+///     #[button(bounds = [70, 170, 90, 240], text = "Cancel")]
+///     Cancel,
+/// }
+///
+/// // Usage via EventContext:
+/// match ctx.note_alert::<SaveAlert>() {
+///     Some(SaveAlert::Save) => { /* save and close */ }
+///     Some(SaveAlert::DontSave) => { /* close without saving */ }
+///     Some(SaveAlert::Cancel) => { /* cancel close */ }
+///     None => { /* unexpected item */ }
+/// }
+/// ```
+#[proc_macro_attribute]
+pub fn alert(attr: TokenStream, item: TokenStream) -> TokenStream {
+    let attr_args = parse_macro_input!(attr as alert_enum::AlertAttr);
+    let item_enum = parse_macro_input!(item as syn::ItemEnum);
+
+    match alert_enum::process_alert_enum(attr_args, item_enum) {
+        Ok(tokens) => tokens.into(),
+        Err(e) => e.to_compile_error().into(),
+    }
+}
+
+/// Define a typed string list from an enum.
+///
+/// This attribute macro transforms an enum into a type-safe interface to a STR# resource.
+/// Each variant represents a string that is stored in the resource fork and loaded at runtime.
+///
+/// **Important**: Strings are NOT embedded in the binary - they are stored in the STR# resource
+/// and loaded via `GetIndString` at runtime. Only the resource ID and string indices are compiled
+/// into the code.
+///
+/// # Generated Code
+///
+/// The macro generates:
+/// 1. STR# (string list) binary resource
+/// 2. The enum with `Debug`, `Clone`, `Copy`, `PartialEq`, `Eq` derives
+/// 3. `RESOURCE_ID` associated constant
+/// 4. `index(&self) -> i16` method returning 1-based string index
+/// 5. `get_pstr(&self)` method returning optimally-sized buffer based on max string length in enum
+/// 6. `load_into(&self, buf) -> &pstr` method for reusing a buffer
+/// 7. Per-variant `get_X()` methods returning per-string optimized buffers (e.g., `get_file_not_found() -> Pstr15`)
+/// 8. `StringListItem` trait impl
+/// 9. A constant `ENUM_NAME: ResourceId<StringList>`
+///
+/// # Syntax
+///
+/// ```rust,ignore
+/// #[string_list_rsrc(id = 128)]
+/// enum ErrorStrings {
+///     #[string("File not found")]
+///     FileNotFound,
+///     #[string("Permission denied")]
+///     PermissionDenied,
+///     #[string("Disk is full")]
+///     DiskFull,
+/// }
+/// ```
+///
+/// # Attributes
+///
+/// - `id = N` - Required. The STR# resource ID.
+/// - `#[string("text")]` - Required on each variant. The string text.
+///
+/// # Example
+///
+/// ```rust,ignore
+/// use mac_toolbox_rsrc::*;
+/// use mac_toolbox::Pstr255;
+///
+/// #[string_list_rsrc(id = 128)]
+/// enum ErrorStrings {
+///     #[string("File not found")]
+///     FileNotFound,
+///     #[string("Permission denied")]
+///     PermissionDenied,
+/// }
+///
+/// // Load string using optimized per-variant method (smallest buffer)
+/// let msg = ErrorStrings::get_file_not_found();  // Returns Pstr15 (16 bytes)
+/// port.draw_string(&msg);  // Pstr15 derefs to &pstr
+///
+/// // Or use dynamic dispatch for runtime-determined variants (Pstr255)
+/// let variant = ErrorStrings::FileNotFound;
+/// let msg = variant.get_pstr();  // Returns Pstr255 (256 bytes)
+/// port.draw_string(&msg);
+///
+/// // Or reuse a buffer for multiple strings
+/// let mut buf = Pstr255::new();
+/// let msg1 = ErrorStrings::FileNotFound.load_into(&mut buf);
+/// port.draw_string(msg1);
+/// let msg2 = ErrorStrings::PermissionDenied.load_into(&mut buf);
+/// port.draw_string(msg2);
+///
+/// // Get the 1-based index for manual GetIndString calls
+/// let idx = ErrorStrings::FileNotFound.index(); // Returns 1
+/// ```
+#[proc_macro_attribute]
+pub fn string_list(attr: TokenStream, item: TokenStream) -> TokenStream {
+    let attr_args = parse_macro_input!(attr as string_list_enum::StringListAttr);
+    let item_enum = parse_macro_input!(item as syn::ItemEnum);
+
+    match string_list_enum::process_string_list_enum(attr_args, item_enum) {
+        Ok(tokens) => tokens.into(),
+        Err(e) => e.to_compile_error().into(),
+    }
+}
+
+/// Define window templates from an enum.
+///
+/// This attribute macro transforms an enum into a type-safe interface for creating
+/// windows from WIND resources. Each variant represents a window template.
+///
+/// # Generated Code
+///
+/// The macro generates:
+/// 1. WIND (window template) binary resource for each variant
+/// 2. The enum with `Debug`, `Clone`, `Copy`, `PartialEq`, `Eq` derives
+/// 3. `resource_id(&self) -> i16` method returning the WIND resource ID
+/// 4. `WindowTemplate` trait impl with `create()` and `create_bw()` methods
+/// 5. Constants `VARIANT_NAME: ResourceId<Window>` for each variant
+///
+/// # Syntax
+///
+/// ```rust,ignore
+/// #[window_rsrc(base_id = 128)]
+/// enum AppWindows {
+///     #[wind(bounds = [50, 50, 300, 400], title = "Main Window")]
+///     Main,
+///     #[wind(bounds = [100, 100, 250, 350], title = "Settings", proc = NoGrowDoc)]
+///     Settings,
+/// }
+/// ```
+///
+/// # Enum-level Attributes
+///
+/// - `base_id = N` - Optional. Base resource ID; variants get IDs N, N+1, etc.
+///
+/// # Variant Attributes
+///
+/// - `id = N` - Resource ID for this window (overrides base_id).
+/// - `bounds = [top, left, bottom, right]` - Required. Window bounds.
+/// - `title = "..."` - Window title (defaults to variant name).
+/// - `proc = ProcType` or `proc_id = N` - Window proc ID. Symbolic names:
+///   `Document`, `DBox`, `PlainDBox`, `AltDBox`, `NoGrowDoc`, `MovableDBox`,
+///   `ZoomDoc`, `ZoomNoGrow`, `RDoc`. Default: `Document` (0).
+/// - `visible = bool` - Initially visible (default: true).
+/// - `go_away = bool` or `close_box = bool` - Has close box (default: true).
+/// - `ref_con = N` - Reference constant (default: 0).
+///
+/// # Example
+///
+/// ```rust,ignore
+/// use mac_toolbox::windows::WindowTemplate;
+/// use mac_toolbox_rsrc::*;
+///
+/// #[window_rsrc(base_id = 128)]
+/// enum AppWindows {
+///     #[wind(bounds = [50, 50, 350, 500], title = "Document")]
+///     Main,
+///     #[wind(
+///         id = 200,  // Override base_id
+///         bounds = [100, 100, 200, 300],
+///         title = "Preferences",
+///         proc = MovableDBox,
+///         go_away = false
+///     )]
+///     Preferences,
+/// }
+///
+/// // Create a color window from the template (returns owned Window)
+/// if let Some(window) = AppWindows::Main.create() {
+///     window.show();
+///     // window is automatically disposed when dropped
+/// }
+///
+/// // Or create a B&W window (returns owned BWWindow)
+/// if let Some(bw_window) = AppWindows::Main.create_bw() {
+///     bw_window.show();
+/// }
+///
+/// // Access the resource ID
+/// let id = AppWindows::Main.resource_id();  // Returns 128
+///
+/// // Use the generated constants
+/// let main_id: ResourceId<Window> = MAIN;  // = 128
+/// ```
+#[proc_macro_attribute]
+pub fn window(attr: TokenStream, item: TokenStream) -> TokenStream {
+    let attr_args = parse_macro_input!(attr as window_enum::WindowEnumAttr);
+    let item_enum = parse_macro_input!(item as syn::ItemEnum);
+
+    match window_enum::process_window_enum(attr_args, item_enum) {
         Ok(tokens) => tokens.into(),
         Err(e) => e.to_compile_error().into(),
     }

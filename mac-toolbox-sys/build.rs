@@ -264,6 +264,8 @@ fn generate_bindings() {
         .allowlist_function("BitClr")
         .allowlist_function("HiWord")
         .allowlist_function("LoWord")
+        // Text Utilities - String list access
+        .allowlist_function("GetIndString")
         // Allowlist types
         .allowlist_type("OSErr")
         .allowlist_type("OSStatus")
