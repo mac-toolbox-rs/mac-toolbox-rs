@@ -488,6 +488,23 @@ macro_rules! define_pstr_buffer {
             pub const fn capacity(&self) -> usize {
                 $max_len
             }
+
+            /// Sets the string content from a byte slice.
+            ///
+            /// The bytes are copied into the buffer and the length byte is set.
+            /// If the slice is longer than the maximum length, it is truncated.
+            #[inline]
+            pub fn set_from_bytes(&mut self, bytes: &[u8]) {
+                let len = bytes.len().min($max_len);
+                self.data[0] = len as u8;
+                self.data[1..1 + len].copy_from_slice(&bytes[..len]);
+            }
+
+            /// Clears the string, setting its length to zero.
+            #[inline]
+            pub fn clear(&mut self) {
+                self.data[0] = 0;
+            }
         }
 
         impl Default for $name {

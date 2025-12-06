@@ -8,6 +8,11 @@ license = "MIT OR Apache-2.0"
 [lib]
 proc-macro = true
 
+[features]
+default = []
+# Enable panic alert: display a stop alert with panic message before exiting
+panic_alert = []
+
 [dependencies]
 proc-macro2 = "1.0"
 quote = "1.0"

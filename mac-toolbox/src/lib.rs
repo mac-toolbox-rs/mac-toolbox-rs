@@ -147,3 +147,7 @@ pub mod textedit;
 
 // Dialog Manager (placeholder)
 pub mod dialogs;
+
+// Panic alert support (requires panic_alert feature)
+#[cfg(feature = "panic_alert")]
+pub mod panic;

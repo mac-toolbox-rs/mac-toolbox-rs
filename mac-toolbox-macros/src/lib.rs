@@ -14,6 +14,137 @@ use std::fs::{create_dir_all, OpenOptions};
 use std::io::Write;
 use std::path::PathBuf;
 
+// ============================================================================
+// Panic Alert Resources
+// ============================================================================
+
+/// Reserved resource ID for the panic alert.
+const PANIC_ALERT_ID: i16 = 32100;
+
+/// Generate ALRT binary data for the panic handler.
+fn generate_panic_alrt_binary() -> Vec<u8> {
+    let mut data = Vec::with_capacity(12);
+    // Alert dimensions: 360px wide, 130px tall
+    // Position: centered horizontally, 1/3 from top (standard Mac alert position)
+    // On 640x480 screen with 20px menu bar:
+    //   Horizontal: (640 - 360) / 2 = 140
+    //   Vertical: 20 + (460 - 130) / 3 ≈ 130
+    data.extend_from_slice(&100i16.to_be_bytes()); // top
+    data.extend_from_slice(&140i16.to_be_bytes()); // left
+    data.extend_from_slice(&230i16.to_be_bytes()); // bottom (top + 130)
+    data.extend_from_slice(&500i16.to_be_bytes()); // right (left + 360)
+    data.extend_from_slice(&PANIC_ALERT_ID.to_be_bytes()); // DITL ID
+    data.extend_from_slice(&0x5555u16.to_be_bytes()); // Stages: beep + bold button 1
+    data
+}
+
+/// Generate DITL binary data for the panic handler.
+/// Uses ^0 placeholder for the panic message (set via ParamText).
+fn generate_panic_ditl_binary() -> Vec<u8> {
+    let mut data = Vec::new();
+    data.extend_from_slice(&1i16.to_be_bytes()); // 2 items (count - 1)
+
+    // Item 1: OK button (must be first for default)
+    // Centered at bottom of 360x130 dialog
+    data.extend_from_slice(&0i32.to_be_bytes()); // handle placeholder
+    data.extend_from_slice(&95i16.to_be_bytes()); // top
+    data.extend_from_slice(&150i16.to_be_bytes()); // left
+    data.extend_from_slice(&115i16.to_be_bytes()); // bottom
+    data.extend_from_slice(&210i16.to_be_bytes()); // right
+    data.push(4); // ctrlItem + btnCtrl (button)
+    data.push(2); // "OK" length
+    data.extend_from_slice(b"OK");
+
+    // Item 2: Static text with ^0 placeholder (panic message via ParamText)
+    // Leave room for stop icon on left (about 40px), text area is wider
+    data.extend_from_slice(&0i32.to_be_bytes()); // handle placeholder
+    data.extend_from_slice(&10i16.to_be_bytes()); // top
+    data.extend_from_slice(&72i16.to_be_bytes()); // left (after icon)
+    data.extend_from_slice(&80i16.to_be_bytes()); // bottom
+    data.extend_from_slice(&350i16.to_be_bytes()); // right (wider)
+    data.push(0x88); // statText + disabled
+    let msg = b"^0"; // ParamText placeholder
+    data.push(msg.len() as u8);
+    data.extend_from_slice(msg);
+    // Pad to even length if needed (^0 is 2 bytes, already even)
+
+    data
+}
+
+/// Register a resource in the registry file.
+fn register_resource_binary(
+    type_code: &str,
+    id: i16,
+    name: &str,
+    data: &[u8],
+) -> Result<(), String> {
+    let path = match resource_registry_path() {
+        Some(p) => p,
+        None => return Ok(()), // Not in build context
+    };
+
+    if let Some(parent) = path.parent() {
+        let _ = create_dir_all(parent);
+    }
+
+    let base64_data = STANDARD.encode(data);
+    let entry = format!("{}|{}|{}|{}\n", type_code, id, name, base64_data);
+
+    let mut file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .map_err(|e| format!("Failed to open registry file: {}", e))?;
+
+    file.write_all(entry.as_bytes())
+        .map_err(|e| format!("Failed to write to registry: {}", e))?;
+
+    Ok(())
+}
+
+/// Get the resource registry file path.
+fn resource_registry_path() -> Option<PathBuf> {
+    if let Ok(manifest_dir) = std::env::var("CARGO_MANIFEST_DIR") {
+        let mut path = PathBuf::from(&manifest_dir);
+
+        // Walk up to find workspace root
+        loop {
+            let cargo_toml = path.join("Cargo.toml");
+            if cargo_toml.exists() {
+                if let Ok(content) = std::fs::read_to_string(&cargo_toml) {
+                    if content.contains("[workspace]") {
+                        break;
+                    }
+                }
+            }
+            if !path.pop() {
+                path = PathBuf::from(&manifest_dir);
+                break;
+            }
+        }
+
+        let resources_dir = path.join("target").join("resources");
+        let _ = create_dir_all(&resources_dir);
+        return Some(resources_dir.join("mac-toolbox.registry"));
+    }
+    None
+}
+
+/// Register the panic alert resources (called during macro expansion).
+fn register_panic_resources() {
+    // Generate and register ALRT resource
+    let alrt_data = generate_panic_alrt_binary();
+    if let Err(e) = register_resource_binary("ALRT", PANIC_ALERT_ID, "PANIC_ALRT", &alrt_data) {
+        eprintln!("Warning: Failed to register panic ALRT: {}", e);
+    }
+
+    // Generate and register DITL resource
+    let ditl_data = generate_panic_ditl_binary();
+    if let Err(e) = register_resource_binary("DITL", PANIC_ALERT_ID, "PANIC_DITL", &ditl_data) {
+        eprintln!("Warning: Failed to register panic DITL: {}", e);
+    }
+}
+
 /// Check if a return type is a Result type.
 fn is_result_type(ret: &ReturnType) -> bool {
     match ret {
@@ -314,6 +445,45 @@ pub fn mac_main(attr: TokenStream, input: TokenStream) -> TokenStream {
         }
     };
 
+    // Always register panic alert resources - they're small and only used
+    // if the panic_alert feature is enabled at the user crate level.
+    register_panic_resources();
+
+    // Generate panic handler - feature check happens in the GENERATED code,
+    // not at proc-macro compile time. This allows the user's crate features
+    // to control the behavior.
+    let panic_handler = quote! {
+        // Panic handler: The cfg check happens at the user crate's compile time
+        #[cfg(feature = "panic_alert")]
+        #[panic_handler]
+        fn _panic(info: &::core::panic::PanicInfo) -> ! {
+            // Extract location from PanicInfo
+            // Pass raw pointers to avoid any method calls that might allocate
+            // Note: info.message().as_str() doesn't work reliably on this target,
+            // so we skip the message and just show the location
+            if let Some(loc) = info.location() {
+                let file = loc.file();
+                let file_ptr = file.as_ptr();
+                let file_len = file.len();
+                let line = loc.line();
+                let col = loc.column();
+
+                ::mac_toolbox::panic::show_panic_alert_with_location(
+                    file_ptr, file_len,
+                    line, col
+                )
+            } else {
+                ::mac_toolbox::panic::show_panic_alert_with_line(0)
+            }
+        }
+
+        #[cfg(not(feature = "panic_alert"))]
+        #[panic_handler]
+        fn _panic(_: &::core::panic::PanicInfo) -> ! {
+            unsafe { ExitToShell() }
+        }
+    };
+
     let output = quote! {
         extern "C" {
             fn ExitToShell() -> !;
@@ -325,10 +495,7 @@ pub fn mac_main(attr: TokenStream, input: TokenStream) -> TokenStream {
             unsafe { ExitToShell() }
         }
 
-        #[panic_handler]
-        fn _panic(_: &::core::panic::PanicInfo) -> ! {
-            unsafe { ExitToShell() }
-        }
+        #panic_handler
 
         #allocator_code
     };
@@ -361,56 +528,139 @@ const UNICODE_TO_MACROMAN: &[(char, u8)] = &[
     // Non-breaking space
     ('\u{00A0}', 0xCA),
     // Latin characters with diacritics
-    ('¡', 0xC1), ('¢', 0xA2), ('£', 0xA3), ('¥', 0xB4),
-    ('§', 0xA4), ('¨', 0xAC), ('©', 0xA9), ('ª', 0xBB),
-    ('«', 0xC7), ('¬', 0xC2), ('®', 0xA8), ('¯', 0xF8),
-    ('°', 0xA1), ('±', 0xB1), ('´', 0xAB), ('µ', 0xB5),
-    ('¶', 0xA6), ('·', 0xE1), ('¸', 0xFC), ('º', 0xBC),
-    ('»', 0xC8), ('¿', 0xC0),
-    ('À', 0xCB), ('Á', 0xE7), ('Â', 0xE5), ('Ã', 0xCC),
-    ('Ä', 0x80), ('Å', 0x81), ('Æ', 0xAE), ('Ç', 0x82),
-    ('È', 0xE9), ('É', 0x83), ('Ê', 0xE6), ('Ë', 0xE8),
-    ('Ì', 0xED), ('Í', 0xEA), ('Î', 0xEB), ('Ï', 0xEC),
-    ('Ñ', 0x84), ('Ò', 0xF1), ('Ó', 0xEE), ('Ô', 0xEF),
-    ('Õ', 0xCD), ('Ö', 0x85), ('Ø', 0xAF), ('Ù', 0xF4),
-    ('Ú', 0xF2), ('Û', 0xF3), ('Ü', 0x86),
+    ('¡', 0xC1),
+    ('¢', 0xA2),
+    ('£', 0xA3),
+    ('¥', 0xB4),
+    ('§', 0xA4),
+    ('¨', 0xAC),
+    ('©', 0xA9),
+    ('ª', 0xBB),
+    ('«', 0xC7),
+    ('¬', 0xC2),
+    ('®', 0xA8),
+    ('¯', 0xF8),
+    ('°', 0xA1),
+    ('±', 0xB1),
+    ('´', 0xAB),
+    ('µ', 0xB5),
+    ('¶', 0xA6),
+    ('·', 0xE1),
+    ('¸', 0xFC),
+    ('º', 0xBC),
+    ('»', 0xC8),
+    ('¿', 0xC0),
+    ('À', 0xCB),
+    ('Á', 0xE7),
+    ('Â', 0xE5),
+    ('Ã', 0xCC),
+    ('Ä', 0x80),
+    ('Å', 0x81),
+    ('Æ', 0xAE),
+    ('Ç', 0x82),
+    ('È', 0xE9),
+    ('É', 0x83),
+    ('Ê', 0xE6),
+    ('Ë', 0xE8),
+    ('Ì', 0xED),
+    ('Í', 0xEA),
+    ('Î', 0xEB),
+    ('Ï', 0xEC),
+    ('Ñ', 0x84),
+    ('Ò', 0xF1),
+    ('Ó', 0xEE),
+    ('Ô', 0xEF),
+    ('Õ', 0xCD),
+    ('Ö', 0x85),
+    ('Ø', 0xAF),
+    ('Ù', 0xF4),
+    ('Ú', 0xF2),
+    ('Û', 0xF3),
+    ('Ü', 0x86),
     ('ß', 0xA7),
-    ('à', 0x88), ('á', 0x87), ('â', 0x89), ('ã', 0x8B),
-    ('ä', 0x8A), ('å', 0x8C), ('æ', 0xBE), ('ç', 0x8D),
-    ('è', 0x8F), ('é', 0x8E), ('ê', 0x90), ('ë', 0x91),
-    ('ì', 0x93), ('í', 0x92), ('î', 0x94), ('ï', 0x95),
-    ('ñ', 0x96), ('ò', 0x98), ('ó', 0x97), ('ô', 0x99),
-    ('õ', 0x9B), ('ö', 0x9A), ('÷', 0xD6), ('ø', 0xBF),
-    ('ù', 0x9D), ('ú', 0x9C), ('û', 0x9E), ('ü', 0x9F),
+    ('à', 0x88),
+    ('á', 0x87),
+    ('â', 0x89),
+    ('ã', 0x8B),
+    ('ä', 0x8A),
+    ('å', 0x8C),
+    ('æ', 0xBE),
+    ('ç', 0x8D),
+    ('è', 0x8F),
+    ('é', 0x8E),
+    ('ê', 0x90),
+    ('ë', 0x91),
+    ('ì', 0x93),
+    ('í', 0x92),
+    ('î', 0x94),
+    ('ï', 0x95),
+    ('ñ', 0x96),
+    ('ò', 0x98),
+    ('ó', 0x97),
+    ('ô', 0x99),
+    ('õ', 0x9B),
+    ('ö', 0x9A),
+    ('÷', 0xD6),
+    ('ø', 0xBF),
+    ('ù', 0x9D),
+    ('ú', 0x9C),
+    ('û', 0x9E),
+    ('ü', 0x9F),
     ('ÿ', 0xD8),
     ('Ÿ', 0xD9),
     // Latin Extended-A
-    ('Œ', 0xCE), ('œ', 0xCF),
+    ('Œ', 0xCE),
+    ('œ', 0xCF),
     // Latin Extended-B
     ('ƒ', 0xC4),
     // Spacing Modifier Letters
-    ('ˆ', 0xF6), ('˘', 0xF9), ('˙', 0xFA), ('˚', 0xFB),
-    ('˛', 0xFE), ('˜', 0xF7), ('˝', 0xFD),
+    ('ˆ', 0xF6),
+    ('˘', 0xF9),
+    ('˙', 0xFA),
+    ('˚', 0xFB),
+    ('˛', 0xFE),
+    ('˜', 0xF7),
+    ('˝', 0xFD),
     // Greek
-    ('π', 0xB9), ('Ω', 0xBD),
+    ('π', 0xB9),
+    ('Ω', 0xBD),
     // General Punctuation
-    ('–', 0xD0), ('—', 0xD1),
-    ('\u{2018}', 0xD4), ('\u{2019}', 0xD5), ('‚', 0xE2),
-    ('"', 0xD2), ('"', 0xD3), ('„', 0xE3),
-    ('†', 0xA0), ('‡', 0xE0), ('•', 0xA5),
-    ('…', 0xC9), ('‰', 0xE4), ('‹', 0xDC), ('›', 0xDD),
+    ('–', 0xD0),
+    ('—', 0xD1),
+    ('\u{2018}', 0xD4),
+    ('\u{2019}', 0xD5),
+    ('‚', 0xE2),
+    ('"', 0xD2),
+    ('"', 0xD3),
+    ('„', 0xE3),
+    ('†', 0xA0),
+    ('‡', 0xE0),
+    ('•', 0xA5),
+    ('…', 0xC9),
+    ('‰', 0xE4),
+    ('‹', 0xDC),
+    ('›', 0xDD),
     // Currency
     ('€', 0xDB),
     // Letterlike Symbols
     ('™', 0xAA),
     // Mathematical Operators
-    ('∂', 0xB6), ('∆', 0xC6), ('∏', 0xB8), ('∑', 0xB7),
-    ('√', 0xC3), ('∞', 0xB0), ('∫', 0xBA),
-    ('≈', 0xC5), ('≠', 0xAD), ('≤', 0xB2), ('≥', 0xB3),
+    ('∂', 0xB6),
+    ('∆', 0xC6),
+    ('∏', 0xB8),
+    ('∑', 0xB7),
+    ('√', 0xC3),
+    ('∞', 0xB0),
+    ('∫', 0xBA),
+    ('≈', 0xC5),
+    ('≠', 0xAD),
+    ('≤', 0xB2),
+    ('≥', 0xB3),
     // Geometric Shapes
     ('◊', 0xD7),
     // Ligatures
-    ('\u{FB01}', 0xDE), ('\u{FB02}', 0xDF),
+    ('\u{FB01}', 0xDE),
+    ('\u{FB02}', 0xDF),
     // Apple logo (Private Use Area)
     ('\u{F8FF}', 0xF0),
     // Dotless i

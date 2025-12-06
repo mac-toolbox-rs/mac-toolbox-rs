@@ -16,6 +16,8 @@ utf8 = []
 # Enable the global allocator for use with the `alloc` crate (Vec, Box, String, etc.)
 # This is off by default; prefer handle-based types (HVec, StringHandle, etc.) instead.
 alloc = []
+# Enable panic alert: display a stop alert with panic message before exiting
+panic_alert = ["mac-toolbox-macros/panic_alert"]
 
 [dependencies]
 mac-toolbox-sys = { path = "../mac-toolbox-sys" }
@@ -45,3 +47,7 @@ name = "pstr_test"
 
 [[example]]
 name = "menu_bar"
+
+[[example]]
+name = "panic_test"
+required-features = ["panic_alert"]
