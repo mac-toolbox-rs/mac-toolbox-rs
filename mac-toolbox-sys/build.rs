@@ -8,7 +8,17 @@ fn generate_bindings() {
     use std::env;
     use std::path::PathBuf;
 
-    let llvm_root = env::var("LLVM_ROOT").unwrap_or_else(|_| "../llvm-project".to_string());
+    // Resolve LLVM_ROOT relative to the workspace root (parent of mac-toolbox-sys)
+    let llvm_root = env::var("LLVM_ROOT").unwrap_or_else(|_| {
+        let manifest_dir = env::var("CARGO_MANIFEST_DIR").unwrap();
+        let workspace_root = PathBuf::from(&manifest_dir).parent().unwrap().to_path_buf();
+        workspace_root
+            .parent()
+            .unwrap()
+            .join("llvm-project")
+            .to_string_lossy()
+            .to_string()
+    });
 
     let cincludes = format!(
         "{}/macos-classic/Interfaces&Libraries/Interfaces/CIncludes",

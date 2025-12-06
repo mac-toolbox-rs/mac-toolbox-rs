@@ -45,7 +45,12 @@ pub fn show_panic_alert_with_line(line: u32) -> ! {
     unsafe {
         // Initialize Toolbox managers needed for alerts
         static mut QD_GLOBALS: [u8; 206] = [0; 206];
-        InitGraf(core::ptr::addr_of_mut!(QD_GLOBALS).cast::<u8>().add(206).cast());
+        InitGraf(
+            core::ptr::addr_of_mut!(QD_GLOBALS)
+                .cast::<u8>()
+                .add(206)
+                .cast(),
+        );
         InitFonts();
         InitWindows();
         InitMenus();
@@ -101,12 +106,7 @@ pub fn show_panic_alert_with_line(line: u32) -> ! {
         *buf = (14 + digit_count) as u8;
 
         // Set the message text (^0 placeholder)
-        ParamText(
-            buf,
-            EMPTY.as_ptr(),
-            EMPTY.as_ptr(),
-            EMPTY.as_ptr(),
-        );
+        ParamText(buf, EMPTY.as_ptr(), EMPTY.as_ptr(), EMPTY.as_ptr());
 
         // Show stop alert with the stop icon
         StopAlert(PANIC_ALERT_ID, core::ptr::null_mut());
@@ -148,7 +148,12 @@ pub fn show_panic_alert_with_location(
     unsafe {
         // Initialize Toolbox managers needed for alerts
         static mut QD_GLOBALS: [u8; 206] = [0; 206];
-        InitGraf(core::ptr::addr_of_mut!(QD_GLOBALS).cast::<u8>().add(206).cast());
+        InitGraf(
+            core::ptr::addr_of_mut!(QD_GLOBALS)
+                .cast::<u8>()
+                .add(206)
+                .cast(),
+        );
         InitFonts();
         InitWindows();
         InitMenus();
@@ -240,12 +245,7 @@ pub fn show_panic_alert_with_location(
         *buf = (pos - 1) as u8;
 
         // Set the message text (^0 placeholder)
-        ParamText(
-            buf,
-            EMPTY.as_ptr(),
-            EMPTY.as_ptr(),
-            EMPTY.as_ptr(),
-        );
+        ParamText(buf, EMPTY.as_ptr(), EMPTY.as_ptr(), EMPTY.as_ptr());
 
         // Show stop alert with the stop icon
         StopAlert(PANIC_ALERT_ID, core::ptr::null_mut());

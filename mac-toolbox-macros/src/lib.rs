@@ -21,20 +21,24 @@ use std::path::PathBuf;
 /// Reserved resource ID for the panic alert.
 const PANIC_ALERT_ID: i16 = 32100;
 
+/// Position constant for AlertPositionMainScreen.
+/// Matches `mac_toolbox_rsrc::DialogPosition::AlertPositionMainScreen`.
+const ALERT_POSITION_MAIN_SCREEN: u16 = 0x300A;
+
 /// Generate ALRT binary data for the panic handler.
 fn generate_panic_alrt_binary() -> Vec<u8> {
-    let mut data = Vec::with_capacity(12);
+    let mut data = Vec::with_capacity(14);
     // Alert dimensions: 360px wide, 130px tall
-    // Position: centered horizontally, 1/3 from top (standard Mac alert position)
-    // On 640x480 screen with 20px menu bar:
-    //   Horizontal: (640 - 360) / 2 = 140
-    //   Vertical: 20 + (460 - 130) / 3 ≈ 130
-    data.extend_from_slice(&100i16.to_be_bytes()); // top
-    data.extend_from_slice(&140i16.to_be_bytes()); // left
-    data.extend_from_slice(&230i16.to_be_bytes()); // bottom (top + 130)
-    data.extend_from_slice(&500i16.to_be_bytes()); // right (left + 360)
+    // Position at 0,0 - we'll use auto-positioning via extended ALRT format.
+    // The extended format adds 2 bytes for positioning code after the standard 12 bytes.
+    data.extend_from_slice(&0i16.to_be_bytes()); // top
+    data.extend_from_slice(&0i16.to_be_bytes()); // left
+    data.extend_from_slice(&130i16.to_be_bytes()); // bottom (height)
+    data.extend_from_slice(&360i16.to_be_bytes()); // right (width)
     data.extend_from_slice(&PANIC_ALERT_ID.to_be_bytes()); // DITL ID
     data.extend_from_slice(&0x5555u16.to_be_bytes()); // Stages: beep + bold button 1
+    // Extended ALRT: positioning code (System 7+)
+    data.extend_from_slice(&ALERT_POSITION_MAIN_SCREEN.to_be_bytes());
     data
 }
 

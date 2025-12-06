@@ -108,6 +108,49 @@ pub use mac_toolbox_rsrc_macros::modal_dialog;
 pub use id::*;
 pub use types::*;
 
+/// Dialog/Alert positioning constants for System 7+.
+///
+/// These are appended as a 2-byte extension to ALRT/DLOG resources to enable
+/// automatic positioning by the Dialog Manager. When using auto-positioning,
+/// the bounds rectangle specifies dimensions only (top/left are ignored).
+///
+/// # Resource Format
+///
+/// For ALRT resources (extended format is 14 bytes instead of 12):
+/// - Standard ALRT: 12 bytes (bounds, DITL ID, stages)
+/// - Extended ALRT: 14 bytes (standard + 2-byte position code)
+///
+/// For DLOG resources:
+/// - Position code is appended after the title Pascal string
+///
+/// # Example
+///
+/// ```rust,ignore
+/// #[alert_rsrc(
+///     id = 128,
+///     bounds = [0, 0, 130, 360],  // Height and width only
+///     style = Stop,
+///     position = AlertPositionMainScreen,
+/// )]
+/// enum MyAlert { ... }
+/// ```
+#[repr(u16)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DialogPosition {
+    /// Use explicit rectangle coordinates from the resource (no auto-centering).
+    NoAutoCenter = 0x0000,
+    /// Standard alert position: centered horizontally, 1/5 from top of main screen.
+    /// This is the recommended position for alerts.
+    #[default]
+    AlertPositionMainScreen = 0x300A,
+    /// Center both horizontally and vertically on main screen.
+    CenterMainScreen = 0x280A,
+    /// Position over the frontmost window.
+    AlertPositionParentWindow = 0xB00A,
+    /// Position on whichever screen contains the frontmost window.
+    AlertPositionParentWindowScreen = 0x700A,
+}
+
 // ============================================================================
 // Declarative Macros
 // ============================================================================

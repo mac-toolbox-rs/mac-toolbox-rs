@@ -28,13 +28,32 @@ pub enum AlertStyle {
     Plain,
 }
 
+/// Dialog/Alert positioning constants for System 7+.
+/// Mirrors the enum in mac-toolbox-rsrc for use at compile time.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum DialogPosition {
+    /// Use explicit rectangle coordinates from the resource.
+    NoAutoCenter = 0x0000,
+    /// Standard alert position: centered horizontally, 1/5 from top.
+    #[default]
+    AlertPositionMainScreen = 0x300A,
+    /// Center both horizontally and vertically on main screen.
+    CenterMainScreen = 0x280A,
+    /// Position over the frontmost window.
+    AlertPositionParentWindow = 0xB00A,
+    /// Position on whichever screen contains the frontmost window.
+    AlertPositionParentWindowScreen = 0x700A,
+}
+
 /// Arguments to the `#[alert]` attribute.
 ///
-/// Example: `#[alert(id = 128, bounds = [100, 150, 200, 400], style = Note)]`
+/// Example: `#[alert(id = 128, bounds = [100, 150, 200, 400], style = Note, position = AlertPositionMainScreen)]`
 pub struct AlertAttr {
     pub id: i16,
     pub bounds: [i16; 4],
     pub style: AlertStyle,
+    /// Positioning for System 7+ auto-centering
+    pub position: DialogPosition,
     /// Non-clickable items defined in the attribute
     pub items: Vec<DialogItemDef>,
 }
@@ -44,6 +63,7 @@ impl Parse for AlertAttr {
         let mut id = None;
         let mut bounds = None;
         let mut style = AlertStyle::Note;
+        let mut position = DialogPosition::AlertPositionMainScreen;
         let mut items = Vec::new();
 
         while !input.is_empty() {
@@ -76,6 +96,28 @@ impl Parse for AlertAttr {
                         }
                     };
                 }
+                "position" => {
+                    let pos_ident: Ident = input.parse()?;
+                    position = match pos_ident.to_string().as_str() {
+                        "NoAutoCenter" => DialogPosition::NoAutoCenter,
+                        "AlertPositionMainScreen" => DialogPosition::AlertPositionMainScreen,
+                        "CenterMainScreen" => DialogPosition::CenterMainScreen,
+                        "AlertPositionParentWindow" => DialogPosition::AlertPositionParentWindow,
+                        "AlertPositionParentWindowScreen" => {
+                            DialogPosition::AlertPositionParentWindowScreen
+                        }
+                        other => {
+                            return Err(syn::Error::new_spanned(
+                                pos_ident,
+                                format!(
+                                    "Unknown position: {}. Expected NoAutoCenter, AlertPositionMainScreen, \
+                                     CenterMainScreen, AlertPositionParentWindow, or AlertPositionParentWindowScreen",
+                                    other
+                                ),
+                            ));
+                        }
+                    };
+                }
                 "items" => {
                     items = parse_items_array(input)?;
                 }
@@ -96,6 +138,7 @@ impl Parse for AlertAttr {
             id: id.ok_or_else(|| input.error("Missing 'id' attribute"))?,
             bounds: bounds.ok_or_else(|| input.error("Missing 'bounds' attribute"))?,
             style,
+            position,
             items,
         })
     }
@@ -313,14 +356,15 @@ fn generate_ditl_binary(buttons: &[ParsedButton], extra_items: &[DialogItemDef])
     data
 }
 
-/// Generate ALRT binary data.
+/// Generate ALRT binary data (extended format with positioning).
 ///
-/// ALRT resource format (12 bytes):
+/// Extended ALRT resource format (14 bytes):
 /// - Bounds rectangle (8 bytes): top, left, bottom, right
 /// - DITL resource ID (2 bytes)
 /// - Stages (2 bytes): defines button behavior for multiple displays
+/// - Position code (2 bytes): System 7+ auto-positioning (extended format)
 fn generate_alrt_binary(attr: &AlertAttr) -> Vec<u8> {
-    let mut data = Vec::new();
+    let mut data = Vec::with_capacity(14);
 
     // Bounds (8 bytes)
     data.extend_from_slice(&attr.bounds[0].to_be_bytes()); // top
@@ -349,6 +393,9 @@ fn generate_alrt_binary(attr: &AlertAttr) -> Vec<u8> {
         AlertStyle::Note | AlertStyle::Caution | AlertStyle::Plain => 0x4444,
     };
     data.extend_from_slice(&stages.to_be_bytes());
+
+    // Extended ALRT: positioning code (System 7+)
+    data.extend_from_slice(&(attr.position as u16).to_be_bytes());
 
     data
 }

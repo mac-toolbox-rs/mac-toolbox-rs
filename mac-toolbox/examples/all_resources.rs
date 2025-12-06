@@ -200,8 +200,9 @@ enum AboutDialog {
 /// - `AlertItems` impl for exhaustive matching
 #[alert_rsrc(
     id = 129,
-    bounds = [100, 120, 220, 480],
+    bounds = [0, 0, 120, 360],
     style = Caution,
+    position = AlertPositionMainScreen,
     items = [
         static_text(bounds = [10, 60, 70, 350], "Do you want to save changes before closing?"),
     ]
@@ -218,8 +219,9 @@ enum SaveChangesAlert {
 /// Error display alert - shows runtime-loaded error strings.
 #[alert_rsrc(
     id = 130,
-    bounds = [100, 120, 220, 440],
+    bounds = [0, 0, 120, 320],
     style = Stop,
+    position = AlertPositionMainScreen,
     items = [
         static_text(bounds = [10, 60, 70, 310], "An error occurred while loading the string resource."),
     ]
@@ -485,9 +487,7 @@ impl Application<MenuSelection> for ResourceApp {
 
     fn key_down(&mut self, event: KeyEvent, _ctx: &mut EventContext) {
         // Quit on Escape or Cmd+Q
-        if event.is_escape()
-            || (event.modifiers().command() && event.char_code() == b'q')
-        {
+        if event.is_escape() || (event.modifiers().command() && event.char_code() == b'q') {
             self.running = false;
         }
     }

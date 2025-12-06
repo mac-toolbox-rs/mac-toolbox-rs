@@ -348,6 +348,41 @@ fn extract_bool_field(expr: &Expr, field_name: &str) -> Option<bool> {
     None
 }
 
+/// Extract a dialog position field, returning the u16 position code.
+///
+/// Supports both ident (e.g., `AlertPositionMainScreen`) and path syntax
+/// (e.g., `DialogPosition::AlertPositionMainScreen`).
+fn extract_position_field(expr: &Expr, field_name: &str) -> Option<u16> {
+    if let Expr::Struct(s) = expr {
+        for field in &s.fields {
+            if let syn::Member::Named(ident) = &field.member {
+                if ident == field_name {
+                    // Handle path expressions like `DialogPosition::AlertPositionMainScreen`
+                    if let Expr::Path(path) = &field.expr {
+                        // Get the last segment (the actual position name)
+                        if let Some(seg) = path.path.segments.last() {
+                            return position_name_to_code(&seg.ident.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Convert a position constant name to its u16 code.
+fn position_name_to_code(name: &str) -> Option<u16> {
+    match name {
+        "NoAutoCenter" => Some(0x0000),
+        "AlertPositionMainScreen" => Some(0x300A),
+        "CenterMainScreen" => Some(0x280A),
+        "AlertPositionParentWindow" => Some(0xB00A),
+        "AlertPositionParentWindowScreen" => Some(0x700A),
+        _ => None,
+    }
+}
+
 /// Convert a Unicode character to MacRoman encoding.
 fn char_to_macroman(c: char) -> Option<u8> {
     let code = c as u32;
@@ -1099,6 +1134,9 @@ fn generate_dlog_binary(expr: &Expr) -> Result<Vec<u8>, String> {
         Err(e) if e.contains("not found in registry") => return Err(e),
         Err(_) => extract_int_field(expr, "ditl_id")?,
     } as i16;
+    // Optional position field for System 7+ auto-positioning
+    // Default: CenterMainScreen (0x280A)
+    let position = extract_position_field(expr, "position").unwrap_or(0x280A);
 
     let mut data = Vec::new();
 
@@ -1128,6 +1166,9 @@ fn generate_dlog_binary(expr: &Expr) -> Result<Vec<u8>, String> {
     data.push(title_bytes.len() as u8);
     data.extend_from_slice(&title_bytes);
 
+    // Extended DLOG: positioning code (System 7+)
+    data.extend_from_slice(&position.to_be_bytes());
+
     Ok(data)
 }
 
@@ -1140,8 +1181,11 @@ fn generate_alrt_binary(expr: &Expr) -> Result<Vec<u8>, String> {
         Err(e) if e.contains("not found in registry") => return Err(e),
         Err(_) => extract_int_field(expr, "ditl_id")?,
     } as i16;
+    // Optional position field for System 7+ auto-positioning
+    // Default: AlertPositionMainScreen (0x300A)
+    let position = extract_position_field(expr, "position").unwrap_or(0x300A);
 
-    let mut data = Vec::new();
+    let mut data = Vec::with_capacity(14);
 
     // Bounds
     data.extend_from_slice(&bounds.0.to_be_bytes());
@@ -1152,8 +1196,11 @@ fn generate_alrt_binary(expr: &Expr) -> Result<Vec<u8>, String> {
     // DITL ID
     data.extend_from_slice(&ditl_id.to_be_bytes());
 
-    // Stages (default: 0x5555)
+    // Stages (default: 0x5555 - beep on all stages)
     data.extend_from_slice(&0x5555u16.to_be_bytes());
+
+    // Extended ALRT: positioning code (System 7+)
+    data.extend_from_slice(&position.to_be_bytes());
 
     Ok(data)
 }

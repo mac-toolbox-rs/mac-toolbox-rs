@@ -9,13 +9,30 @@
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::parse::{Parse, ParseStream};
-use syn::{Attribute, Expr, Ident, ItemEnum, LitInt, LitStr, Meta, Token};
+use syn::{Attribute, Ident, ItemEnum, LitInt, LitStr, Meta, Token};
 
 use crate::registry;
 
+/// Dialog/Alert positioning constants for System 7+.
+/// Mirrors the enum in mac-toolbox-rsrc for use at compile time.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum DialogPosition {
+    /// Use explicit rectangle coordinates from the resource.
+    NoAutoCenter = 0x0000,
+    /// Standard alert position: centered horizontally, 1/5 from top.
+    #[default]
+    AlertPositionMainScreen = 0x300A,
+    /// Center both horizontally and vertically on main screen.
+    CenterMainScreen = 0x280A,
+    /// Position over the frontmost window.
+    AlertPositionParentWindow = 0xB00A,
+    /// Position on whichever screen contains the frontmost window.
+    AlertPositionParentWindowScreen = 0x700A,
+}
+
 /// Arguments to the `#[dialog]` attribute.
 ///
-/// Example: `#[dialog(id = 256, bounds = [100, 180, 241, 460], title = "About")]`
+/// Example: `#[dialog(id = 256, bounds = [100, 180, 241, 460], title = "About", position = CenterMainScreen)]`
 pub struct DialogFullAttr {
     pub id: i16,
     pub bounds: [i16; 4],
@@ -23,6 +40,8 @@ pub struct DialogFullAttr {
     pub proc_id: i16,
     pub visible: bool,
     pub go_away: bool,
+    /// Positioning for System 7+ auto-centering
+    pub position: DialogPosition,
     /// Non-clickable items defined in the attribute
     pub items: Vec<DialogItemDef>,
 }
@@ -52,6 +71,7 @@ impl Parse for DialogFullAttr {
         let mut proc_id = 1i16; // Default: dBoxProc
         let mut visible = true;
         let mut go_away = false;
+        let mut position = DialogPosition::CenterMainScreen;
         let mut items = Vec::new();
 
         while !input.is_empty() {
@@ -82,6 +102,28 @@ impl Parse for DialogFullAttr {
                     let lit: syn::LitBool = input.parse()?;
                     go_away = lit.value();
                 }
+                "position" => {
+                    let pos_ident: Ident = input.parse()?;
+                    position = match pos_ident.to_string().as_str() {
+                        "NoAutoCenter" => DialogPosition::NoAutoCenter,
+                        "AlertPositionMainScreen" => DialogPosition::AlertPositionMainScreen,
+                        "CenterMainScreen" => DialogPosition::CenterMainScreen,
+                        "AlertPositionParentWindow" => DialogPosition::AlertPositionParentWindow,
+                        "AlertPositionParentWindowScreen" => {
+                            DialogPosition::AlertPositionParentWindowScreen
+                        }
+                        other => {
+                            return Err(syn::Error::new_spanned(
+                                pos_ident,
+                                format!(
+                                    "Unknown position: {}. Expected NoAutoCenter, AlertPositionMainScreen, \
+                                     CenterMainScreen, AlertPositionParentWindow, or AlertPositionParentWindowScreen",
+                                    other
+                                ),
+                            ));
+                        }
+                    };
+                }
                 "items" => {
                     items = parse_items_array(input)?;
                 }
@@ -105,6 +147,7 @@ impl Parse for DialogFullAttr {
             proc_id,
             visible,
             go_away,
+            position,
             items,
         })
     }
@@ -318,7 +361,17 @@ fn generate_ditl_binary(buttons: &[ParsedButton], extra_items: &[DialogItemDef])
     data
 }
 
-/// Generate DLOG binary data.
+/// Generate DLOG binary data (extended format with positioning).
+///
+/// Extended DLOG resource format:
+/// - Bounds rectangle (8 bytes)
+/// - procID (2 bytes)
+/// - visible (2 bytes)
+/// - goAwayFlag (2 bytes)
+/// - refCon (4 bytes)
+/// - DITL ID (2 bytes)
+/// - Title (Pascal string)
+/// - Position code (2 bytes): System 7+ auto-positioning (extended format)
 fn generate_dlog_binary(attr: &DialogFullAttr) -> Vec<u8> {
     let mut data = Vec::new();
 
@@ -347,6 +400,10 @@ fn generate_dlog_binary(attr: &DialogFullAttr) -> Vec<u8> {
     let title_bytes = attr.title.as_bytes();
     data.push(title_bytes.len() as u8);
     data.extend_from_slice(title_bytes);
+
+    // Extended DLOG: positioning code (System 7+)
+    // Appended after title for extended format
+    data.extend_from_slice(&(attr.position as u16).to_be_bytes());
 
     data
 }

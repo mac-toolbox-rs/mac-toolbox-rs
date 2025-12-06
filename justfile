@@ -51,8 +51,9 @@ regenerate-bindings:
 
 # Build an example
 # Usage: just build-example beep_test
-build-example name:
-    cargo build --package mac-toolbox --example {{name}} --release --target powerpc-unknown-macos9
+# Usage: just build-example panic_test panic_alert
+build-example name features="":
+    cargo build --package mac-toolbox --example {{name}} --release --target powerpc-unknown-macos9 {{ if features != "" { "--features=" + features } else { "" } }}
     @echo "✓ Built target/powerpc-unknown-macos9/release/examples/{{name}}"
 
 # Build all examples
