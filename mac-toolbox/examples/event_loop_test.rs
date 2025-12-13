@@ -13,18 +13,18 @@
 
 use mac_toolbox::app::MacApp;
 use mac_toolbox::events::{
-    event_kind, event_mask, find_window, wait_next_event, EventRecord, WindowPart,
+    event_kind, event_mask, find_window, wait_next_event, Event, EventRecord, WindowPart,
 };
 use mac_toolbox::p;
 use mac_toolbox::quickdraw::{erase_rect, frame_rect, Rect};
 use mac_toolbox::sound::sys_beep;
-use mac_toolbox::windows::WindowRef;
+use mac_toolbox::windows::WindowHandle;
 use mac_toolbox_macros::mac_main;
 
 #[mac_main]
 fn main() {
     // Initialize all managers using MacApp
-    let mut app = MacApp::new().init_all();
+    let app = MacApp::new().init_all();
 
     // Get screen bounds for drag limits
     let screen_bounds = app.qd().screen_bounds();
@@ -33,11 +33,17 @@ fn main() {
     // Drag bounds - leave room for menu bar (about 20 pixels)
     let drag_bounds = Rect::new(20, 4, screen_bounds.bottom() - 4, screen_bounds.right() - 4);
 
-    // Create a simple window with close box
-    let window = app.new_window(&wind_rect, p!("Event Loop Test - Drag Me!"), true);
+    // Convert to EventContext for window operations
+    let mut ctx = app.into_context();
+
+    // Create a simple window with close box - store in Option for ownership
+    let mut main_window: Option<WindowHandle> = Some(
+        ctx.create_window(&wind_rect, p!("Event Loop Test - Drag Me!"), true).unwrap()
+    );
+    main_window.as_ref().unwrap().show();
 
     // Set up the graphics port and draw initial content
-    let port = app.set_port(&window);
+    let port = ctx.set_port(main_window.as_ref().unwrap());
     let content = wind_rect.to_local();
     port.erase_rect(&content);
 
@@ -69,21 +75,21 @@ fn main() {
                         // Menu bar click - beep once
                         sys_beep(5);
                     }
-                    WindowPart::Content(window) => {
+                    WindowPart::Content(id) => {
                         // Content area click
-                        window.select();
+                        id.select();
                     }
-                    WindowPart::Drag(window) => {
+                    WindowPart::Drag(id) => {
                         // Drag region (title bar) - drag the window
-                        window.drag(event.where_(), &drag_bounds);
+                        id.drag(event.where_(), &drag_bounds);
                     }
-                    WindowPart::GoAway(window) => {
+                    WindowPart::GoAway(id) => {
                         // Close box - track and close if confirmed
-                        if window.track_go_away(event.where_()) {
+                        if id.track_go_away(event.where_()) {
                             running = false;
                         }
                     }
-                    WindowPart::Grow(_window) => {
+                    WindowPart::Grow(_id) => {
                         // Grow box - beep for now
                         sys_beep(5);
                     }
@@ -109,12 +115,13 @@ fn main() {
                 }
             }
             event_kind::UPDATE_EVT => {
-                // Window needs redrawing
-                let update_window = WindowRef::from_ptr(event.window());
-                update_window.begin_update();
-                erase_rect(&content);
-                frame_rect(&inner);
-                update_window.end_update();
+                // Window needs redrawing - use parsed event to get WindowId
+                if let Event::Update(id) = event.parse() {
+                    id.begin_update();
+                    erase_rect(&content);
+                    frame_rect(&inner);
+                    id.end_update();
+                }
             }
             event_kind::ACTIVATE_EVT => {
                 // Window activated/deactivated
@@ -127,5 +134,8 @@ fn main() {
         }
     }
 
-    // window is automatically disposed when it goes out of scope
+    // Explicitly close the window (consumes the handle)
+    if let Some(handle) = main_window.take() {
+        ctx.close_window(handle);
+    }
 }

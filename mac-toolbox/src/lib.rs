@@ -104,9 +104,6 @@ pub use strings::{pstr, Pstr15, Pstr255, Pstr27, Pstr31, Pstr32, Pstr63};
 // Re-export the p! macro for creating Pascal string literals
 pub use mac_toolbox_macros::p;
 
-// Re-export the p_rsrc! macro for creating resource-loaded Pascal strings
-pub use mac_toolbox_macros::p_rsrc;
-
 // Sound toolbox functions
 pub mod sound;
 

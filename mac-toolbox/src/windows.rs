@@ -4,39 +4,56 @@
 //!
 //! # Window Types
 //!
-//! There are two pairs of window types, distinguished by ownership:
+//! This module uses a Handle + Id pattern for lifetime safety:
 //!
-//! ## Owned Windows (auto-dispose on drop)
-//! - [`Window`]: Owned color window (Color QuickDraw, the default for Mac OS 8/9)
-//! - [`BWWindow`]: Owned black-and-white window (legacy)
-//!
-//! ## Borrowed Window References (do NOT dispose)
-//! - [`WindowRef`]: Non-owning reference from events like `Update` or `find_window`
+//! - [`WindowHandle`]: Non-Copy ownership token, consumed when closing
+//! - [`WindowId`]: Copy identifier from events, for comparison only
+//! - [`OwnedBWWindow`]: Owned black-and-white window (legacy, RAII)
 //! - [`BWWindowRef`]: Non-owning black-and-white window reference (legacy)
+//!
+//! # Lifetime Safety
+//!
+//! The pattern ensures compile-time safety against use-after-close:
+//!
+//! ```rust,ignore
+//! // Create window - returns non-Copy WindowHandle
+//! let handle = ctx.create_window(&bounds, p!("Test"), true).unwrap();
+//! handle.show();
+//!
+//! // Events return WindowId for comparison
+//! match event.parse() {
+//!     Event::Update(id) => {
+//!         if self.main_window == id {  // Compare handle to id
+//!             self.draw_main(&mut ctx);
+//!         }
+//!     }
+//!     _ => {}
+//! }
+//!
+//! // Closing consumes the handle - can't use it after!
+//! ctx.close_window(handle);  // handle is moved
+//! // handle.show();  // ERROR: use of moved value
+//! ```
 //!
 //! # Example
 //!
 //! ```rust,ignore
-//! use mac_toolbox::{MacApp, p};
+//! use mac_toolbox::app::{MacApp, EventContext};
+//! use mac_toolbox::p;
 //! use mac_toolbox::quickdraw::Rect;
 //!
-//! let mut app = MacApp::new().init_all();
-//! let bounds = app.qd().screen_bounds().inset_by(50, 50);
+//! struct MyApp {
+//!     main_window: Option<WindowHandle>,
+//! }
 //!
-//! // Create an owned window - automatically disposed when dropped
-//! let window = app.new_window(&bounds, p!("My Window"), true);
-//!
-//! // In event handling, you get WindowRef (borrowed, not owned)
-//! app.run_with(1, |event, ctx| {
-//!     if let Event::Update(window_ref) = event {
-//!         // window_ref is a WindowRef - do NOT dispose it
-//!         window_ref.begin_update();
-//!         // ... draw ...
-//!         window_ref.end_update();
+//! impl MyApp {
+//!     fn close_requested(&mut self, id: WindowId, ctx: &mut EventContext) {
+//!         if self.main_window == id {
+//!             // Take the handle out of Option and close it
+//!             ctx.close_window(self.main_window.take().unwrap());
+//!         }
 //!     }
-//!     ControlFlow::Continue
-//! });
-//! // `window` is automatically disposed here when it goes out of scope
+//! }
 //! ```
 
 use crate::quickdraw::Rect;
@@ -45,39 +62,35 @@ use crate::sys;
 use core::ptr;
 
 // ============================================================================
-// AsWindow trait - unified interface for window types
+// Window trait - unified interface for window types
 // ============================================================================
 
-/// Trait for types that can provide a (color) window reference.
+/// Trait for types that can provide window operations.
 ///
-/// This trait is implemented by both owned windows ([`Window`])
-/// and borrowed references ([`WindowRef`]), allowing APIs
-/// to accept any window type uniformly.
+/// This trait is implemented by [`WindowHandle`] and [`WindowId`],
+/// allowing APIs to accept any window type uniformly.
 ///
 /// # Example
 ///
 /// ```rust,ignore
-/// fn draw_to_window(window: impl AsWindow, ctx: &mut EventContext) {
+/// fn draw_to_window(window: &impl Window, ctx: &mut EventContext) {
 ///     let port = ctx.set_port(window);
 ///     port.frame_rect(&bounds);
 /// }
 ///
-/// // Works with both owned and borrowed windows
-/// draw_to_window(&my_owned_window, ctx);
-/// draw_to_window(window_ref_from_event, ctx);
+/// // Works with handles and ids
+/// draw_to_window(&handle, ctx);
+/// draw_to_window(&id, ctx);
 /// ```
-pub trait AsWindow {
-    /// Get the underlying window reference.
-    fn as_window(&self) -> WindowRef;
-
+pub trait Window {
     /// Get the raw system window pointer.
     fn as_ptr(&self) -> sys::WindowRef;
 }
 
 /// Trait for types that can provide a black-and-white window reference (legacy).
-pub trait AsBWWindow {
+pub trait BWWindow {
     /// Get the underlying black-and-white window reference.
-    fn as_bw_window(&self) -> BWWindowRef;
+    fn as_ref(&self) -> BWWindowRef;
 
     /// Get the raw system window pointer.
     fn as_ptr(&self) -> sys::WindowRef;
@@ -245,9 +258,9 @@ impl BWWindowRef {
     }
 }
 
-impl AsBWWindow for BWWindowRef {
+impl BWWindow for BWWindowRef {
     #[inline]
-    fn as_bw_window(&self) -> BWWindowRef {
+    fn as_ref(&self) -> BWWindowRef {
         *self
     }
 
@@ -257,9 +270,9 @@ impl AsBWWindow for BWWindowRef {
     }
 }
 
-impl AsBWWindow for &BWWindowRef {
+impl BWWindow for &BWWindowRef {
     #[inline]
-    fn as_bw_window(&self) -> BWWindowRef {
+    fn as_ref(&self) -> BWWindowRef {
         **self
     }
 
@@ -275,11 +288,11 @@ impl AsBWWindow for &BWWindowRef {
 
 /// An owned black-and-white window that is automatically disposed when dropped (legacy).
 ///
-/// For most Mac OS 8/9 applications, use [`Window`] instead, which
-/// creates a color window supporting Color QuickDraw.
-pub struct BWWindow(sys::WindowRef);
+/// For most Mac OS 8/9 applications, use color windows via [`EventContext`] instead,
+/// which support Color QuickDraw.
+pub struct OwnedBWWindow(sys::WindowRef);
 
-impl BWWindow {
+impl OwnedBWWindow {
     /// Create a new black-and-white window.
     ///
     /// # Panics
@@ -314,7 +327,7 @@ impl BWWindow {
         if window_ref.is_null() {
             None
         } else {
-            Some(BWWindow(window_ref))
+            Some(OwnedBWWindow(window_ref))
         }
     }
 
@@ -446,22 +459,22 @@ impl BWWindow {
     }
 }
 
-impl Drop for BWWindow {
+impl Drop for OwnedBWWindow {
     fn drop(&mut self) {
         unsafe { sys::DisposeWindow(self.0) }
     }
 }
 
-impl core::fmt::Debug for BWWindow {
+impl core::fmt::Debug for OwnedBWWindow {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_tuple("BWWindow").field(&self.0).finish()
+        f.debug_tuple("OwnedBWWindow").field(&self.0).finish()
     }
 }
 
-impl AsBWWindow for BWWindow {
+impl BWWindow for OwnedBWWindow {
     #[inline]
-    fn as_bw_window(&self) -> BWWindowRef {
-        self.as_ref()
+    fn as_ref(&self) -> BWWindowRef {
+        OwnedBWWindow::as_ref(self)
     }
 
     #[inline]
@@ -470,10 +483,10 @@ impl AsBWWindow for BWWindow {
     }
 }
 
-impl AsBWWindow for &BWWindow {
+impl BWWindow for &OwnedBWWindow {
     #[inline]
-    fn as_bw_window(&self) -> BWWindowRef {
-        (*self).as_ref()
+    fn as_ref(&self) -> BWWindowRef {
+        OwnedBWWindow::as_ref(*self)
     }
 
     #[inline]
@@ -483,42 +496,45 @@ impl AsBWWindow for &BWWindow {
 }
 
 // ============================================================================
-// WindowRef - Non-owning window reference (Color QuickDraw)
+// WindowId - Copy identifier from events
 // ============================================================================
 
-/// A non-owning reference to a window.
+/// A window identifier returned from events.
 ///
-/// This type is returned from events like [`Event::Update`](crate::events::Event::Update)
-/// and [`find_window`](crate::events::find_window). It provides all window operations
-/// but does NOT dispose the window when dropped.
+/// `WindowId` is a lightweight, `Copy` type used to identify windows in event
+/// handling. It contains the raw window pointer for comparison purposes only.
 ///
-/// Use this when you receive a window reference from the system and need to
-/// interact with it without taking ownership.
+/// Use `WindowId` to:
+/// - Compare against your stored `WindowHandle` to identify which window received an event
+/// - Perform temporary operations on the window (show, hide, draw, etc.)
+///
+/// `WindowId` does NOT represent ownership - you cannot close a window with just an ID.
+/// To close a window, you need the owning `WindowHandle`.
 ///
 /// # Example
 ///
 /// ```rust,ignore
-/// match event {
-///     Event::Update(window) => {
-///         // `window` is a WindowRef - operations work, but no auto-dispose
-///         window.begin_update();
-///         let port = ctx.set_port(&window);
-///         port.erase_rect(&content);
-///         window.end_update();
+/// match event.parse() {
+///     Event::Update(id) => {
+///         // Compare id to your stored handle
+///         if self.main_window == id {
+///             self.draw_main(ctx);
+///         }
 ///     }
 ///     _ => {}
 /// }
 /// ```
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct WindowRef(sys::WindowRef);
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+#[repr(transparent)]
+pub struct WindowId(sys::WindowRef);
 
-impl WindowRef {
-    /// Create a WindowRef from a raw pointer.
+impl WindowId {
+    /// Create a WindowId from a raw pointer.
     ///
-    /// This is used internally when parsing events.
+    /// This is used internally when returning window identifiers from events.
     #[inline]
-    pub fn from_ptr(ptr: sys::WindowRef) -> Self {
-        WindowRef(ptr)
+    pub(crate) fn from_ptr(ptr: sys::WindowRef) -> Self {
+        Self(ptr)
     }
 
     /// Get the raw WindowRef pointer.
@@ -643,24 +659,14 @@ impl WindowRef {
     }
 }
 
-impl AsWindow for WindowRef {
-    #[inline]
-    fn as_window(&self) -> WindowRef {
-        *self
-    }
-
+impl Window for WindowId {
     #[inline]
     fn as_ptr(&self) -> sys::WindowRef {
         self.0
     }
 }
 
-impl AsWindow for &WindowRef {
-    #[inline]
-    fn as_window(&self) -> WindowRef {
-        **self
-    }
-
+impl Window for &WindowId {
     #[inline]
     fn as_ptr(&self) -> sys::WindowRef {
         self.0
@@ -668,88 +674,53 @@ impl AsWindow for &WindowRef {
 }
 
 // ============================================================================
-// Window - Owning window handle (Color QuickDraw)
+// WindowHandle - Ownership token (NOT Copy)
 // ============================================================================
 
-/// An owned window that is automatically disposed when dropped.
+/// An ownership handle to a window.
 ///
-/// This type is returned when you create a new window with
-/// [`MacApp::new_window`](crate::app::MacApp::new_window).
-/// When this value goes out of scope, the window is automatically disposed.
+/// `WindowHandle` represents ownership of a window. It is intentionally NOT `Copy`
+/// to enable compile-time lifetime safety - when you close a window, the handle
+/// is consumed and cannot be used again.
 ///
-/// To prevent auto-disposal (e.g., if you want to manage the window's lifetime manually),
-/// use [`into_ref`](Self::into_ref) to convert to a non-owning [`WindowRef`].
+/// Store `Option<WindowHandle>` in your application state, then use `.take()`
+/// when closing to consume the handle.
+///
+/// # Operations
+///
+/// `WindowHandle` provides all window operations (show, hide, drag, etc.).
+/// For event-driven code, compare your handle against the [`WindowId`] from events
+/// using the `==` operator.
 ///
 /// # Example
 ///
 /// ```rust,ignore
-/// let mut app = MacApp::new().init_all();
-/// let bounds = app.qd().screen_bounds().inset_by(50, 50);
+/// struct MyApp {
+///     main_window: Option<WindowHandle>,
+/// }
 ///
-/// {
-///     let window = app.new_window(&bounds, p!("My Window"), true);
-///     // ... use window ...
-/// } // window is automatically disposed here
+/// impl MyApp {
+///     fn close_requested(&mut self, id: WindowId, ctx: &mut EventContext) {
+///         // Compare handle to event id
+///         if self.main_window == id {
+///             // Take ownership and close
+///             ctx.close_window(self.main_window.take().unwrap());
+///         }
+///     }
+/// }
 /// ```
-pub struct Window(sys::WindowRef);
+#[derive(Debug)]
+#[repr(transparent)]
+pub struct WindowHandle(sys::WindowRef);
 
-impl Window {
-    /// Create a new window.
+impl WindowHandle {
+    /// Create a WindowHandle from a raw pointer.
     ///
-    /// # Panics
-    /// Panics if window creation fails.
-    pub fn new(bounds: &Rect, title: &pstr, visible: bool, proc_id: i16, go_away: bool) -> Self {
-        Self::try_new(bounds, title, visible, proc_id, go_away)
-            .expect("Failed to create window")
-    }
-
-    /// Try to create a new window.
-    ///
-    /// Returns `None` if window creation failed.
-    pub fn try_new(
-        bounds: &Rect,
-        title: &pstr,
-        visible: bool,
-        proc_id: i16,
-        go_away: bool,
-    ) -> Option<Self> {
-        let window_ref = unsafe {
-            sys::NewCWindow(
-                ptr::null_mut(),
-                &bounds.0 as *const sys::Rect,
-                title.as_ptr(),
-                if visible { 1 } else { 0 },
-                proc_id,
-                -1i32 as sys::WindowRef,
-                if go_away { 1 } else { 0 },
-                0,
-            )
-        };
-
-        if window_ref.is_null() {
-            None
-        } else {
-            Some(Window(window_ref))
-        }
-    }
-
-    /// Get a non-owning reference to this window.
-    ///
-    /// The returned [`WindowRef`] can be used for all window operations.
+    /// # Safety
+    /// The pointer must be a valid WindowRef from the Toolbox.
     #[inline]
-    pub fn as_ref(&self) -> WindowRef {
-        WindowRef(self.0)
-    }
-
-    /// Convert this owned window into a non-owning reference.
-    ///
-    /// **Warning**: After calling this, the window will NOT be automatically disposed.
-    /// You must manually dispose it or it will leak.
-    #[inline]
-    pub fn into_ref(self) -> WindowRef {
-        let ptr = self.0;
-        core::mem::forget(self);
-        WindowRef(ptr)
+    pub(crate) fn new(ptr: sys::WindowRef) -> Self {
+        Self(ptr)
     }
 
     /// Get the raw WindowRef pointer.
@@ -758,146 +729,173 @@ impl Window {
         self.0
     }
 
-    // Delegate all operations to the inner WindowRef
-
     /// Show the window.
     #[inline]
     pub fn show(&self) {
-        self.as_ref().show()
+        unsafe { sys::ShowWindow(self.0) }
     }
 
     /// Hide the window.
     #[inline]
     pub fn hide(&self) {
-        self.as_ref().hide()
+        unsafe { sys::HideWindow(self.0) }
     }
 
     /// Select this window (bring to front and activate).
     #[inline]
     pub fn select(&self) {
-        self.as_ref().select()
+        unsafe { sys::SelectWindow(self.0) }
     }
 
     /// Bring window to front without activating.
     #[inline]
     pub fn bring_to_front(&self) {
-        self.as_ref().bring_to_front()
+        unsafe { sys::BringToFront(self.0) }
+    }
+
+    /// Set this window as the current graphics port.
+    #[inline]
+    pub(crate) fn set_port_internal(&self) {
+        unsafe { sys::SetPort(self.0) }
     }
 
     /// Set the window's title.
     #[inline]
     pub fn set_title(&self, title: &pstr) {
-        self.as_ref().set_title(title)
+        unsafe { sys::SetWTitle(self.0, title.as_ptr()) }
     }
 
     /// Set the window's reference constant (user data).
     #[inline]
     pub fn set_ref_con(&self, data: i32) {
-        self.as_ref().set_ref_con(data)
+        unsafe { sys::SetWRefCon(self.0, data) }
     }
 
     /// Get the window's reference constant (user data).
     #[inline]
     pub fn get_ref_con(&self) -> i32 {
-        self.as_ref().get_ref_con()
+        unsafe { sys::GetWRefCon(self.0) }
     }
 
     /// Begin an update operation.
     #[inline]
     pub fn begin_update(&self) {
-        self.as_ref().begin_update()
+        unsafe { sys::BeginUpdate(self.0) }
     }
 
     /// End an update operation.
     #[inline]
     pub fn end_update(&self) {
-        self.as_ref().end_update()
+        unsafe { sys::EndUpdate(self.0) }
     }
 
     /// Draw the grow icon in the lower-right corner.
     #[inline]
     pub fn draw_grow_icon(&self) {
-        self.as_ref().draw_grow_icon()
+        unsafe { sys::DrawGrowIcon(self.0) }
     }
 
     /// Drag the window, following the mouse until released.
     #[inline]
     pub fn drag(&self, start: crate::quickdraw::Point, bounds: &Rect) {
-        self.as_ref().drag(start, bounds)
+        unsafe { sys::DragWindow(self.0, start.to_sys(), &bounds.0) }
     }
 
     /// Track a click in the grow box and return the new size.
     #[inline]
     pub fn grow(&self, start: crate::quickdraw::Point, size_limits: &Rect) -> (i16, i16) {
-        self.as_ref().grow(start, size_limits)
+        let result = unsafe { sys::GrowWindow(self.0, start.to_sys(), &size_limits.0) };
+        let width = (result & 0xFFFF) as i16;
+        let height = ((result >> 16) & 0xFFFF) as i16;
+        (width, height)
     }
 
     /// Resize the window to the specified dimensions.
     #[inline]
     pub fn size(&self, width: i16, height: i16, update: bool) {
-        self.as_ref().size(width, height, update)
+        unsafe { sys::SizeWindow(self.0, width, height, if update { 1 } else { 0 }) }
     }
 
     /// Zoom the window in or out.
     #[inline]
     pub fn zoom(&self, part_code: i16, front: bool) {
-        self.as_ref().zoom(part_code, front)
+        unsafe { sys::ZoomWindow(self.0, part_code, if front { 1 } else { 0 }) }
     }
 
     /// Invalidate a rectangle in the window, adding it to the update region.
     #[inline]
     pub fn inval_rect(&self, rect: &Rect) {
-        self.as_ref().inval_rect(rect)
+        self.set_port_internal();
+        unsafe { sys::InvalRect(&rect.0) }
     }
 
     /// Track a click in the close box until the mouse is released.
     #[inline]
     pub fn track_go_away(&self, start: crate::quickdraw::Point) -> bool {
-        self.as_ref().track_go_away(start)
+        unsafe { sys::TrackGoAway(self.0, start.to_sys()) != 0 }
     }
 
     /// Track a click in the zoom box until the mouse is released.
+    ///
+    /// Returns true if the mouse was released inside the zoom box.
+    /// The `part_code` should be the part code from FindWindow (inZoomIn or inZoomOut).
     #[inline]
     pub fn track_box(&self, start: crate::quickdraw::Point, part_code: i16) -> bool {
-        self.as_ref().track_box(start, part_code)
+        unsafe { sys::TrackBox(self.0, start.to_sys(), part_code) != 0 }
     }
-}
 
-impl Drop for Window {
-    fn drop(&mut self) {
-        unsafe { sys::DisposeWindow(self.0) }
-    }
-}
-
-impl core::fmt::Debug for Window {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_tuple("Window").field(&self.0).finish()
-    }
-}
-
-impl AsWindow for Window {
+    /// Get a WindowId for this handle (for comparison purposes).
     #[inline]
-    fn as_window(&self) -> WindowRef {
-        self.as_ref()
+    pub fn id(&self) -> WindowId {
+        WindowId(self.0)
     }
+}
 
+// PartialEq implementations for WindowHandle <-> WindowId comparison
+impl PartialEq<WindowId> for WindowHandle {
+    fn eq(&self, other: &WindowId) -> bool {
+        self.0 == other.0
+    }
+}
+
+impl PartialEq<WindowHandle> for WindowId {
+    fn eq(&self, other: &WindowHandle) -> bool {
+        self.0 == other.0
+    }
+}
+
+impl PartialEq<WindowId> for Option<WindowHandle> {
+    fn eq(&self, other: &WindowId) -> bool {
+        match self {
+            Some(handle) => handle.0 == other.0,
+            None => false,
+        }
+    }
+}
+
+impl PartialEq<Option<WindowHandle>> for WindowId {
+    fn eq(&self, other: &Option<WindowHandle>) -> bool {
+        match other {
+            Some(handle) => self.0 == handle.0,
+            None => false,
+        }
+    }
+}
+
+impl Window for WindowHandle {
     #[inline]
     fn as_ptr(&self) -> sys::WindowRef {
         self.0
     }
 }
 
-impl AsWindow for &Window {
-    #[inline]
-    fn as_window(&self) -> WindowRef {
-        (*self).as_ref()
-    }
-
+impl Window for &WindowHandle {
     #[inline]
     fn as_ptr(&self) -> sys::WindowRef {
         self.0
     }
 }
+
 
 // ============================================================================
 // Module-level functions
@@ -915,13 +913,15 @@ pub fn init_windows() {
 /// Get the frontmost window.
 ///
 /// Returns `None` if there are no windows.
+///
+/// Returns a [`WindowId`] since the caller doesn't own the window.
 #[inline]
-pub fn front_window() -> Option<WindowRef> {
+pub fn front_window() -> Option<WindowId> {
     let ptr = unsafe { sys::FrontWindow() };
     if ptr.is_null() {
         None
     } else {
-        Some(WindowRef(ptr))
+        Some(WindowId::from_ptr(ptr))
     }
 }
 
@@ -948,8 +948,8 @@ pub fn front_window() -> Option<WindowRef> {
 /// }
 ///
 /// // Usage with EventContext:
-/// let window = ctx.new_window_from_template(AppWindows::Main);
-/// window.show();
+/// let handle = ctx.create_window_from_template(AppWindows::Main).unwrap();
+/// ctx.window(handle).show();
 /// ```
 pub trait WindowTemplate: Sized + Copy {
     /// Returns the WIND resource ID for this window template.
@@ -960,30 +960,32 @@ pub trait WindowTemplate: Sized + Copy {
     /// Loads the WIND resource and creates a window with the specified parameters.
     /// Returns `None` if the window could not be created.
     #[inline]
-    fn create_bw(self) -> Option<BWWindow> {
+    fn create_bw(self) -> Option<OwnedBWWindow> {
         let ptr = unsafe {
             sys::GetNewWindow(self.resource_id(), ptr::null_mut(), -1i32 as sys::WindowRef)
         };
         if ptr.is_null() {
             None
         } else {
-            Some(BWWindow(ptr))
+            Some(OwnedBWWindow(ptr))
         }
     }
 
-    /// Creates a new color window from this template.
+    /// Creates a new color window handle from this template.
     ///
     /// Loads the WIND resource and creates a color window with the specified parameters.
     /// Returns `None` if the window could not be created.
+    ///
+    /// The window is owned by the Toolbox. Use `EventContext::close_window()` to dispose it.
     #[inline]
-    fn create(self) -> Option<Window> {
+    fn create(self) -> Option<WindowHandle> {
         let ptr = unsafe {
             sys::GetNewCWindow(self.resource_id(), ptr::null_mut(), -1i32 as sys::WindowRef)
         };
         if ptr.is_null() {
             None
         } else {
-            Some(Window(ptr))
+            Some(WindowHandle::new(ptr))
         }
     }
 }

@@ -16,10 +16,10 @@
 
 use mac_toolbox::app::{Application, EventContext, MacApp};
 use mac_toolbox::events::{event_mask, flush_events, DefaultBehaviorResult, KeyEvent, MouseEvent};
-use mac_toolbox::p_rsrc;
+use mac_toolbox::p;
 use mac_toolbox::quickdraw::Rect;
 use mac_toolbox::sound::sys_beep;
-use mac_toolbox::windows::{Window, WindowRef};
+use mac_toolbox::windows::{Window, WindowHandle, WindowId};
 use mac_toolbox_macros::mac_main;
 use mac_toolbox_rsrc::*;
 
@@ -32,12 +32,7 @@ use mac_toolbox_rsrc::*;
 /// The `#[string_list_rsrc]` macro generates:
 /// - STR# resource (id = 128) with the strings embedded in the resource fork
 /// - `index()` method returning 1-based string index
-/// - `get_pstr()` returns Pstr27 (fits longest string: 22 bytes "Unknown error occurred")
-/// - Per-variant methods with optimized buffer sizes:
-///   - `get_file_not_found()` -> Pstr15 (14 bytes)
-///   - `get_permission_denied()` -> Pstr27 (17 bytes)
-///   - `get_disk_full()` -> Pstr15 (12 bytes)
-///   - `get_unknown()` -> Pstr27 (22 bytes)
+/// - `load_into(&mut Pstr255)` method to load string into caller-provided buffer
 ///
 /// IMPORTANT: Strings are NOT embedded in the binary - they are loaded
 /// from the resource fork via GetIndString at runtime!
@@ -73,7 +68,7 @@ pub enum StatusStrings {
 /// The `#[window_rsrc]` macro generates:
 /// - WIND resource for each variant
 /// - `resource_id()` returning the window's resource ID
-/// - `create()` to create a color window from template (returns `Option<Window>`)
+/// - `create()` to create a color window from template (returns `Option<WindowHandle>`)
 /// - `create_bw()` to create a B&W window (returns `Option<BWWindow>`)
 #[window_rsrc(base_id = 128)]
 pub enum AppWindows {
@@ -236,9 +231,9 @@ enum ErrorAlert {
 // ============================================================================
 
 struct ResourceApp {
-    main_window: Option<Window>,
-    palette_window: Option<Window>,
-    prefs_window: Option<Window>,
+    main_window: Option<WindowHandle>,
+    palette_window: Option<WindowHandle>,
+    prefs_window: Option<WindowHandle>,
     running: bool,
     current_error: Option<ErrorStrings>,
 }
@@ -254,44 +249,51 @@ impl ResourceApp {
         }
     }
 
-    fn draw_main_window(&self, window: WindowRef, ctx: &mut EventContext) {
+    fn draw_main_window(&self, window: &impl Window, ctx: &mut EventContext) {
         let pen = ctx.set_port(window);
         let bounds = Rect::new(0, 0, 300, 480);
         pen.erase_rect(&bounds);
 
         // Draw title
         pen.move_to(20, 30);
-        pen.draw_string(p_rsrc!("All Resources Demo"));
+        pen.draw_string(p!("All Resources Demo"));
 
         // Draw status using runtime-loaded string
         pen.move_to(20, 60);
-        pen.draw_string(p_rsrc!("Status: "));
+        pen.draw_string(p!("Status: "));
 
-        // Load and display status string from resource fork using optimized buffer
-        // StatusStrings::get_ready() returns Pstr15 (16 bytes) instead of Pstr255 (256 bytes)
-        let status = StatusStrings::get_ready();
-        pen.draw_string(&status); // Pstr15 derefs to &pstr
+        // Load and display status string from resource fork
+        let mut status_buf = mac_toolbox::strings::Pstr255::new();
+        StatusStrings::Ready.load_into(&mut status_buf);
+        pen.draw_string(&status_buf);
 
-        // Instructions - using p_rsrc! to load strings from shared STR# resource
-        // These strings are NOT embedded in the binary - they're loaded at runtime
-        // p_rsrc! returns &'static pstr directly (no & needed, unlike PstrN buffers)
+        // Instructions
         pen.move_to(20, 100);
-        pen.draw_string(p_rsrc!("File > Error Demo: Show STR# strings"));
+        pen.draw_string(p!("File > Error Demo: Show STR# strings"));
         pen.move_to(20, 120);
-        pen.draw_string(p_rsrc!("File > Alert Demo: Show save alert"));
+        pen.draw_string(p!("File > Alert Demo: Show save alert"));
         pen.move_to(20, 140);
-        pen.draw_string(p_rsrc!("Window menu: Toggle palette/prefs"));
+        pen.draw_string(p!("Window menu: Toggle palette/prefs"));
+
+        // Draw current error if one is set (from Error Demo)
+        if let Some(error) = self.current_error {
+            pen.move_to(20, 170);
+            pen.draw_string(p!("Current error: "));
+            // Load error string using get_pstr() - exercises memcpy when returning Pstr255
+            let err_str = error.get_pstr();
+            pen.draw_string(&err_str);
+        }
     }
 
-    fn draw_palette(&self, window: WindowRef, ctx: &mut EventContext) {
+    fn draw_palette(&self, window: &impl Window, ctx: &mut EventContext) {
         let port = ctx.set_port(window);
         let bounds = Rect::new(0, 0, 200, 90);
         port.erase_rect(&bounds);
 
         port.move_to(10, 20);
-        port.draw_string(p_rsrc!("Tool Palette"));
+        port.draw_string(p!("Tool Palette"));
         port.move_to(10, 40);
-        port.draw_string(p_rsrc!("(from WIND resource)"));
+        port.draw_string(p!("(from WIND resource)"));
     }
 
     fn show_error_demo(&mut self, ctx: &mut EventContext) {
@@ -306,20 +308,10 @@ impl ResourceApp {
         };
         self.current_error = Some(next_error);
 
-        // Load the error string from resource fork using dynamic dispatch
-        // get_pstr() returns Pstr27 (28 bytes) - sized to fit the longest string in the enum
-        let error_msg = next_error.get_pstr();
-
-        // Draw the error message in the main window to demonstrate STR# loading
-        if let Some(ref main_win) = self.main_window {
-            let pen = ctx.set_port(main_win.as_ref());
-            // Clear the error display area
-            let error_area = Rect::new(160, 20, 180, 480);
-            pen.erase_rect(&error_area);
-            // Draw the current error string
-            pen.move_to(20, 170);
-            pen.draw_string(p_rsrc!("Current error: "));
-            pen.draw_string(&error_msg);
+        // Redraw main window to show the new error message
+        // (draw_main_window handles displaying current_error)
+        if let Some(ref handle) = self.main_window {
+            self.draw_main_window(handle, ctx);
         }
 
         // Flush any pending mouse events to prevent the alert from being
@@ -356,65 +348,52 @@ impl ResourceApp {
     }
 
     fn toggle_palette(&mut self, ctx: &mut EventContext) {
-        if self.palette_window.is_some() {
-            // Hide palette by dropping it
-            self.palette_window = None;
+        if let Some(handle) = self.palette_window.take() {
+            // Hide palette by closing it (consumes the WindowHandle)
+            ctx.close_window(handle);
         } else {
             // Create palette from WIND resource template using type-safe API
-            if let Some(window) = ctx.new_window_from_template(AppWindows::Palette) {
-                window.show();
-                self.palette_window = Some(window);
+            if let Some(handle) = ctx.create_window_from_template(AppWindows::Palette) {
+                handle.show();
+                self.palette_window = Some(handle);
             }
         }
     }
 
     fn toggle_preferences(&mut self, ctx: &mut EventContext) {
-        if self.prefs_window.is_some() {
-            // Hide preferences by dropping it
-            self.prefs_window = None;
+        if let Some(handle) = self.prefs_window.take() {
+            // Hide preferences by closing it (consumes the WindowHandle)
+            ctx.close_window(handle);
         } else {
             // Create preferences from WIND resource template
-            if let Some(window) = ctx.new_window_from_template(AppWindows::Preferences) {
-                window.show();
-                self.prefs_window = Some(window);
+            if let Some(handle) = ctx.create_window_from_template(AppWindows::Preferences) {
+                handle.show();
+                self.prefs_window = Some(handle);
             }
         }
     }
 
-    /// Check if the given window is the main window
-    fn is_main_window(&self, window: WindowRef) -> bool {
-        self.main_window
-            .as_ref()
-            .map(|w| w.as_ref().as_ptr() == window.as_ptr())
-            .unwrap_or(false)
-    }
-
-    /// Close a specific window, returning true if it was the main window
-    fn close_window(&mut self, window: WindowRef) -> bool {
+    /// Close a specific window by id, returning true if it was the main window.
+    fn close_window_by_id(&mut self, id: WindowId, ctx: &mut EventContext) -> bool {
         // Check if it's the palette window
-        if self
-            .palette_window
-            .as_ref()
-            .map(|w| w.as_ref().as_ptr() == window.as_ptr())
-            .unwrap_or(false)
-        {
-            self.palette_window = None;
+        if self.palette_window == id {
+            ctx.close_window(self.palette_window.take().unwrap());
             return false;
         }
 
         // Check if it's the prefs window
-        if self
-            .prefs_window
-            .as_ref()
-            .map(|w| w.as_ref().as_ptr() == window.as_ptr())
-            .unwrap_or(false)
-        {
-            self.prefs_window = None;
+        if self.prefs_window == id {
+            ctx.close_window(self.prefs_window.take().unwrap());
             return false;
         }
 
-        // Must be the main window - quit the app
-        true
+        // Check if it's the main window - quit the app
+        if self.main_window == id {
+            ctx.close_window(self.main_window.take().unwrap());
+            return true;
+        }
+
+        false
     }
 }
 
@@ -425,10 +404,10 @@ impl ResourceApp {
 impl Application<MenuSelection> for ResourceApp {
     fn started(&mut self, ctx: &mut EventContext) {
         // Create main window from template using type-safe API
-        if let Some(window) = ctx.new_window_from_template(AppWindows::Main) {
-            window.show();
-            self.draw_main_window(window.as_ref(), ctx);
-            self.main_window = Some(window);
+        if let Some(handle) = ctx.create_window_from_template(AppWindows::Main) {
+            handle.show();
+            self.draw_main_window(&handle, ctx);
+            self.main_window = Some(handle);
         }
 
         self.running = true;
@@ -442,9 +421,9 @@ impl Application<MenuSelection> for ResourceApp {
         let part = event.find_window();
 
         match part.default_behavior(&event, &ctx.drag_bounds()) {
-            DefaultBehaviorResult::CloseRequested(window) => {
-                // Only quit if the main window was closed
-                if self.close_window(window) {
+            DefaultBehaviorResult::CloseRequested(id) => {
+                // Close the window by its id
+                if self.close_window_by_id(id, ctx) {
                     self.running = false;
                 }
             }
@@ -492,17 +471,16 @@ impl Application<MenuSelection> for ResourceApp {
         }
     }
 
-    fn update(&mut self, window: WindowRef, ctx: &mut EventContext) {
+    fn update(&mut self, id: WindowId, ctx: &mut EventContext) {
         // Determine which window needs updating and draw it
-        if self.is_main_window(window) {
-            self.draw_main_window(window, ctx);
-        } else if self
-            .palette_window
-            .as_ref()
-            .map(|w| w.as_ref().as_ptr() == window.as_ptr())
-            .unwrap_or(false)
-        {
-            self.draw_palette(window, ctx);
+        // Use PartialEq between Option<WindowHandle> and WindowId for comparison
+        if self.main_window == id {
+            self.draw_main_window(&id, ctx);
+            return;
+        }
+        if self.palette_window == id {
+            self.draw_palette(&id, ctx);
+            return;
         }
         // Preferences window has no custom drawing
     }

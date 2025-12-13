@@ -11,12 +11,12 @@ use mac_toolbox::events::{ActivateEvent, DefaultBehaviorResult, KeyEvent, MouseE
 use mac_toolbox::os::delay;
 use mac_toolbox::p;
 use mac_toolbox::sound::sys_beep;
-use mac_toolbox::windows::{Window, WindowRef};
+use mac_toolbox::windows::{Window, WindowHandle, WindowId};
 use mac_toolbox_macros::mac_main;
 
 /// Our application state.
 struct TraitApp {
-    window: Option<Window>,
+    window: Option<WindowHandle>,
     running: bool,
     click_count: u32,
 }
@@ -30,7 +30,7 @@ impl TraitApp {
         }
     }
 
-    fn draw_window(&self, window: WindowRef, ctx: &mut EventContext) {
+    fn draw_window(&self, window: &impl Window, ctx: &mut EventContext) {
         let content = ctx.screen_bounds().inset_by(50, 50).to_local();
         let port = ctx.set_port(window);
         port.erase_rect(&content);
@@ -42,12 +42,13 @@ impl Application for TraitApp {
     fn started(&mut self, ctx: &mut EventContext) {
         // Create our main window
         let bounds = ctx.screen_bounds().inset_by(50, 50);
-        let window = ctx.new_window(&bounds, p!("Application Trait Demo"), true);
+        let handle = ctx.create_window(&bounds, p!("Application Trait Demo"), true).unwrap();
+        handle.show();
         self.running = true;
 
         // Initial draw
-        self.draw_window(window.as_ref(), ctx);
-        self.window = Some(window);
+        self.draw_window(&handle, ctx);
+        self.window = Some(handle);
     }
 
     fn should_quit(&self) -> bool {
@@ -57,16 +58,23 @@ impl Application for TraitApp {
     fn mouse_down(&mut self, event: MouseEvent, ctx: &mut EventContext) {
         let part = event.find_window();
 
+        // Check if it's a content click before handling default behavior
+        let is_content_click = matches!(part, WindowPart::Content(_));
+
         // Handle default window behavior (select, drag, close)
-        if let DefaultBehaviorResult::CloseRequested(_) =
+        if let DefaultBehaviorResult::CloseRequested(id) =
             part.default_behavior(&event, &ctx.drag_bounds())
         {
-            self.running = false;
+            // Check if this is our window
+            if self.window == id {
+                ctx.close_window(self.window.take().unwrap());
+                self.running = false;
+            }
             return;
         }
 
         // Handle content clicks specially
-        if let WindowPart::Content(_) = part {
+        if is_content_click {
             self.click_count += 1;
 
             // Beep based on modifier state
@@ -100,8 +108,11 @@ impl Application for TraitApp {
         }
     }
 
-    fn update(&mut self, window: WindowRef, ctx: &mut EventContext) {
-        self.draw_window(window, ctx);
+    fn update(&mut self, id: WindowId, ctx: &mut EventContext) {
+        // Match the WindowId to our stored handle for redrawing
+        if self.window == id {
+            self.draw_window(&id, ctx);
+        }
     }
 
     fn activate(&mut self, event: ActivateEvent, _ctx: &mut EventContext) {

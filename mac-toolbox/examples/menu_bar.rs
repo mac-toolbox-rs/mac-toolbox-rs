@@ -16,7 +16,7 @@ use mac_toolbox::app::{Application, EventContext, MacApp};
 use mac_toolbox::events::{DefaultBehaviorResult, KeyEvent, MouseEvent};
 use mac_toolbox::p;
 use mac_toolbox::sound::sys_beep;
-use mac_toolbox::windows::{Window, WindowRef};
+use mac_toolbox::windows::{Window, WindowHandle, WindowId};
 use mac_toolbox_macros::mac_main;
 use mac_toolbox_rsrc::*;
 
@@ -121,7 +121,7 @@ enum AboutDialog {
 // ============================================================================
 
 struct MenuApp {
-    window: Option<Window>,
+    window: Option<WindowHandle>,
     running: bool,
 }
 
@@ -133,7 +133,7 @@ impl MenuApp {
         }
     }
 
-    fn draw_window(&self, window: WindowRef, ctx: &mut EventContext) {
+    fn draw_window(&self, window: &impl Window, ctx: &mut EventContext) {
         let content = ctx.screen_bounds().inset_by(50, 50).to_local();
         let port = ctx.set_port(window);
         port.erase_rect(&content);
@@ -153,12 +153,13 @@ impl Application<MenuSelection> for MenuApp {
 
         // Create our main window
         let bounds = ctx.screen_bounds().inset_by(50, 50);
-        let window = ctx.new_window(&bounds, p!("Menu Bar Demo"), true);
+        let handle = ctx.create_window(&bounds, p!("Menu Bar Demo"), true).unwrap();
+        handle.show();
         self.running = true;
 
         // Initial draw
-        self.draw_window(window.as_ref(), ctx);
-        self.window = Some(window);
+        self.draw_window(&handle, ctx);
+        self.window = Some(handle);
     }
 
     fn should_quit(&self) -> bool {
@@ -172,8 +173,12 @@ impl Application<MenuSelection> for MenuApp {
 
         // Handle standard window behaviors: dragging, close box, etc.
         match part.default_behavior(&event, &ctx.drag_bounds()) {
-            DefaultBehaviorResult::CloseRequested(_) => {
-                self.running = false;
+            DefaultBehaviorResult::CloseRequested(id) => {
+                // Check if it's our window
+                if self.window == id {
+                    ctx.close_window(self.window.take().unwrap());
+                    self.running = false;
+                }
             }
             DefaultBehaviorResult::None => {
                 // Handle content clicks or other cases here if needed
@@ -232,8 +237,11 @@ impl Application<MenuSelection> for MenuApp {
         }
     }
 
-    fn update(&mut self, window: WindowRef, ctx: &mut EventContext) {
-        self.draw_window(window, ctx);
+    fn update(&mut self, id: WindowId, ctx: &mut EventContext) {
+        // Match by id to find our stored handle
+        if self.window == id {
+            self.draw_window(&id, ctx);
+        }
     }
 
     fn idle(&mut self, _ctx: &mut EventContext) {

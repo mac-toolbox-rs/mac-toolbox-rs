@@ -682,11 +682,9 @@ pub fn alert(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// 2. The enum with `Debug`, `Clone`, `Copy`, `PartialEq`, `Eq` derives
 /// 3. `RESOURCE_ID` associated constant
 /// 4. `index(&self) -> i16` method returning 1-based string index
-/// 5. `get_pstr(&self)` method returning optimally-sized buffer based on max string length in enum
-/// 6. `load_into(&self, buf) -> &pstr` method for reusing a buffer
-/// 7. Per-variant `get_X()` methods returning per-string optimized buffers (e.g., `get_file_not_found() -> Pstr15`)
-/// 8. `StringListItem` trait impl
-/// 9. A constant `ENUM_NAME: ResourceId<StringList>`
+/// 5. `load_into(&self, buf: &mut Pstr255) -> &pstr` method to load string into caller-provided buffer
+/// 6. `StringListItem` trait impl
+/// 7. A constant `ENUM_NAME: ResourceId<StringList>`
 ///
 /// # Syntax
 ///
@@ -721,21 +719,14 @@ pub fn alert(attr: TokenStream, item: TokenStream) -> TokenStream {
 ///     PermissionDenied,
 /// }
 ///
-/// // Load string using optimized per-variant method (smallest buffer)
-/// let msg = ErrorStrings::get_file_not_found();  // Returns Pstr15 (16 bytes)
-/// port.draw_string(&msg);  // Pstr15 derefs to &pstr
-///
-/// // Or use dynamic dispatch for runtime-determined variants (Pstr255)
-/// let variant = ErrorStrings::FileNotFound;
-/// let msg = variant.get_pstr();  // Returns Pstr255 (256 bytes)
-/// port.draw_string(&msg);
-///
-/// // Or reuse a buffer for multiple strings
+/// // Load string into a caller-provided buffer
 /// let mut buf = Pstr255::new();
-/// let msg1 = ErrorStrings::FileNotFound.load_into(&mut buf);
-/// port.draw_string(msg1);
-/// let msg2 = ErrorStrings::PermissionDenied.load_into(&mut buf);
-/// port.draw_string(msg2);
+/// let msg = ErrorStrings::FileNotFound.load_into(&mut buf);
+/// port.draw_string(msg);
+///
+/// // Reuse the buffer for multiple strings
+/// ErrorStrings::PermissionDenied.load_into(&mut buf);
+/// port.draw_string(&buf);
 ///
 /// // Get the 1-based index for manual GetIndString calls
 /// let idx = ErrorStrings::FileNotFound.index(); // Returns 1

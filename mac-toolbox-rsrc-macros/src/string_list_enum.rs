@@ -5,7 +5,7 @@
 //! 1. STR# (string list) binary resource
 //! 2. The enum itself with derives
 //! 3. `index()` method returning 1-based string index
-//! 4. Per-variant `get_X()` methods returning optimally-sized Pstr buffers
+//! 4. `load_into()` method that loads a string into a caller-provided `Pstr255` buffer
 //! 5. A constant `ENUM_NAME: ResourceId<StringList>`
 
 use proc_macro2::TokenStream;
@@ -13,27 +13,8 @@ use quote::{format_ident, quote};
 use syn::parse::{Parse, ParseStream};
 use syn::{Attribute, Ident, ItemEnum, LitInt, LitStr, Meta, Token};
 
-use crate::menu_enum::{to_screaming_snake_case, to_snake_case};
+use crate::menu_enum::to_screaming_snake_case;
 use crate::registry;
-
-/// Determine the optimal Pstr type for a string of the given length (in MacRoman bytes).
-/// Returns the type name.
-fn optimal_pstr_type(len: usize) -> &'static str {
-    // Match to the smallest buffer that can hold the string
-    if len <= 15 {
-        "Pstr15"
-    } else if len <= 27 {
-        "Pstr27"
-    } else if len <= 31 {
-        "Pstr31"
-    } else if len <= 32 {
-        "Pstr32"
-    } else if len <= 63 {
-        "Pstr63"
-    } else {
-        "Pstr255"
-    }
-}
 
 /// Arguments to the `#[string_list]` attribute: `#[string_list(id = 128)]`
 pub struct StringListAttr {
@@ -78,8 +59,6 @@ struct ParsedString {
     variant_ident: Ident,
     /// The string text (from `#[string("text")]`)
     text: String,
-    /// Length in MacRoman bytes (computed from text)
-    macroman_len: usize,
 }
 
 /// Parse the `#[string("text")]` attribute.
@@ -239,13 +218,9 @@ pub fn process_string_list_enum(attr: StringListAttr, item: ItemEnum) -> syn::Re
             )
         })?;
 
-        // Compute the MacRoman byte length for optimal buffer sizing
-        let macroman_len = string_to_macroman(&text).len();
-
         strings.push(ParsedString {
             variant_ident: variant_ident.clone(),
             text,
-            macroman_len,
         });
     }
 
@@ -253,8 +228,12 @@ pub fn process_string_list_enum(attr: StringListAttr, item: ItemEnum) -> syn::Re
     let binary_data = generate_strn_binary(&strings);
 
     // Register the resource with macpak
-    let const_name = format!("{}_STR_LIST", to_screaming_snake_case(&enum_name.to_string()));
-    if let Err(e) = registry::register_resource_binary("STR#", resource_id, &const_name, &binary_data)
+    let const_name = format!(
+        "{}_STR_LIST",
+        to_screaming_snake_case(&enum_name.to_string())
+    );
+    if let Err(e) =
+        registry::register_resource_binary("STR#", resource_id, &const_name, &binary_data)
     {
         eprintln!("Warning: Failed to register STR# resource: {}", e);
     }
@@ -268,41 +247,6 @@ pub fn process_string_list_enum(attr: StringListAttr, item: ItemEnum) -> syn::Re
             let ident = &s.variant_ident;
             quote! {
                 #enum_name::#ident => #idx,
-            }
-        })
-        .collect();
-
-    // Compute maximum string length across all variants for the enum-wide buffer type
-    let max_len = strings.iter().map(|s| s.macroman_len).max().unwrap_or(0);
-    let enum_pstr_type = format_ident!("{}", optimal_pstr_type(max_len));
-
-    // Generate per-variant get_X() methods with optimal return types
-    let per_variant_methods: Vec<_> = strings
-        .iter()
-        .enumerate()
-        .map(|(i, s)| {
-            let idx = (i + 1) as i16;
-            let ident = &s.variant_ident;
-            let method_name = format_ident!("get_{}", to_snake_case(&ident.to_string()));
-            let pstr_type = format_ident!("{}", optimal_pstr_type(s.macroman_len));
-            let doc = format!(
-                "Loads the `{}` string from the resource fork.\n\nReturns a [`{}`](::mac_toolbox::strings::{}) ({} bytes for \"{}\")",
-                ident, pstr_type, pstr_type, s.macroman_len, s.text
-            );
-            quote! {
-                #[doc = #doc]
-                #[inline]
-                pub fn #method_name() -> ::mac_toolbox::strings::#pstr_type {
-                    let mut buf = ::mac_toolbox::strings::#pstr_type::new();
-                    unsafe {
-                        ::mac_toolbox_sys::GetIndString(
-                            buf.as_mut_ptr(),
-                            Self::RESOURCE_ID,
-                            #idx,
-                        );
-                    }
-                    buf
-                }
             }
         })
         .collect();
@@ -360,44 +304,21 @@ pub fn process_string_list_enum(attr: StringListAttr, item: ItemEnum) -> syn::Re
                 }
             }
 
-            /// Loads this string from the resource fork as a Pascal string buffer.
-            ///
-            /// The buffer type is optimized based on the maximum string length in this enum.
-            /// For even smaller buffers per-variant, use the `get_X()` methods (e.g., `get_file_not_found()`).
-            ///
-            /// # Example
-            ///
-            /// ```rust,ignore
-            /// let msg = ErrorStrings::FileNotFound.get_pstr();
-            /// port.draw_string(&msg);  // Derefs to &pstr
-            /// ```
-            #[inline]
-            pub fn get_pstr(self) -> ::mac_toolbox::strings::#enum_pstr_type {
-                let mut buf = ::mac_toolbox::strings::#enum_pstr_type::new();
-                unsafe {
-                    ::mac_toolbox_sys::GetIndString(
-                        buf.as_mut_ptr(),
-                        Self::RESOURCE_ID,
-                        self.index(),
-                    );
-                }
-                buf
-            }
-
             /// Loads this string from the resource fork into the provided buffer.
             ///
             /// Returns a reference to the Pascal string in the buffer.
-            /// This is useful when you want to reuse a buffer for multiple strings.
+            /// The caller must provide a `Pstr255` buffer as recommended by the
+            /// Macintosh Toolbox documentation for `GetIndString`.
             ///
             /// # Example
             ///
             /// ```rust,ignore
-            /// let mut buf = Pstr27::new();  // Use the buffer type returned by get_pstr()
+            /// let mut buf = Pstr255::new();
             /// let msg = ErrorStrings::FileNotFound.load_into(&mut buf);
             /// port.draw_string(msg);
             /// ```
             #[inline]
-            pub fn load_into<'a>(self, buf: &'a mut ::mac_toolbox::strings::#enum_pstr_type) -> &'a ::mac_toolbox::strings::pstr {
+            pub fn load_into<'a>(self, buf: &'a mut ::mac_toolbox::strings::Pstr255) -> &'a ::mac_toolbox::strings::pstr {
                 unsafe {
                     ::mac_toolbox_sys::GetIndString(
                         buf.as_mut_ptr(),
@@ -408,8 +329,30 @@ pub fn process_string_list_enum(attr: StringListAttr, item: ItemEnum) -> syn::Re
                 buf.as_pstr()
             }
 
-            // Per-variant methods with optimal buffer sizes
-            #(#per_variant_methods)*
+            /// Loads this string from the resource fork and returns an owned `Pstr255`.
+            ///
+            /// This is a convenience method that creates a new buffer, loads the string,
+            /// and returns the buffer. For repeated loads, prefer `load_into()` with a
+            /// reusable buffer.
+            ///
+            /// # Example
+            ///
+            /// ```rust,ignore
+            /// let msg = ErrorStrings::FileNotFound.get_pstr();
+            /// port.draw_string(&msg);
+            /// ```
+            #[inline]
+            pub fn get_pstr(self) -> ::mac_toolbox::strings::Pstr255 {
+                let mut buf = ::mac_toolbox::strings::Pstr255::new();
+                unsafe {
+                    ::mac_toolbox_sys::GetIndString(
+                        buf.as_mut_ptr(),
+                        Self::RESOURCE_ID,
+                        self.index(),
+                    );
+                }
+                buf
+            }
         }
 
         impl ::mac_toolbox::strings::StringListItem for #enum_name {

@@ -14,21 +14,26 @@ use mac_toolbox_macros::mac_main;
 #[mac_main]
 fn main() {
     // Initialize all managers using MacApp
-    let mut app = MacApp::new().init_all();
+    let app = MacApp::new().init_all();
 
     // Get screen bounds and create window rect
     let wind_rect = app.qd().screen_bounds().inset_by(50, 50);
 
+    // Convert to EventContext for window operations
+    let mut ctx = app.into_context();
+
     // Create a simple color window using the convenience method
-    let window = app.new_window(&wind_rect, p!("Minimal Test"), false);
+    let handle = ctx.create_window(&wind_rect, p!("Minimal Test"), false).unwrap();
+    handle.show();
 
     // Erase window to white
-    // set_port borrows &mut app, ensuring only one port exists at a time
-    let port = app.set_port(&window);
+    // set_port borrows &mut ctx, ensuring only one port exists at a time
+    let port = ctx.set_port(&handle);
     port.erase_rect(&wind_rect.to_local());
 
     // Wait for mouse click
     while !button() {}
 
-    // window is automatically disposed when it goes out of scope
+    // Explicitly close the window (consumes the WindowHandle)
+    ctx.close_window(handle);
 }

@@ -23,7 +23,7 @@
 
 use crate::quickdraw::Point;
 use crate::sys;
-use crate::windows::WindowRef;
+use crate::windows::WindowId;
 use core::ptr;
 
 // ============================================================================
@@ -561,15 +561,18 @@ pub fn get_mouse() -> Point {
 ///     wait_next_event(event_mask::EVERY_EVENT, &mut raw, 1);
 ///     match raw.parse() {
 ///         Event::MouseDown(e) => {
-///             println!("Click at ({}, {})", e.where_.h(), e.where_.v());
+///             println!("Click at ({}, {})", e.location().h(), e.location().v());
 ///         }
 ///         Event::KeyDown(e) => {
-///             if e.modifiers.command() && e.char_code == b'q' {
+///             if e.modifiers().command() && e.char_code() == b'q' {
 ///                 break;
 ///             }
 ///         }
-///         Event::Update(window) => {
-///             // Handle update
+///         Event::Update(id) => {
+///             // id is a WindowId - compare with your handles
+///             if self.main_window == id {
+///                 self.draw_main(ctx);
+///             }
 ///         }
 ///         _ => {}
 ///     }
@@ -590,7 +593,7 @@ pub enum Event {
     /// Key auto-repeat (held down).
     AutoKey(KeyEvent),
     /// Window needs to be redrawn.
-    Update(WindowRef),
+    Update(WindowId),
     /// Disk inserted.
     Disk(DiskEvent),
     /// Window activated or deactivated.
@@ -618,7 +621,11 @@ pub struct MouseEvent {
 impl MouseEvent {
     /// Create a new mouse event (internal use only).
     pub(crate) fn new(location: Point, when: u32, modifiers: Modifiers) -> Self {
-        Self { location, when, modifiers }
+        Self {
+            location,
+            when,
+            modifiers,
+        }
     }
 
     /// Get the mouse location in global coordinates.
@@ -647,15 +654,15 @@ impl MouseEvent {
     /// match event {
     ///     Event::MouseDown(mouse) => {
     ///         match mouse.find_window() {
-    ///             WindowPart::Content(window) => {
-    ///                 window.select();
+    ///             WindowPart::Content(id) => {
+    ///                 id.select();
     ///             }
-    ///             WindowPart::Drag(window) => {
-    ///                 window.drag(mouse.location(), &drag_bounds);
+    ///             WindowPart::Drag(id) => {
+    ///                 id.drag(mouse.location(), &drag_bounds);
     ///             }
-    ///             WindowPart::GoAway(window) => {
-    ///                 if window.track_go_away(mouse.location()) {
-    ///                     running = false;
+    ///             WindowPart::GoAway(id) => {
+    ///                 if id.track_go_away(mouse.location()) {
+    ///                     // Close the matching window
     ///                 }
     ///             }
     ///             _ => {}
@@ -682,7 +689,12 @@ pub struct KeyEvent {
 impl KeyEvent {
     /// Create a new key event (internal use only).
     pub(crate) fn new(char_code: u8, key_code: u8, when: u32, modifiers: Modifiers) -> Self {
-        Self { char_code, key_code, when, modifiers }
+        Self {
+            char_code,
+            key_code,
+            when,
+            modifiers,
+        }
     }
 
     /// Get the character code (ASCII/MacRoman).
@@ -751,7 +763,11 @@ pub struct DiskEvent {
 impl DiskEvent {
     /// Create a new disk event (internal use only).
     pub(crate) fn new(drive_number: i16, result: i16, when: u32) -> Self {
-        Self { drive_number, result, when }
+        Self {
+            drive_number,
+            result,
+            when,
+        }
     }
 
     /// Get the drive number.
@@ -776,7 +792,7 @@ impl DiskEvent {
 /// Window activate/deactivate event data.
 #[derive(Clone, Copy, Debug)]
 pub struct ActivateEvent {
-    window: WindowRef,
+    window: WindowId,
     activating: bool,
     when: u32,
     modifiers: Modifiers,
@@ -784,13 +800,18 @@ pub struct ActivateEvent {
 
 impl ActivateEvent {
     /// Create a new activate event (internal use only).
-    pub(crate) fn new(window: WindowRef, activating: bool, when: u32, modifiers: Modifiers) -> Self {
-        Self { window, activating, when, modifiers }
+    pub(crate) fn new(window: WindowId, activating: bool, when: u32, modifiers: Modifiers) -> Self {
+        Self {
+            window,
+            activating,
+            when,
+            modifiers,
+        }
     }
 
     /// Get the window being activated or deactivated.
     #[inline]
-    pub fn window(&self) -> WindowRef {
+    pub fn window(&self) -> WindowId {
         self.window
     }
 
@@ -823,7 +844,10 @@ pub struct ResumeEvent {
 impl ResumeEvent {
     /// Create a new resume event (internal use only).
     pub(crate) fn new(clipboard_changed: bool, when: u32) -> Self {
-        Self { clipboard_changed, when }
+        Self {
+            clipboard_changed,
+            when,
+        }
     }
 
     /// Returns true if the clipboard may have changed while in background.
@@ -850,7 +874,11 @@ pub struct MouseMovedEvent {
 impl MouseMovedEvent {
     /// Create a new mouse moved event (internal use only).
     pub(crate) fn new(location: Point, when: u32, modifiers: Modifiers) -> Self {
-        Self { location, when, modifiers }
+        Self {
+            location,
+            when,
+            modifiers,
+        }
     }
 
     /// Get the mouse location in global coordinates.
@@ -883,7 +911,11 @@ pub struct HighLevelEvent {
 impl HighLevelEvent {
     /// Create a new high-level event (internal use only).
     pub(crate) fn new(event_class: u32, event_id: u32, when: u32) -> Self {
-        Self { event_class, event_id, when }
+        Self {
+            event_class,
+            event_id,
+            when,
+        }
     }
 
     /// Get the event class (e.g., 'aevt' for Apple Events).
@@ -937,17 +969,32 @@ impl EventRecord {
             )),
             event_kind::KEY_DOWN => {
                 let (char_code, key_code) = self.key_codes();
-                Event::KeyDown(KeyEvent::new(char_code, key_code, self.when(), self.modifiers()))
+                Event::KeyDown(KeyEvent::new(
+                    char_code,
+                    key_code,
+                    self.when(),
+                    self.modifiers(),
+                ))
             }
             event_kind::KEY_UP => {
                 let (char_code, key_code) = self.key_codes();
-                Event::KeyUp(KeyEvent::new(char_code, key_code, self.when(), self.modifiers()))
+                Event::KeyUp(KeyEvent::new(
+                    char_code,
+                    key_code,
+                    self.when(),
+                    self.modifiers(),
+                ))
             }
             event_kind::AUTO_KEY => {
                 let (char_code, key_code) = self.key_codes();
-                Event::AutoKey(KeyEvent::new(char_code, key_code, self.when(), self.modifiers()))
+                Event::AutoKey(KeyEvent::new(
+                    char_code,
+                    key_code,
+                    self.when(),
+                    self.modifiers(),
+                ))
             }
-            event_kind::UPDATE_EVT => Event::Update(WindowRef::from_ptr(self.window())),
+            event_kind::UPDATE_EVT => Event::Update(WindowId::from_ptr(self.window())),
             event_kind::DISK_EVT => {
                 let message = self.message();
                 Event::Disk(DiskEvent::new(
@@ -957,7 +1004,7 @@ impl EventRecord {
                 ))
             }
             event_kind::ACTIVATE_EVT => Event::Activate(ActivateEvent::new(
-                WindowRef::from_ptr(self.window()),
+                WindowId::from_ptr(self.window()),
                 self.is_activating(),
                 self.when(),
                 self.modifiers(),
@@ -1041,11 +1088,17 @@ pub mod window_part_code {
 ///     WindowPart::MenuBar => {
 ///         // Handle menu bar click
 ///     }
-///     WindowPart::Content(window) => {
-///         // Handle click in window content
+///     WindowPart::Content(id) => {
+///         // Compare id to your handles
+///         if self.main_window == id {
+///             id.select();
+///         }
 ///     }
-///     WindowPart::GoAway(window) => {
+///     WindowPart::GoAway(id) => {
 ///         // Handle close box click
+///         if id.track_go_away(click_point) {
+///             // Window should be closed
+///         }
 ///     }
 ///     _ => {}
 /// }
@@ -1057,44 +1110,45 @@ pub enum WindowPart {
     /// Click in menu bar.
     MenuBar,
     /// Click in a system window (desk accessory).
-    SystemWindow(WindowRef),
+    SystemWindow(WindowId),
     /// Click in window content area.
-    Content(WindowRef),
+    Content(WindowId),
     /// Click in window drag region (title bar).
-    Drag(WindowRef),
+    Drag(WindowId),
     /// Click in window grow box (resize corner).
-    Grow(WindowRef),
+    Grow(WindowId),
     /// Click in window close box.
-    GoAway(WindowRef),
+    GoAway(WindowId),
     /// Click in window zoom-in box.
-    ZoomIn(WindowRef),
+    ZoomIn(WindowId),
     /// Click in window zoom-out box.
-    ZoomOut(WindowRef),
+    ZoomOut(WindowId),
 }
 
 /// Result of calling [`WindowPart::default_behavior`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug)]
 pub enum DefaultBehaviorResult {
     /// No special action needed.
     None,
     /// The close box was clicked and confirmed - application should close this window.
-    CloseRequested(WindowRef),
+    /// The `WindowId` identifies which window should be closed.
+    CloseRequested(WindowId),
 }
 
 impl WindowPart {
-    /// Get the associated window, if any.
+    /// Get the associated window id, if any.
     ///
     /// Returns `None` for `Desktop` and `MenuBar`.
-    pub fn window(&self) -> Option<WindowRef> {
-        match *self {
+    pub fn window(&self) -> Option<WindowId> {
+        match self {
             Self::Desktop | Self::MenuBar => None,
-            Self::SystemWindow(w)
-            | Self::Content(w)
-            | Self::Drag(w)
-            | Self::Grow(w)
-            | Self::GoAway(w)
-            | Self::ZoomIn(w)
-            | Self::ZoomOut(w) => Some(w),
+            Self::SystemWindow(id)
+            | Self::Content(id)
+            | Self::Drag(id)
+            | Self::Grow(id)
+            | Self::GoAway(id)
+            | Self::ZoomIn(id)
+            | Self::ZoomOut(id) => Some(*id),
         }
     }
 
@@ -1125,16 +1179,18 @@ impl WindowPart {
     /// # Returns
     ///
     /// - `DefaultBehaviorResult::None` for most cases
-    /// - `DefaultBehaviorResult::CloseRequested(window)` when the close box was clicked and confirmed
+    /// - `DefaultBehaviorResult::CloseRequested(id)` when the close box was clicked and confirmed
     ///
     /// # Example
     ///
     /// ```rust,ignore
     /// fn mouse_down(&mut self, event: MouseEvent, ctx: &mut EventContext) {
-    ///     // Menu bar clicks are handled automatically - this only receives non-menu clicks
     ///     match event.find_window().default_behavior(&event, &ctx.drag_bounds()) {
-    ///         DefaultBehaviorResult::CloseRequested(_) => {
-    ///             self.running = false;
+    ///         DefaultBehaviorResult::CloseRequested(id) => {
+    ///             // Find and close the matching window
+    ///             if self.main_window == id {
+    ///                 ctx.close_window(self.main_window.take().unwrap());
+    ///             }
     ///         }
     ///         DefaultBehaviorResult::None => {}
     ///     }
@@ -1146,30 +1202,30 @@ impl WindowPart {
         drag_bounds: &crate::quickdraw::Rect,
     ) -> DefaultBehaviorResult {
         match self {
-            Self::Content(window) => {
-                window.select();
+            Self::Content(id) => {
+                id.select();
                 DefaultBehaviorResult::None
             }
-            Self::Drag(window) => {
-                window.drag(mouse.location(), drag_bounds);
+            Self::Drag(id) => {
+                id.drag(mouse.location(), drag_bounds);
                 DefaultBehaviorResult::None
             }
-            Self::GoAway(window) => {
-                if window.track_go_away(mouse.location()) {
-                    DefaultBehaviorResult::CloseRequested(window)
+            Self::GoAway(id) => {
+                if id.track_go_away(mouse.location()) {
+                    DefaultBehaviorResult::CloseRequested(id)
                 } else {
                     DefaultBehaviorResult::None
                 }
             }
-            Self::ZoomIn(window) => {
-                if window.track_box(mouse.location(), window_part_code::IN_ZOOM_IN) {
-                    window.zoom(window_part_code::IN_ZOOM_IN, true);
+            Self::ZoomIn(id) => {
+                if id.track_box(mouse.location(), window_part_code::IN_ZOOM_IN) {
+                    id.zoom(window_part_code::IN_ZOOM_IN, true);
                 }
                 DefaultBehaviorResult::None
             }
-            Self::ZoomOut(window) => {
-                if window.track_box(mouse.location(), window_part_code::IN_ZOOM_OUT) {
-                    window.zoom(window_part_code::IN_ZOOM_OUT, true);
+            Self::ZoomOut(id) => {
+                if id.track_box(mouse.location(), window_part_code::IN_ZOOM_OUT) {
+                    id.zoom(window_part_code::IN_ZOOM_OUT, true);
                 }
                 DefaultBehaviorResult::None
             }
@@ -1197,15 +1253,18 @@ impl WindowPart {
 ///             // Menu bar clicks are handled automatically by MacApp::run()
 ///             // via the menu_command() trait method
 ///         }
-///         WindowPart::Content(window) => {
-///             // Handle content click
+///         WindowPart::Content(id) => {
+///             // Compare id to your handles
+///             if self.main_window == id {
+///                 id.select();
+///             }
 ///         }
-///         WindowPart::Drag(window) => {
-///             window.drag(event.where_(), &drag_bounds);
+///         WindowPart::Drag(id) => {
+///             id.drag(event.where_(), &drag_bounds);
 ///         }
-///         WindowPart::GoAway(window) => {
-///             if window.track_go_away(event.where_()) {
-///                 window.dispose();
+///         WindowPart::GoAway(id) => {
+///             if id.track_go_away(event.where_()) {
+///                 // Close the matching window handle
 ///             }
 ///         }
 ///         _ => {}
@@ -1219,13 +1278,13 @@ pub fn find_window(point: Point) -> WindowPart {
     match part_code {
         window_part_code::IN_DESK => WindowPart::Desktop,
         window_part_code::IN_MENU_BAR => WindowPart::MenuBar,
-        window_part_code::IN_SYS_WINDOW => WindowPart::SystemWindow(WindowRef::from_ptr(window_ref)),
-        window_part_code::IN_CONTENT => WindowPart::Content(WindowRef::from_ptr(window_ref)),
-        window_part_code::IN_DRAG => WindowPart::Drag(WindowRef::from_ptr(window_ref)),
-        window_part_code::IN_GROW => WindowPart::Grow(WindowRef::from_ptr(window_ref)),
-        window_part_code::IN_GO_AWAY => WindowPart::GoAway(WindowRef::from_ptr(window_ref)),
-        window_part_code::IN_ZOOM_IN => WindowPart::ZoomIn(WindowRef::from_ptr(window_ref)),
-        window_part_code::IN_ZOOM_OUT => WindowPart::ZoomOut(WindowRef::from_ptr(window_ref)),
+        window_part_code::IN_SYS_WINDOW => WindowPart::SystemWindow(WindowId::from_ptr(window_ref)),
+        window_part_code::IN_CONTENT => WindowPart::Content(WindowId::from_ptr(window_ref)),
+        window_part_code::IN_DRAG => WindowPart::Drag(WindowId::from_ptr(window_ref)),
+        window_part_code::IN_GROW => WindowPart::Grow(WindowId::from_ptr(window_ref)),
+        window_part_code::IN_GO_AWAY => WindowPart::GoAway(WindowId::from_ptr(window_ref)),
+        window_part_code::IN_ZOOM_IN => WindowPart::ZoomIn(WindowId::from_ptr(window_ref)),
+        window_part_code::IN_ZOOM_OUT => WindowPart::ZoomOut(WindowId::from_ptr(window_ref)),
         _ => WindowPart::Desktop, // Unknown part code, treat as desktop
     }
 }

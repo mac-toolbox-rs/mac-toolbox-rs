@@ -12,22 +12,30 @@ use mac_toolbox::os::delay;
 use mac_toolbox::p;
 use mac_toolbox::quickdraw::Rect;
 use mac_toolbox::sound::sys_beep;
+use mac_toolbox::windows::WindowHandle;
 use mac_toolbox_macros::mac_main;
 
 #[mac_main]
 fn main() {
     // Initialize all managers
-    let mut app = MacApp::new().init_all();
+    let app = MacApp::new().init_all();
 
     // Set up window
     let screen_bounds = app.qd().screen_bounds();
     let wind_rect = screen_bounds.inset_by(50, 50);
     let drag_bounds = Rect::new(20, 4, screen_bounds.bottom() - 4, screen_bounds.right() - 4);
 
-    let window = app.new_window(&wind_rect, p!("Parsed Events Demo"), true);
+    // Convert to EventContext for window operations
+    let mut ctx = app.into_context();
+
+    // Store handle in Option for ownership tracking
+    let mut main_window: Option<WindowHandle> = Some(
+        ctx.create_window(&wind_rect, p!("Parsed Events Demo"), true).unwrap()
+    );
+    main_window.as_ref().unwrap().show();
 
     // Initial draw
-    let port = app.set_port(&window);
+    let port = ctx.set_port(main_window.as_ref().unwrap());
     let content = wind_rect.to_local();
     port.erase_rect(&content);
     port.frame_rect(&content.inset_by(10, 10));
@@ -47,8 +55,8 @@ fn main() {
             Event::MouseDown(mouse) => {
                 // Handle mouse down with find_window
                 match mouse.find_window() {
-                    WindowPart::Content(window) => {
-                        window.select();
+                    WindowPart::Content(id) => {
+                        id.select();
 
                         // Show modifier state on click
                         if mouse.modifiers().shift() {
@@ -70,13 +78,13 @@ fn main() {
                             delay(8);
                         }
                     }
-                    WindowPart::Drag(window) => {
-                        window.drag(mouse.location(), &drag_bounds);
+                    WindowPart::Drag(id) => {
+                        id.drag(mouse.location(), &drag_bounds);
                     }
-                    WindowPart::GoAway(window) => {
+                    WindowPart::GoAway(id) => {
                         // Track the close box - shows pressed animation and
                         // returns true only if released inside the box
-                        if window.track_go_away(mouse.location()) {
+                        if id.track_go_away(mouse.location()) {
                             running = false;
                         }
                     }
@@ -109,11 +117,15 @@ fn main() {
                 }
             }
 
-            Event::Update(window) => {
-                window.begin_update();
-                port.erase_rect(&content);
-                port.frame_rect(&content.inset_by(10, 10));
-                window.end_update();
+            Event::Update(id) => {
+                // Check if this is our window
+                if main_window == id {
+                    id.begin_update();
+                    let port = ctx.set_port(&id);
+                    port.erase_rect(&content);
+                    port.frame_rect(&content.inset_by(10, 10));
+                    id.end_update();
+                }
             }
 
             Event::Activate(activate) => {
@@ -138,5 +150,9 @@ fn main() {
             _ => {}
         }
     }
-    // window is automatically disposed when it goes out of scope
+
+    // Close the window if it's still open
+    if let Some(handle) = main_window.take() {
+        ctx.close_window(handle);
+    }
 }

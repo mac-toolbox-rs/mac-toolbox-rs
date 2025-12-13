@@ -75,18 +75,22 @@ fn main() -> Result<(), ()> {
 
     // Initialize all the needed managers using MacApp's typestate pattern.
     // This ensures proper initialization order at compile time.
-    let mut app = MacApp::new().init_all();
+    let app = MacApp::new().init_all();
     let qd = app.qd();
 
     // Make a new window for drawing in, and it must be a color window.
     // The window is full screen size, made smaller to make it more visible.
     let wind_rect = qd.screen_bounds().inset_by(50, 50);
 
+    // Convert to EventContext for window operations
+    let mut ctx = app.into_context();
+
     // Create a color window using the convenience method
-    let window = app.new_window(&wind_rect, p!("Rust Land"), false);
+    let handle = ctx.create_window(&wind_rect, p!("Rust Land"), false).unwrap();
+    handle.show();
 
     // Set as current port, erase the window content, and set font size
-    let port = app.set_port(&window);
+    let port = ctx.set_port(&handle);
     let local_rect = wind_rect.to_local();
     port.erase_rect(&local_rect);
     port.text_size(BALL_SIZE);
@@ -96,6 +100,7 @@ fn main() -> Result<(), ()> {
         new_ball(&port, &wind_rect);
     }
 
-    // window is automatically disposed when it goes out of scope
+    // Explicitly close the window (consumes the WindowHandle)
+    ctx.close_window(handle);
     Ok(())
 }

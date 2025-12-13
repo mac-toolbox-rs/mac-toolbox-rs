@@ -376,8 +376,8 @@ pub static EMPTY: &pstr = {
 /// }
 ///
 /// // Usage:
-/// let buf = ErrorStrings::FileNotFound.get_pstr();
-/// let msg = pstr::from_bytes(&buf).unwrap();
+/// let mut buf = Pstr255::new();
+/// let msg = ErrorStrings::FileNotFound.load_into(&mut buf);
 /// ```
 pub trait StringListItem: Sized + Copy {
     /// The STR# resource ID this enum is associated with.
@@ -454,7 +454,7 @@ macro_rules! define_pstr_buffer {
             }
 
             /// Returns a pointer to the Pascal string.
-            #[inline]
+            #[inline(never)]
             pub fn as_ptr(&self) -> *const u8 {
                 self.data.as_ptr()
             }
@@ -498,6 +498,56 @@ macro_rules! define_pstr_buffer {
                 let len = bytes.len().min($max_len);
                 self.data[0] = len as u8;
                 self.data[1..1 + len].copy_from_slice(&bytes[..len]);
+            }
+
+            /// Copies a Pascal string into this buffer.
+            ///
+            /// If the source string is longer than this buffer's capacity,
+            /// it is truncated.
+            #[inline]
+            pub fn copy_from_pstr(&mut self, src: &pstr) {
+                // Use volatile reads directly from the pstr's raw bytes
+                // to avoid DST pointer issues on PowerPC
+                let src_bytes = src.as_raw_bytes();
+
+                // Read length from source and write to destination
+                unsafe {
+                    let actual_len = core::ptr::read_volatile(&src_bytes[0]) as usize;
+                    let copy_len = actual_len.min($max_len);
+                    core::ptr::write_volatile(&mut self.data[0], copy_len as u8);
+
+                    // Copy character bytes
+                    for i in 0..copy_len {
+                        let byte = core::ptr::read_volatile(&src_bytes[i + 1]);
+                        core::ptr::write_volatile(&mut self.data[i + 1], byte);
+                    }
+                }
+            }
+
+            /// Copies a Pascal string from a raw pointer into this buffer.
+            ///
+            /// This is useful when you have a raw pointer from a Toolbox call
+            /// and want to avoid creating a `&pstr` reference, which can have
+            /// issues with DST fat pointers on some platforms.
+            ///
+            /// If the source string is longer than this buffer's capacity,
+            /// it is truncated.
+            ///
+            /// # Safety
+            ///
+            /// The caller must ensure that `src` points to a valid Pascal string
+            /// (length byte followed by that many character bytes).
+            #[inline(never)]
+            pub unsafe fn copy_from_ptr(&mut self, src: *const u8) {
+                let src_len = core::ptr::read_volatile(src) as usize;
+                let len = src_len.min($max_len);
+                core::ptr::write_volatile(&mut self.data[0], len as u8);
+                // Copy character bytes one at a time using volatile reads/writes
+                // to prevent optimizer from removing the operations
+                for i in 0..len {
+                    let byte = core::ptr::read_volatile(src.add(i + 1));
+                    core::ptr::write_volatile(&mut self.data[i + 1], byte);
+                }
             }
 
             /// Clears the string, setting its length to zero.
@@ -589,8 +639,9 @@ define_pstr_buffer!(
     /// use mac_toolbox::strings::Pstr255;
     ///
     /// // Load a string from resources
-    /// let msg = ErrorStrings::FileNotFound.get_pstr();
-    /// port.draw_string(&msg);  // Pstr255 derefs to &pstr
+    /// let mut buf = Pstr255::new();
+    /// ErrorStrings::FileNotFound.load_into(&mut buf);
+    /// port.draw_string(&buf);  // Pstr255 derefs to &pstr
     /// ```
     Pstr255, 255, 256
 );
@@ -633,71 +684,195 @@ define_pstr_buffer!(
 );
 
 // ============================================================================
-// Shared string resource support (for p_rsrc! macro)
+// Unit Tests
 // ============================================================================
 
-/// Resource ID for the shared string list used by `p_rsrc!` macro.
-pub const SHARED_STR_RSRC_ID: i16 = 32000;
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-/// Resource ID for the hash lookup table used by `p_rsrc!` macro.
-pub const SHARED_STR_LOOKUP_ID: i16 = 32001;
+    #[test]
+    fn test_pstr_from_bytes() {
+        let bytes = [5, b'H', b'e', b'l', b'l', b'o'];
+        let s = pstr::from_bytes(&bytes).unwrap();
+        assert_eq!(s.len(), 5);
+        assert_eq!(s.as_bytes(), b"Hello");
+    }
 
-/// Lookup table loaded from resource fork.
-///
-/// This is initialized on first use from STR# 32001 which contains
-/// a binary lookup table of (hash, index) pairs sorted by hash.
-static mut LOOKUP_TABLE: Option<&'static [(u16, u16)]> = None;
+    #[test]
+    fn test_pstr_from_bytes_empty() {
+        let bytes = [0u8];
+        let s = pstr::from_bytes(&bytes).unwrap();
+        assert_eq!(s.len(), 0);
+        assert!(s.is_empty());
+    }
 
-/// Initialize the lookup table from the resource fork.
-///
-/// Loads STR# 32001 which contains a raw binary lookup table.
-/// The table is a sequence of (hash: u16, index: u16) pairs sorted by hash.
-fn init_lookup_table() -> &'static [(u16, u16)] {
-    // Load the lookup table resource as raw bytes
-    // For now, return empty table - will be populated by macpak at build time
-    //
-    // The actual implementation will:
-    // 1. Call GetResource('STR#', SHARED_STR_LOOKUP_ID)
-    // 2. Lock the handle
-    // 3. Parse the binary data as (u16, u16) pairs
-    // 4. Return a static reference (resource handles are never purged if locked)
-    //
-    // TODO: Implement actual resource loading once we have Handle support
-    static EMPTY: [(u16, u16); 0] = [];
-    &EMPTY
-}
+    #[test]
+    fn test_pstr_from_bytes_invalid_empty_slice() {
+        let bytes: [u8; 0] = [];
+        assert!(pstr::from_bytes(&bytes).is_none());
+    }
 
-/// Find the 1-based string index for a given hash.
-///
-/// This function is called by `p_rsrc!` macro-generated code to convert
-/// a compile-time string hash into a runtime 1-based STR# index.
-///
-/// Uses binary search on the sorted lookup table for O(log n) lookup.
-///
-/// # Returns
-///
-/// The 1-based index into STR# 32000, or 0 if the hash is not found.
-/// A return value of 0 indicates a hash collision or missing string,
-/// and `GetIndString` will return an empty string.
-#[inline]
-pub fn lookup_shared_string(hash: u16) -> i16 {
-    // Safety: We only read/write LOOKUP_TABLE in single-threaded Classic Mac OS
-    // and the write only happens once during initialization.
-    let table = unsafe {
-        let ptr = core::ptr::addr_of_mut!(LOOKUP_TABLE);
-        match (*ptr).as_ref() {
-            Some(t) => *t,
-            None => {
-                let t = init_lookup_table();
-                *ptr = Some(t);
-                t
-            }
+    #[test]
+    fn test_pstr_from_bytes_invalid_length() {
+        // Length byte says 10, but only 5 bytes available
+        let bytes = [10, b'H', b'e', b'l', b'l', b'o'];
+        assert!(pstr::from_bytes(&bytes).is_none());
+    }
+
+    #[test]
+    fn test_pstr255_new() {
+        let buf = Pstr255::new();
+        assert_eq!(buf.len(), 0);
+        assert!(buf.is_empty());
+    }
+
+    #[test]
+    fn test_pstr255_set_from_bytes() {
+        let mut buf = Pstr255::new();
+        buf.set_from_bytes(b"Hello");
+        assert_eq!(buf.len(), 5);
+        assert_eq!(buf.as_pstr().as_bytes(), b"Hello");
+    }
+
+    #[test]
+    fn test_pstr15_set_from_bytes() {
+        let mut buf = Pstr15::new();
+        buf.set_from_bytes(b"Hello");
+        assert_eq!(buf.len(), 5);
+        assert_eq!(buf.as_pstr().as_bytes(), b"Hello");
+    }
+
+    #[test]
+    fn test_pstr15_set_from_bytes_truncation() {
+        let mut buf = Pstr15::new();
+        buf.set_from_bytes(b"This is a very long string that exceeds 15 chars");
+        assert_eq!(buf.len(), 15);
+        assert_eq!(buf.as_pstr().as_bytes(), b"This is a very ");
+    }
+
+    #[test]
+    fn test_copy_from_ptr_basic() {
+        // Create a source Pstr255 with "Hello"
+        let mut src = Pstr255::new();
+        src.set_from_bytes(b"Hello");
+
+        // Copy to destination using copy_from_ptr
+        let mut dst = Pstr15::new();
+        unsafe {
+            dst.copy_from_ptr(src.as_ptr());
         }
-    };
 
-    // Binary search for hash
-    match table.binary_search_by_key(&hash, |&(h, _)| h) {
-        Ok(i) => table[i].1 as i16,
-        Err(_) => 0, // Not found - return invalid index
+        assert_eq!(dst.len(), 5);
+        assert_eq!(dst.as_pstr().as_bytes(), b"Hello");
+    }
+
+    #[test]
+    fn test_copy_from_ptr_truncation() {
+        // Create a source with "File not found" (14 chars)
+        let mut src = Pstr255::new();
+        src.set_from_bytes(b"File not found");
+        assert_eq!(src.len(), 14);
+
+        // Copy to Pstr15 (max 15 chars) - should fit
+        let mut dst = Pstr15::new();
+        unsafe {
+            dst.copy_from_ptr(src.as_ptr());
+        }
+
+        assert_eq!(dst.len(), 14);
+        assert_eq!(dst.as_pstr().as_bytes(), b"File not found");
+    }
+
+    #[test]
+    fn test_copy_from_ptr_truncation_needed() {
+        // Create a source with a long string (40 chars)
+        let mut src = Pstr255::new();
+        src.set_from_bytes(b"This string is longer than 15 characters");
+        assert_eq!(src.len(), 40);
+
+        // Copy to Pstr15 - should truncate to 15
+        let mut dst = Pstr15::new();
+        unsafe {
+            dst.copy_from_ptr(src.as_ptr());
+        }
+
+        assert_eq!(dst.len(), 15);
+        assert_eq!(dst.as_pstr().as_bytes(), b"This string is ");
+    }
+
+    #[test]
+    fn test_copy_from_pstr_basic() {
+        // Create a source Pstr255 with "Hello"
+        let mut src = Pstr255::new();
+        src.set_from_bytes(b"Hello");
+
+        // Copy using copy_from_pstr (which internally uses copy_from_ptr)
+        let mut dst = Pstr15::new();
+        dst.copy_from_pstr(src.as_pstr());
+
+        assert_eq!(dst.len(), 5);
+        assert_eq!(dst.as_pstr().as_bytes(), b"Hello");
+    }
+
+    #[test]
+    fn test_copy_from_pstr_file_not_found() {
+        // Simulate what happens with "File not found" from GetIndString
+        let mut src = Pstr255::new();
+        src.set_from_bytes(b"File not found");
+
+        let mut dst = Pstr15::new();
+        dst.copy_from_pstr(src.as_pstr());
+
+        assert_eq!(dst.len(), 14);
+        assert_eq!(dst.as_pstr().as_bytes(), b"File not found");
+    }
+
+    #[test]
+    fn test_raw_bytes_layout() {
+        // Verify the raw byte layout of a Pascal string buffer
+        let mut buf = Pstr255::new();
+        buf.set_from_bytes(b"Test");
+
+        let raw = buf.as_bytes();
+        assert_eq!(raw[0], 4); // Length byte
+        assert_eq!(raw[1], b'T');
+        assert_eq!(raw[2], b'e');
+        assert_eq!(raw[3], b's');
+        assert_eq!(raw[4], b't');
+    }
+
+    #[test]
+    fn test_as_ptr_returns_length_byte() {
+        let mut buf = Pstr255::new();
+        buf.set_from_bytes(b"Hello");
+
+        let ptr = buf.as_ptr();
+        unsafe {
+            assert_eq!(*ptr, 5); // Length byte should be 5
+            assert_eq!(*ptr.add(1), b'H');
+            assert_eq!(*ptr.add(2), b'e');
+        }
+    }
+
+    #[test]
+    fn test_pstr_as_ptr_matches_buffer() {
+        let mut buf = Pstr255::new();
+        buf.set_from_bytes(b"Hello");
+
+        // Get pointer via buffer directly
+        let buf_ptr = buf.as_ptr();
+
+        // Get pointer via as_pstr()
+        let pstr_ptr = buf.as_pstr().as_ptr();
+
+        // They should point to the same location
+        assert_eq!(buf_ptr, pstr_ptr);
+
+        // And both should read the same data
+        unsafe {
+            assert_eq!(*buf_ptr, *pstr_ptr);
+            assert_eq!(*buf_ptr.add(1), *pstr_ptr.add(1));
+        }
     }
 }

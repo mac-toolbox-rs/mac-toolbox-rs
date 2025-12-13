@@ -10,18 +10,15 @@
 #![no_std]
 #![no_main]
 
+use mac_toolbox::app::MacApp;
 use mac_toolbox::os::delay;
 use mac_toolbox::quickdraw::{
-    erase_rect, fill_oval, frame_oval, frame_rect, frame_round_rect, init_graf, line_to, move_to,
-    paint_rect, pen_normal, pen_size, Pattern, QDGlobals, Rect,
+    erase_rect, fill_oval, frame_oval, frame_rect, frame_round_rect, line_to, move_to,
+    paint_rect, pen_normal, pen_size, Pattern, Rect,
 };
 use mac_toolbox::sound::sys_beep;
-use mac_toolbox::windows::{init_windows, proc_id, Window};
 use mac_toolbox::p;
 use mac_toolbox_macros::mac_main;
-
-// Global storage for QuickDraw - must be static for program lifetime
-static mut QD: QDGlobals = QDGlobals::new();
 
 /// Draw a simple test pattern of lines.
 fn draw_lines() {
@@ -98,27 +95,23 @@ fn test_erase() {
 
 #[mac_main]
 fn main() {
-    // Initialize QuickDraw
-    unsafe {
-        init_graf(&mut QD);
-    }
-
-    // Initialize Window Manager
-    init_windows();
+    // Initialize all managers using MacApp
+    let app = MacApp::new().init_all();
 
     // Create a window to draw into
     // Window bounds are in global (screen) coordinates
     let window_bounds = Rect::new(50, 50, 330, 330);
-    let window = Window::new(
-        &window_bounds,
-        p!("QuickDraw Test"),
-        true, // visible
-        proc_id::DOCUMENT_PROC,
-        true, // has close box
-    );
 
-    // Set the window as our drawing port using low-level API
-    unsafe { mac_toolbox::sys::SetPort(window.as_ptr()) };
+    // Convert to EventContext for window operations
+    let mut ctx = app.into_context();
+
+    let handle = ctx
+        .create_window(&window_bounds, p!("QuickDraw Test"), true)
+        .unwrap();
+    handle.show();
+
+    // Set the window as our drawing port
+    let _port = ctx.set_port(&handle);
 
     // Beep to signal start
     sys_beep(5);
@@ -138,5 +131,6 @@ fn main() {
     // Keep the window open for a few seconds to see the results
     delay(300); // 5 seconds at 60 ticks/sec
 
-    // window is automatically disposed when it goes out of scope
+    // Explicitly close the window (consumes the WindowHandle)
+    ctx.close_window(handle);
 }
