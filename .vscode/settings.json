@@ -7,5 +7,5 @@
     "rust-analyzer.cargo.target": null,
     "rust-analyzer.check.allTargets": false,
     "rust-analyzer.check.targets": [],
-    "rust-analyzer.cargo.features": "all"
+    "rust-analyzer.cargo.features": ["panic_alert", "utf8", "alloc"]
 }
