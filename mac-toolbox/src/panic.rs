@@ -9,13 +9,10 @@
 //! The panic alert requires ALRT and DITL resources at ID 32100.
 //! These are automatically registered by the `#[mac_main]` macro
 //! when the `panic_alert` feature is enabled.
-//!
-//! # Implementation Notes
-//!
-//! All buffer manipulation uses raw pointer operations instead of slice
-//! operations. Slice bounds checking generates code that crashes on
-//! PowerPC Classic Mac OS.
 
+use core::fmt::Write;
+
+use crate::strings::Pstr255;
 use mac_toolbox_sys::{
     ExitToShell, InitDialogs, InitFonts, InitGraf, InitMenus, InitWindows, ParamText, StopAlert,
     TEInit,
@@ -246,6 +243,99 @@ pub fn show_panic_alert_with_location(
 
         // Set the message text (^0 placeholder)
         ParamText(buf, EMPTY.as_ptr(), EMPTY.as_ptr(), EMPTY.as_ptr());
+
+        // Show stop alert with the stop icon
+        StopAlert(PANIC_ALERT_ID, core::ptr::null_mut());
+
+        // Exit
+        ExitToShell();
+        core::hint::unreachable_unchecked()
+    }
+}
+
+/// Count the number of decimal digits in a u32.
+#[inline]
+fn count_digits(mut n: u32) -> usize {
+    let mut count = 1;
+    while n >= 10 {
+        n /= 10;
+        count += 1;
+    }
+    count
+}
+
+/// Display a panic alert with the panic message and location, then exit.
+///
+/// Shows the panic message on the first line and the source location
+/// (file:line:col) on the second line. If the message is too long to fit,
+/// it is truncated to preserve the location information.
+///
+/// # Arguments
+///
+/// * `message` - The panic message from `PanicInfo::message()`
+/// * `file` - The source file where the panic occurred
+/// * `line` - The line number where the panic occurred
+/// * `col` - The column number where the panic occurred
+///
+/// # Returns
+///
+/// This function never returns - it displays the alert and then exits.
+pub fn show_panic_alert_with_message(
+    message: &core::panic::PanicMessage<'_>,
+    file: &str,
+    line: u32,
+    col: u32,
+) -> ! {
+    static EMPTY: [u8; 1] = [0];
+
+    unsafe {
+        // Initialize Toolbox managers needed for alerts
+        static mut QD_GLOBALS: [u8; 206] = [0; 206];
+        InitGraf(
+            core::ptr::addr_of_mut!(QD_GLOBALS)
+                .cast::<u8>()
+                .add(206)
+                .cast(),
+        );
+        InitFonts();
+        InitWindows();
+        InitMenus();
+        TEInit();
+        InitDialogs(core::ptr::null_mut());
+
+        // Calculate space needed for location line:
+        // newline (1) + file + ":" (1) + line_digits + ":" (1) + col_digits
+        let line_digits = count_digits(line);
+        let col_digits = count_digits(col);
+        let file_len = file.len().min(200); // Cap file length to leave room
+        let location_len = 1 + file_len + 1 + line_digits + 1 + col_digits;
+
+        // Space available for message
+        let message_capacity = Pstr255::MAX_LEN.saturating_sub(location_len);
+
+        // Format the message into a buffer
+        let mut buf = Pstr255::new();
+        let _ = write!(buf, "{}", message);
+
+        // Truncate message if it's too long to leave room for location
+        if buf.len() > message_capacity {
+            buf.as_bytes_mut()[0] = message_capacity as u8;
+        }
+
+        // Append newline (carriage return on Classic Mac)
+        let _ = buf.write_str("\r");
+
+        // Append file path (truncated if needed)
+        let file_bytes = file.as_bytes();
+        let file_to_write = &file_bytes[..file_len];
+        // Safety: file is valid UTF-8, and we're just taking a prefix
+        let _ = buf.write_str(core::str::from_utf8_unchecked(file_to_write));
+
+        // Append :line:col
+        let _ = write!(buf, ":{}:{}", line, col);
+
+        // Set the message text (^0 placeholder)
+        ParamText(buf.as_ptr(), EMPTY.as_ptr(), EMPTY.as_ptr(), EMPTY.as_ptr());
 
         // Show stop alert with the stop icon
         StopAlert(PANIC_ALERT_ID, core::ptr::null_mut());

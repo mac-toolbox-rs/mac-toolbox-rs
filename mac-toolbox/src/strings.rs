@@ -622,6 +622,21 @@ macro_rules! define_pstr_buffer {
                 self.as_pstr()
             }
         }
+
+        impl core::fmt::Write for $name {
+            fn write_str(&mut self, s: &str) -> core::fmt::Result {
+                let current_len = self.data[0] as usize;
+                let bytes = s.as_bytes();
+                let available = Self::MAX_LEN - current_len;
+                let to_write = bytes.len().min(available);
+
+                self.data[1 + current_len..1 + current_len + to_write]
+                    .copy_from_slice(&bytes[..to_write]);
+                self.data[0] = (current_len + to_write) as u8;
+
+                Ok(())
+            }
+        }
     };
 }
 

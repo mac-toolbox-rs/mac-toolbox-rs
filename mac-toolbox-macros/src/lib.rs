@@ -460,23 +460,24 @@ pub fn mac_main(attr: TokenStream, input: TokenStream) -> TokenStream {
         #[cfg(feature = "panic_alert")]
         #[panic_handler]
         fn _panic(info: &::core::panic::PanicInfo) -> ! {
-            // Extract location from PanicInfo
-            // Pass raw pointers to avoid any method calls that might allocate
-            // Note: info.message().as_str() doesn't work reliably on this target,
-            // so we skip the message and just show the location
-            if let Some(loc) = info.location() {
-                let file = loc.file();
-                let file_ptr = file.as_ptr();
-                let file_len = file.len();
-                let line = loc.line();
-                let col = loc.column();
+            // Get the panic message
+            let message = info.message();
 
-                ::mac_toolbox::panic::show_panic_alert_with_location(
-                    file_ptr, file_len,
-                    line, col
+            // Extract location from PanicInfo
+            if let Some(loc) = info.location() {
+                ::mac_toolbox::panic::show_panic_alert_with_message(
+                    &message,
+                    loc.file(),
+                    loc.line(),
+                    loc.column()
                 )
             } else {
-                ::mac_toolbox::panic::show_panic_alert_with_line(0)
+                ::mac_toolbox::panic::show_panic_alert_with_message(
+                    &message,
+                    "<unknown>",
+                    0,
+                    0
+                )
             }
         }
 
