@@ -85,6 +85,12 @@ use core::ptr;
 pub trait Window {
     /// Get the raw system window pointer.
     fn as_ptr(&self) -> sys::WindowRef;
+
+    /// Draw all controls in this window.
+    #[inline]
+    fn draw_controls(&self) {
+        unsafe { sys::DrawControls(self.as_ptr()) }
+    }
 }
 
 /// Trait for types that can provide a black-and-white window reference (legacy).
@@ -657,6 +663,12 @@ impl WindowId {
     pub fn track_box(&self, start: crate::quickdraw::Point, part_code: i16) -> bool {
         unsafe { sys::TrackBox(self.0, start.to_sys(), part_code) != 0 }
     }
+
+    /// Draw all controls in this window.
+    #[inline]
+    pub fn draw_controls(&self) {
+        unsafe { sys::DrawControls(self.0) }
+    }
 }
 
 impl Window for WindowId {
@@ -842,6 +854,12 @@ impl WindowHandle {
     #[inline]
     pub fn track_box(&self, start: crate::quickdraw::Point, part_code: i16) -> bool {
         unsafe { sys::TrackBox(self.0, start.to_sys(), part_code) != 0 }
+    }
+
+    /// Draw all controls in this window.
+    #[inline]
+    pub fn draw_controls(&self) {
+        unsafe { sys::DrawControls(self.0) }
     }
 
     /// Get a WindowId for this handle (for comparison purposes).

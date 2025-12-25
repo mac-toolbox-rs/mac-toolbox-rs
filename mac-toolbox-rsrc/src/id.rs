@@ -104,6 +104,10 @@ pub struct IconColor8;
 #[derive(Debug, Clone, Copy)]
 pub struct SmallIcon;
 
+/// Marker type for CNTL (control template) resources.
+#[derive(Debug, Clone, Copy)]
+pub struct Control;
+
 // ============================================================================
 // Type Aliases for Convenience
 // ============================================================================
@@ -134,3 +138,6 @@ pub type VersionId = ResourceId<Version>;
 
 /// An icon resource ID.
 pub type IconId = ResourceId<Icon>;
+
+/// A control resource ID.
+pub type ControlId = ResourceId<Control>;

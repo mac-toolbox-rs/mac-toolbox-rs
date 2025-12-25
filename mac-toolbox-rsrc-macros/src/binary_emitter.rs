@@ -21,6 +21,7 @@ pub fn generate_binary(type_code: &str, id: i16, expr: &Expr) -> Result<Vec<u8>,
         "ICN#" => generate_icn_mask_binary(),
         "icl8" => generate_icl8_binary(),
         "ics#" => generate_ics_binary(),
+        "CNTL" => generate_cntl_binary(expr),
         _ => Err(format!("Unsupported resource type: {}", type_code)),
     }
 }
@@ -204,7 +205,16 @@ fn extract_int_from_macro_body(
                             match next_token {
                                 proc_macro2::TokenTree::Literal(lit) => {
                                     let lit_str = lit.to_string();
-                                    if let Ok(val) = lit_str.parse::<i64>() {
+                                    // Handle hex literals (0x...) and regular integers
+                                    if let Some(hex_val) = lit_str.strip_prefix("0x") {
+                                        if let Ok(val) = i64::from_str_radix(hex_val, 16) {
+                                            return Ok(val);
+                                        }
+                                    } else if let Some(hex_val) = lit_str.strip_prefix("0X") {
+                                        if let Ok(val) = i64::from_str_radix(hex_val, 16) {
+                                            return Ok(val);
+                                        }
+                                    } else if let Ok(val) = lit_str.parse::<i64>() {
                                         return Ok(val);
                                     }
                                 }
@@ -1374,4 +1384,63 @@ fn generate_icl8_binary() -> Result<Vec<u8>, String> {
 fn generate_ics_binary() -> Result<Vec<u8>, String> {
     // ics# = 32 bytes icon + 32 bytes mask = 64 bytes
     Ok(vec![0; 64])
+}
+
+/// Generate binary data for a CNTL (control template) resource.
+///
+/// CNTL resource format (22 bytes minimum + title string):
+/// - Bounds rect: 8 bytes (top, left, bottom, right as i16)
+/// - Value: 2 bytes (i16) - initial value, for popup = initial menu item
+/// - Visible: 2 bytes (i16) - 0 = invisible, 255 = visible
+/// - Max: 2 bytes (i16) - for popup = title width (0 = variable)
+/// - Min: 2 bytes (i16) - for popup = menu resource ID
+/// - ProcID: 2 bytes (i16) - control procedure ID (1008 for popup)
+/// - RefCon: 4 bytes (i32) - for popup = (menuID << 16) | flags
+/// - Title: Pascal string - control title
+fn generate_cntl_binary(expr: &Expr) -> Result<Vec<u8>, String> {
+    let bounds = extract_rect_field(expr, "bounds")?;
+    let value = extract_int_field(expr, "value").unwrap_or(1) as i16;
+    let visible = extract_bool_field(expr, "visible").unwrap_or(true);
+    let max = extract_int_field(expr, "max").unwrap_or(0) as i16;
+    let min = extract_int_field(expr, "min").unwrap_or(0) as i16;
+    let proc_id = extract_int_field(expr, "proc_id")? as i16;
+    let ref_con = extract_int_field(expr, "ref_con").unwrap_or(0) as i32;
+    let title = extract_string_field(expr, "title").unwrap_or_default();
+
+    let mut data = Vec::new();
+
+    // Bounds rect (8 bytes)
+    data.extend_from_slice(&bounds.0.to_be_bytes());
+    data.extend_from_slice(&bounds.1.to_be_bytes());
+    data.extend_from_slice(&bounds.2.to_be_bytes());
+    data.extend_from_slice(&bounds.3.to_be_bytes());
+
+    // Value (2 bytes)
+    data.extend_from_slice(&value.to_be_bytes());
+
+    // Visible (byte + fill byte) - matches CNTL resource format from Controls.r:
+    //   byte invisible, visible;   /* invisible=0, visible=1 */
+    //   fill byte;                 /* padding */
+    let visible_byte: u8 = if visible { 1 } else { 0 };
+    data.push(visible_byte);
+    data.push(0); // fill byte
+
+    // Max (2 bytes)
+    data.extend_from_slice(&max.to_be_bytes());
+
+    // Min (2 bytes)
+    data.extend_from_slice(&min.to_be_bytes());
+
+    // ProcID (2 bytes)
+    data.extend_from_slice(&proc_id.to_be_bytes());
+
+    // RefCon (4 bytes)
+    data.extend_from_slice(&ref_con.to_be_bytes());
+
+    // Title (Pascal string)
+    let title_bytes = string_to_macroman(&title);
+    data.push(title_bytes.len() as u8);
+    data.extend_from_slice(&title_bytes);
+
+    Ok(data)
 }

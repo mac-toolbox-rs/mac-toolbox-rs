@@ -139,6 +139,9 @@ fn generate_bindings() {
         .allowlist_function("SetClip")
         .allowlist_function("GetClip")
         .allowlist_function("ClipRect")
+        // QuickDraw coordinate conversion
+        .allowlist_function("GlobalToLocal")
+        .allowlist_function("LocalToGlobal")
         // Window Manager functions
         .allowlist_function("InitWindows")
         .allowlist_function("NewWindow")
@@ -165,6 +168,7 @@ fn generate_bindings() {
         .allowlist_function("DragWindow")
         .allowlist_function("ZoomWindow")
         .allowlist_function("TrackGoAway")
+        .allowlist_function("TrackBox")
         .allowlist_function("InvalRect")
         .allowlist_function("InvalRgn")
         .allowlist_function("ValidRect")
@@ -224,6 +228,34 @@ fn generate_bindings() {
         .allowlist_function("IsDialogEvent")
         .allowlist_function("DialogSelect")
         .allowlist_function("ParamText")
+        // Control Manager functions
+        .allowlist_function("NewControl")
+        .allowlist_function("GetNewControl")
+        .allowlist_function("DisposeControl")
+        .allowlist_function("KillControls")
+        .allowlist_function("GetControlValue")
+        .allowlist_function("SetControlValue")
+        .allowlist_function("GetControlMinimum")
+        .allowlist_function("SetControlMinimum")
+        .allowlist_function("GetControlMaximum")
+        .allowlist_function("SetControlMaximum")
+        .allowlist_function("ShowControl")
+        .allowlist_function("HideControl")
+        .allowlist_function("DrawControls")
+        .allowlist_function("Draw1Control")
+        .allowlist_function("HiliteControl")
+        .allowlist_function("FindControl")
+        .allowlist_function("TrackControl")
+        .allowlist_function("TestControl")
+        .allowlist_function("GetControlTitle")
+        .allowlist_function("SetControlTitle")
+        .allowlist_function("GetControlReference")
+        .allowlist_function("SetControlReference")
+        .allowlist_function("MoveControl")
+        .allowlist_function("SizeControl")
+        .allowlist_function("UpdateControls")
+        .allowlist_function("SetControlAction")
+        .allowlist_function("GetControlAction")
         // TextEdit functions
         .allowlist_function("TEInit")
         .allowlist_function("TENew")
@@ -325,6 +357,12 @@ fn generate_bindings() {
         // Dialog Manager types
         .allowlist_type("DialogPtr")
         .allowlist_type("DialogRef")
+        // Control Manager types
+        .allowlist_type("ControlRecord")
+        .allowlist_type("ControlRef")
+        .allowlist_type("ControlHandle")
+        .allowlist_type("ControlPartCode")
+        .allowlist_type("ControlActionUPP")
         // TextEdit types
         .allowlist_type("TEHandle")
         .allowlist_type("TEPtr")
@@ -335,7 +373,9 @@ fn generate_bindings() {
         // Skip layout tests for types that contain pointers because bindgen
         // runs on 64-bit host but target is 32-bit PowerPC (pointer size mismatch)
         .layout_tests(false)
-        // Add PartialEq/Eq derives for Pattern type
+        // Add derives for structs - Copy is needed for event handling and value passing
+        .derive_copy(true)
+        .derive_debug(true)
         .derive_partialeq(true)
         .derive_eq(true)
         .derive_default(true)

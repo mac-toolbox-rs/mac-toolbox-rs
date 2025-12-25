@@ -884,6 +884,358 @@ impl EventContext {
     }
 
     // ========================================================================
+    // Control Creation
+    // ========================================================================
+
+    /// Create a new control in a window.
+    ///
+    /// # Arguments
+    ///
+    /// * `window` - The window that will own this control
+    /// * `bounds` - Control's bounding rectangle in local coordinates
+    /// * `title` - Control title (for buttons, checkboxes, etc.)
+    /// * `visible` - Whether control is initially visible
+    /// * `value` - Initial value
+    /// * `min` - Minimum value
+    /// * `max` - Maximum value
+    /// * `proc_id` - Control definition procedure ID
+    ///
+    /// # Example
+    ///
+    /// ```rust,ignore
+    /// // Create an OK button
+    /// let btn_bounds = Rect::new(100, 20, 120, 80);
+    /// let ok_button = ctx.create_control(
+    ///     &self.window.as_ref().unwrap(),
+    ///     &btn_bounds,
+    ///     p!("OK"),
+    ///     true, 0, 0, 1,
+    ///     controls::proc_id::PUSH_BUTTON,
+    /// );
+    /// ```
+    #[inline]
+    pub fn create_control(
+        &self,
+        window: &impl crate::windows::Window,
+        bounds: &Rect,
+        title: &pstr,
+        visible: bool,
+        value: i16,
+        min: i16,
+        max: i16,
+        proc_id: i16,
+    ) -> Option<crate::controls::ControlHandle> {
+        let handle = unsafe {
+            sys::NewControl(
+                window.as_ptr(),
+                &bounds.0,
+                title.as_ptr(),
+                if visible { 1 } else { 0 },
+                value,
+                min,
+                max,
+                proc_id,
+                0,
+            )
+        };
+        if handle.is_null() {
+            None
+        } else {
+            Some(crate::controls::ControlHandle::new(handle))
+        }
+    }
+
+    /// Create a push button control.
+    ///
+    /// # Example
+    ///
+    /// ```rust,ignore
+    /// let ok_button = ctx.create_button(&window, &bounds, p!("OK"));
+    /// ```
+    #[inline]
+    pub fn create_button(
+        &self,
+        window: &impl crate::windows::Window,
+        bounds: &Rect,
+        title: &pstr,
+    ) -> Option<crate::controls::ControlHandle> {
+        self.create_control(
+            window,
+            bounds,
+            title,
+            true,
+            0,
+            0,
+            1,
+            crate::controls::proc_id::PUSH_BUTTON,
+        )
+    }
+
+    /// Create a checkbox control.
+    ///
+    /// # Example
+    ///
+    /// ```rust,ignore
+    /// let check = ctx.create_checkbox(&window, &bounds, p!("Enable"), false);
+    /// ```
+    #[inline]
+    pub fn create_checkbox(
+        &self,
+        window: &impl crate::windows::Window,
+        bounds: &Rect,
+        title: &pstr,
+        checked: bool,
+    ) -> Option<crate::controls::ControlHandle> {
+        self.create_control(
+            window,
+            bounds,
+            title,
+            true,
+            if checked { 1 } else { 0 },
+            0,
+            1,
+            crate::controls::proc_id::CHECK_BOX,
+        )
+    }
+
+    /// Create a radio button control.
+    ///
+    /// # Example
+    ///
+    /// ```rust,ignore
+    /// let radio1 = ctx.create_radio_button(&window, &bounds1, p!("Option 1"), true);
+    /// let radio2 = ctx.create_radio_button(&window, &bounds2, p!("Option 2"), false);
+    /// ```
+    #[inline]
+    pub fn create_radio_button(
+        &self,
+        window: &impl crate::windows::Window,
+        bounds: &Rect,
+        title: &pstr,
+        selected: bool,
+    ) -> Option<crate::controls::ControlHandle> {
+        self.create_control(
+            window,
+            bounds,
+            title,
+            true,
+            if selected { 1 } else { 0 },
+            0,
+            1,
+            crate::controls::proc_id::RADIO_BUTTON,
+        )
+    }
+
+    /// Create a scroll bar control.
+    ///
+    /// # Example
+    ///
+    /// ```rust,ignore
+    /// let scrollbar = ctx.create_scroll_bar(&window, &bounds, 0, 0, 100);
+    /// ```
+    #[inline]
+    pub fn create_scroll_bar(
+        &self,
+        window: &impl crate::windows::Window,
+        bounds: &Rect,
+        value: i16,
+        min: i16,
+        max: i16,
+    ) -> Option<crate::controls::ControlHandle> {
+        self.create_control(
+            window,
+            bounds,
+            crate::strings::EMPTY,
+            true,
+            value,
+            min,
+            max,
+            crate::controls::proc_id::SCROLL_BAR,
+        )
+    }
+
+    /// Create a popup menu control.
+    ///
+    /// The popup menu displays a drop-down menu when clicked. The menu must be
+    /// a MENU resource that has been loaded. The control's value represents the
+    /// currently selected item (1-based).
+    ///
+    /// # Arguments
+    ///
+    /// * `window` - The window that will own this control
+    /// * `bounds` - Control's bounding rectangle (includes title area + popup)
+    /// * `title` - Label shown to the left of the popup
+    /// * `menu_id` - Resource ID of the MENU to display
+    /// * `initial_item` - Initially selected item (1-based)
+    ///
+    /// # Example
+    ///
+    /// ```rust,ignore
+    /// // Define a popup menu resource (id = 200)
+    /// // then create the control:
+    /// let popup_bounds = Rect::new(100, 20, 120, 200);
+    /// let popup = ctx.create_popup_menu(&window, &popup_bounds, p!("Color:"), 200, 1);
+    /// ```
+    #[inline]
+    pub fn create_popup_menu(
+        &self,
+        window: &impl crate::windows::Window,
+        bounds: &Rect,
+        title: &pstr,
+        menu_id: i16,
+        initial_item: i16,
+    ) -> Option<crate::controls::ControlHandle> {
+        // Load the menu resource
+        let menu_handle = unsafe { sys::GetMenu(menu_id) };
+        if menu_handle.is_null() {
+            return None;
+        }
+
+        // Insert as a hierarchical menu (not in menu bar) with beforeID = -1
+        unsafe { sys::InsertMenu(menu_handle, -1) };
+
+        // Popup menu control encoding (System 7+):
+        // - procID = popupMenuProc (1008) + variation code
+        // - value = currently selected item (1-based)
+        // - min = menu resource ID
+        // - max = popup title width in pixels (0 = variable width based on title)
+        // - refCon = (menu_id << 16) | flags
+        //   where flags include popupTitleLeftJust (0) and popupTitleNoStyle (0x8000)
+        //
+        // The refCon encodes: high word = menu ID, low word = style flags
+        // popupTitleNoStyle (0x8000) means use plain text for title
+        let ref_con: i32 = ((menu_id as i32) << 16) | 0x8000; // menu ID in high word, noStyle flag
+
+        let handle = unsafe {
+            sys::NewControl(
+                window.as_ptr(),
+                &bounds.0,
+                title.as_ptr(),
+                1, // visible
+                initial_item,
+                menu_id,
+                0, // max = 0 for variable width
+                crate::controls::proc_id::POPUP_MENU,
+                ref_con,
+            )
+        };
+        if handle.is_null() {
+            None
+        } else {
+            Some(crate::controls::ControlHandle::new(handle))
+        }
+    }
+
+    /// Create a control from a CNTL resource.
+    ///
+    /// This is the proper way to create popup menu controls and other controls
+    /// that require resource-based initialization. The control is loaded from
+    /// a CNTL resource created with `#[resource(CNTL, id = ...)]`.
+    ///
+    /// # Arguments
+    ///
+    /// * `resource_id` - The CNTL resource ID
+    /// * `window` - The window to create the control in
+    ///
+    /// # Example
+    ///
+    /// ```rust,ignore
+    /// // Define the CNTL resource (popup menu)
+    /// #[resource(CNTL, id = 128)]
+    /// const COLOR_POPUP_CNTL: ControlResource = control! {
+    ///     bounds: [180, 300, 200, 460],
+    ///     value: 1,
+    ///     visible: true,
+    ///     max: 0,
+    ///     min: 200,  // Menu resource ID
+    ///     proc_id: 1008,  // popupMenuProc
+    ///     ref_con: 0x00C80000,
+    ///     title: "Color:",
+    /// };
+    ///
+    /// // Create the control from the resource
+    /// let popup = ctx.create_control_from_resource(COLOR_POPUP_CNTL, &window);
+    /// ```
+    #[inline]
+    pub fn create_control_from_resource(
+        &self,
+        resource_id: mac_toolbox_rsrc::id::ResourceId<mac_toolbox_rsrc::id::Control>,
+        window: &impl crate::windows::Window,
+    ) -> Option<crate::controls::ControlHandle> {
+        let handle = unsafe { sys::GetNewControl(resource_id.get(), window.as_ptr()) };
+        if handle.is_null() {
+            None
+        } else {
+            Some(crate::controls::ControlHandle::new(handle))
+        }
+    }
+
+    // ========================================================================
+    // Control Finding
+    // ========================================================================
+
+    /// Find which control (if any) contains a point.
+    ///
+    /// The point should be in local coordinates for the window.
+    ///
+    /// # Example
+    ///
+    /// ```rust,ignore
+    /// if let Some(hit) = ctx.find_control(&window, local_pt) {
+    ///     let part = hit.track(local_pt);
+    ///     if part != 0 {
+    ///         // Control was clicked and released inside
+    ///         if self.ok_button == hit.control {
+    ///             // OK button clicked
+    ///         }
+    ///     }
+    /// }
+    /// ```
+    #[inline]
+    pub fn find_control(
+        &self,
+        window: &impl crate::windows::Window,
+        point: Point,
+    ) -> Option<crate::controls::ControlHit> {
+        let mut control: sys::ControlHandle = core::ptr::null_mut();
+        let part = unsafe { sys::FindControl(point.to_sys(), window.as_ptr(), &mut control) };
+        if part == 0 || control.is_null() {
+            None
+        } else {
+            Some(crate::controls::ControlHit {
+                control: crate::controls::ControlId::from_raw(control),
+                part,
+            })
+        }
+    }
+
+    // ========================================================================
+    // Control Drawing
+    // ========================================================================
+
+    /// Draw all controls in a window.
+    ///
+    /// Call this during update events to redraw controls.
+    #[inline]
+    pub fn draw_controls(&self, window: &impl crate::windows::Window) {
+        unsafe { sys::DrawControls(window.as_ptr()) }
+    }
+
+    // ========================================================================
+    // Control Disposal
+    // ========================================================================
+
+    /// Dispose a control explicitly.
+    ///
+    /// **Note**: Controls are automatically disposed when their window closes.
+    /// You only need to call this if you want to remove a control from a
+    /// window while the window remains open.
+    #[inline]
+    pub fn dispose_control(&mut self, handle: crate::controls::ControlHandle) {
+        unsafe { sys::DisposeControl(handle.as_raw()) }
+    }
+
+    // ========================================================================
     // Dialogs
     // ========================================================================
 

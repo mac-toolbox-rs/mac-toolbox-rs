@@ -139,6 +139,10 @@ pub mod fonts;
 // Menu Manager
 pub mod menus;
 
+// Control Manager
+pub mod controls;
+pub use controls::{ControlHandle, ControlHit, ControlId};
+
 // TextEdit (placeholder)
 pub mod textedit;
 

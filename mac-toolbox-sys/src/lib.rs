@@ -38,3 +38,24 @@ include!(concat!(env!("OUT_DIR"), "/bindings.rs"));
 
 #[cfg(not(feature = "bindgen"))]
 include!("bindings.rs");
+
+// ============================================================================
+// Manual trait implementations for packed structs
+// ============================================================================
+// Packed structs don't automatically derive Copy/Clone because field access
+// requires unaligned reads. We implement these traits manually since the
+// entire struct can be safely copied as a block of bytes.
+
+impl Copy for EventRecord {}
+impl Clone for EventRecord {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl Copy for Cursor {}
+impl Clone for Cursor {
+    fn clone(&self) -> Self {
+        *self
+    }
+}

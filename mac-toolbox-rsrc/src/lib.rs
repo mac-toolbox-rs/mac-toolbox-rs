@@ -795,3 +795,58 @@ macro_rules! version {
         }
     };
 }
+
+/// Create a control resource (CNTL).
+///
+/// This is primarily used for popup menu controls, which require resource-based
+/// creation via `GetNewControl` rather than programmatic `NewControl`.
+///
+/// # Example
+///
+/// ```rust,ignore
+/// // Popup menu control - uses the ColorPopup menu (ID 200)
+/// #[resource(CNTL, id = 128)]
+/// const COLOR_POPUP_CNTL: ControlResource = control! {
+///     bounds: [180, 300, 200, 460],
+///     value: 1,                          // Initial selection (1-based)
+///     visible: true,
+///     max: 0,                            // Title width (0 = variable)
+///     min: 200,                          // Menu resource ID
+///     proc_id: 1008,                     // popupMenuProc
+///     ref_con: 0x00C80000,               // (menu_id << 16) = (200 << 16)
+///     title: "Color:",                   // Popup title
+/// };
+/// ```
+///
+/// # Popup Menu Details
+///
+/// For popup menu controls (proc_id = 1008):
+/// - `value`: Initially selected menu item (1-based)
+/// - `min`: Menu resource ID (the MENU resource to display)
+/// - `max`: Title width in pixels (0 for variable width based on title)
+/// - `ref_con`: Usually `(menu_id << 16)`, but can include style flags
+/// - `title`: Text displayed to the left of the popup triangle
+#[macro_export]
+macro_rules! control {
+    {
+        bounds: [$t:expr, $l:expr, $b:expr, $r:expr],
+        value: $val:expr,
+        visible: $vis:expr,
+        max: $max:expr,
+        min: $min:expr,
+        proc_id: $proc:expr,
+        ref_con: $refcon:expr,
+        title: $title:expr $(,)?
+    } => {
+        $crate::types::ControlResource {
+            bounds: $crate::types::Rect::new($t, $l, $b, $r),
+            value: $val,
+            visible: $vis,
+            max: $max,
+            min: $min,
+            proc_id: $proc,
+            ref_con: $refcon,
+            title: $title,
+        }
+    };
+}

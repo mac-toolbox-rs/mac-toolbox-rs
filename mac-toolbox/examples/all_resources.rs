@@ -15,7 +15,10 @@
 #![no_main]
 
 use mac_toolbox::app::{Application, EventContext, MacApp};
-use mac_toolbox::events::{event_mask, flush_events, DefaultBehaviorResult, KeyEvent, MouseEvent};
+use mac_toolbox::controls::{ControlHandle, ControlId};
+use mac_toolbox::events::{
+    event_mask, flush_events, DefaultBehaviorResult, KeyEvent, MouseEvent, WindowPart,
+};
 use mac_toolbox::p;
 use mac_toolbox::quickdraw::Rect;
 use mac_toolbox::sound::sys_beep;
@@ -154,6 +157,39 @@ pub enum WindowMenu {
     ShowPreferences,
 }
 
+/// Color popup menu (ID 200) - for popup menu control demo.
+/// Note: This menu is NOT in the menu bar; it's used by a popup control.
+#[menu_rsrc(id = 200, title = "Color")]
+pub enum ColorPopup {
+    #[item("Red")]
+    Red,
+    #[item("Green")]
+    Green,
+    #[item("Blue")]
+    Blue,
+    #[item("Yellow")]
+    Yellow,
+    #[item("Purple")]
+    Purple,
+}
+
+/// Control resource for the color popup menu.
+///
+/// Popup menu controls (proc_id 1008) require resource-based creation via
+/// GetNewControl rather than programmatic NewControl. This CNTL resource
+/// defines the popup's bounds, menu ID, and initial selection.
+#[resource(CNTL, id = 128)]
+const COLOR_POPUP_CNTL: ControlResource = control! {
+    bounds: [140, 20, 170, 200],       // Position below window title area, similar to buttons
+    value: 1,                          // Initial selection (1-based, "Red")
+    visible: true,
+    max: 0,                            // Title width (0 = variable width)
+    min: 200,                          // Menu resource ID (ColorPopup)
+    proc_id: 1008,                     // popupMenuProc (base, no variants)
+    ref_con: 0x00C80000,               // (menuID << 16) = (200 << 16) - popup CDEF uses this
+    title: "Color:",
+};
+
 // ============================================================================
 // Menu Bar
 // ============================================================================
@@ -234,6 +270,18 @@ struct ResourceApp {
     main_window: Option<WindowHandle>,
     palette_window: Option<WindowHandle>,
     prefs_window: Option<WindowHandle>,
+    // Controls in main window
+    error_demo_btn: Option<ControlHandle>,
+    alert_demo_btn: Option<ControlHandle>,
+    beep_checkbox: Option<ControlHandle>,
+    // Radio buttons for beep duration
+    beep_short: Option<ControlHandle>,
+    beep_medium: Option<ControlHandle>,
+    beep_long: Option<ControlHandle>,
+    // Scroll bar for volume simulation
+    volume_scroll: Option<ControlHandle>,
+    // Popup menu for color selection
+    color_popup: Option<ControlHandle>,
     running: bool,
     current_error: Option<ErrorStrings>,
 }
@@ -244,8 +292,196 @@ impl ResourceApp {
             main_window: None,
             palette_window: None,
             prefs_window: None,
+            error_demo_btn: None,
+            alert_demo_btn: None,
+            beep_checkbox: None,
+            beep_short: None,
+            beep_medium: None,
+            beep_long: None,
+            volume_scroll: None,
+            color_popup: None,
             running: false,
             current_error: None,
+        }
+    }
+
+    /// Create controls in the main window.
+    fn create_main_controls(&mut self, window: &WindowHandle, ctx: &EventContext) {
+        // Create "Error Demo" button
+        let error_btn_bounds = Rect::new(180, 20, 200, 140);
+        self.error_demo_btn = ctx.create_button(window, &error_btn_bounds, p!("Error Demo"));
+
+        // Create "Alert Demo" button
+        let alert_btn_bounds = Rect::new(180, 160, 200, 280);
+        self.alert_demo_btn = ctx.create_button(window, &alert_btn_bounds, p!("Alert Demo"));
+
+        // Create "Beep on click" checkbox
+        let beep_bounds = Rect::new(210, 20, 230, 160);
+        self.beep_checkbox = ctx.create_checkbox(window, &beep_bounds, p!("Beep on click"), true);
+
+        // Create radio buttons for beep duration
+        let short_bounds = Rect::new(235, 20, 255, 100);
+        self.beep_short = ctx.create_radio_button(window, &short_bounds, p!("Short"), true);
+
+        let medium_bounds = Rect::new(235, 110, 255, 200);
+        self.beep_medium = ctx.create_radio_button(window, &medium_bounds, p!("Medium"), false);
+
+        let long_bounds = Rect::new(235, 210, 255, 280);
+        self.beep_long = ctx.create_radio_button(window, &long_bounds, p!("Long"), false);
+
+        // Create a scroll bar (vertical, on the right side)
+        let scroll_bounds = Rect::new(260, 300, 280, 460);
+        self.volume_scroll = ctx.create_scroll_bar(window, &scroll_bounds, 50, 0, 100);
+
+        // Create a popup menu for color selection from CNTL resource.
+        // Popup menus require resource-based creation via GetNewControl.
+        // First, insert the menu into the hierarchical menu list (not menu bar).
+        unsafe {
+            let menu_handle = mac_toolbox::sys::GetMenu(200);
+            if !menu_handle.is_null() {
+                mac_toolbox::sys::InsertMenu(menu_handle, -1);
+            }
+        }
+        // Now create the control from the CNTL resource
+        self.color_popup = ctx.create_control_from_resource(COLOR_POPUP_CNTL, window);
+
+        // Debug: beep and ensure the control is visible
+        if let Some(ref popup) = self.color_popup {
+            sys_beep(1); // One beep = control created successfully
+            popup.show(); // Explicitly show the control
+            popup.draw(); // Force redraw
+        } else {
+            sys_beep(30); // Long beep = control creation failed
+        }
+    }
+
+    /// Get the beep duration based on which radio button is selected.
+    fn get_beep_duration(&self) -> i16 {
+        if self.beep_medium.as_ref().map_or(false, |c| c.is_checked()) {
+            10
+        } else if self.beep_long.as_ref().map_or(false, |c| c.is_checked()) {
+            30
+        } else {
+            1 // Short (default)
+        }
+    }
+
+    /// Select a radio button and deselect the others.
+    fn select_radio(&mut self, selected: ControlId) {
+        // Deselect all radio buttons
+        if let Some(ref c) = self.beep_short {
+            c.set_value(0);
+        }
+        if let Some(ref c) = self.beep_medium {
+            c.set_value(0);
+        }
+        if let Some(ref c) = self.beep_long {
+            c.set_value(0);
+        }
+        // Select the clicked one
+        selected.set_value(1);
+    }
+
+    /// Handle a click in a control.
+    fn handle_control_click(
+        &mut self,
+        control: ControlId,
+        part: i16,
+        point: mac_toolbox::quickdraw::Point,
+        ctx: &mut EventContext,
+    ) {
+        use mac_toolbox::controls::part_code;
+
+        // Popup menus need special handling - port must be set before TrackControl
+        if self.color_popup == control {
+            // Debug: beep [part] times to show what FindControl returned
+            for _ in 0..part {
+                sys_beep(1);
+            }
+
+            // Ensure port is set for popup menu CDEF
+            if let Some(ref window) = self.main_window {
+                let _port = ctx.set_port(window);
+            }
+            // TrackControl handles the entire popup menu interaction
+            let hit_part = control.track(point);
+
+            // Debug: long beep after TrackControl completes
+            sys_beep(10);
+
+            // Debug: beep [hit_part] times to show what TrackControl returned
+            for _ in 0..hit_part {
+                sys_beep(1);
+            }
+
+            if hit_part != 0 {
+                // Menu item was selected, value is now updated
+                let _selected = control.value();
+                // Could handle specific menu selections here
+            }
+            return;
+        }
+
+        // Track the control - returns part if released inside, 0 if outside
+        let hit_part = control.track(point);
+        if hit_part == 0 {
+            return; // Mouse released outside control
+        }
+
+        // Determine which control was clicked using PartialEq
+        if self.error_demo_btn == control {
+            // Check if beep checkbox is checked
+            if self.beep_checkbox.as_ref().map_or(false, |c| c.is_checked()) {
+                sys_beep(self.get_beep_duration());
+            }
+            self.show_error_demo(ctx);
+        } else if self.alert_demo_btn == control {
+            if self.beep_checkbox.as_ref().map_or(false, |c| c.is_checked()) {
+                sys_beep(self.get_beep_duration());
+            }
+            self.show_save_alert(ctx);
+        } else if self.beep_checkbox == control {
+            // Toggle the checkbox
+            control.toggle();
+        } else if self.beep_short == control
+            || self.beep_medium == control
+            || self.beep_long == control
+        {
+            // Radio button clicked - select it and deselect others
+            self.select_radio(control);
+        } else if self.volume_scroll == control {
+            // Scroll bar interaction - handle based on which part was hit
+            match part {
+                part_code::UP_BUTTON => {
+                    // Decrease value by 1
+                    let val = control.value().saturating_sub(1);
+                    control.set_value(val.max(control.min()));
+                }
+                part_code::DOWN_BUTTON => {
+                    // Increase value by 1
+                    let val = control.value().saturating_add(1);
+                    control.set_value(val.min(control.max()));
+                }
+                part_code::PAGE_UP => {
+                    // Decrease value by 10
+                    let val = control.value().saturating_sub(10);
+                    control.set_value(val.max(control.min()));
+                }
+                part_code::PAGE_DOWN => {
+                    // Increase value by 10
+                    let val = control.value().saturating_add(10);
+                    control.set_value(val.min(control.max()));
+                }
+                _ => {
+                    // Thumb drag or other - value already updated by TrackControl
+                }
+            }
+        } else if self.color_popup == control {
+            // Popup menu - TrackControl already handled the menu interaction
+            // The control's value now reflects the selected item (1-based)
+            // We could do something with the selection here if needed
+            let _selected = control.value();
+            // For demo purposes, just let it update visually
         }
     }
 
@@ -269,20 +505,25 @@ impl ResourceApp {
 
         // Instructions
         pen.move_to(20, 100);
-        pen.draw_string(p!("File > Error Demo: Show STR# strings"));
+        pen.draw_string(p!("Use buttons below or menu commands:"));
         pen.move_to(20, 120);
-        pen.draw_string(p!("File > Alert Demo: Show save alert"));
+        pen.draw_string(p!("File > Error Demo: Show STR# strings"));
         pen.move_to(20, 140);
+        pen.draw_string(p!("File > Alert Demo: Show save alert"));
+        pen.move_to(20, 160);
         pen.draw_string(p!("Window menu: Toggle palette/prefs"));
 
         // Draw current error if one is set (from Error Demo)
         if let Some(error) = self.current_error {
-            pen.move_to(20, 170);
+            pen.move_to(20, 270);
             pen.draw_string(p!("Current error: "));
             // Load error string using get_pstr() - exercises memcpy when returning Pstr255
             let err_str = error.get_pstr();
             pen.draw_string(&err_str);
         }
+
+        // Draw controls (buttons and checkbox)
+        window.draw_controls();
     }
 
     fn draw_palette(&self, window: &impl Window, ctx: &mut EventContext) {
@@ -389,6 +630,17 @@ impl ResourceApp {
 
         // Check if it's the main window - quit the app
         if self.main_window == id {
+            // Controls are auto-disposed when their window closes.
+            // Clear our references to prevent use-after-close.
+            self.error_demo_btn = None;
+            self.alert_demo_btn = None;
+            self.beep_checkbox = None;
+            self.beep_short = None;
+            self.beep_medium = None;
+            self.beep_long = None;
+            self.volume_scroll = None;
+            self.color_popup = None;
+
             ctx.close_window(self.main_window.take().unwrap());
             return true;
         }
@@ -406,6 +658,8 @@ impl Application<MenuSelection> for ResourceApp {
         // Create main window from template using type-safe API
         if let Some(handle) = ctx.create_window_from_template(AppWindows::Main) {
             handle.show();
+            // Create controls before drawing (controls need the window to exist)
+            self.create_main_controls(&handle, ctx);
             self.draw_main_window(&handle, ctx);
             self.main_window = Some(handle);
         }
@@ -419,6 +673,21 @@ impl Application<MenuSelection> for ResourceApp {
 
     fn mouse_down(&mut self, event: MouseEvent, ctx: &mut EventContext) {
         let part = event.find_window();
+
+        // Check for control clicks in the main window's content area
+        if let WindowPart::Content(id) = part {
+            if self.main_window == id {
+                // Set port and convert global mouse location to local coordinates
+                let _port = ctx.set_port(&id);
+                let local_pt = event.location().to_local();
+
+                // Check if a control was hit
+                if let Some(hit) = ctx.find_control(&id, local_pt) {
+                    self.handle_control_click(hit.control, hit.part, local_pt, ctx);
+                    return;
+                }
+            }
+        }
 
         match part.default_behavior(&event, &ctx.drag_bounds()) {
             DefaultBehaviorResult::CloseRequested(id) => {

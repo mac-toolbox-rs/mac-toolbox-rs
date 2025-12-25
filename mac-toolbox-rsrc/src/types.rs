@@ -431,3 +431,32 @@ pub struct SmallIconResource {
     /// Mask data: 16 rows of 16 pixels.
     pub mask: [u16; 16],
 }
+
+// ============================================================================
+// Control Resources
+// ============================================================================
+
+/// Control resource data (CNTL).
+///
+/// Represents a control template for use with `GetNewControl`.
+/// This is primarily used for popup menu controls, which require
+/// resource-based creation rather than `NewControl`.
+#[derive(Debug, Clone)]
+pub struct ControlResource {
+    /// Control bounds in local window coordinates.
+    pub bounds: Rect,
+    /// Initial value (for popup = initially selected menu item, 1-based).
+    pub value: i16,
+    /// Initially visible.
+    pub visible: bool,
+    /// Maximum value (for popup = title width in pixels, 0 = variable).
+    pub max: i16,
+    /// Minimum value (for popup = menu resource ID).
+    pub min: i16,
+    /// Control procedure ID (e.g., 1008 for popup menu).
+    pub proc_id: i16,
+    /// Reference constant (for popup = (menuID << 16) | flags).
+    pub ref_con: i32,
+    /// Control title.
+    pub title: &'static str,
+}

@@ -198,6 +198,32 @@ impl Point {
     pub fn as_mut_ptr(&mut self) -> *mut sys::Point {
         &mut self.0
     }
+
+    /// Convert this point from global (screen) to local (current port) coordinates.
+    ///
+    /// **Important**: The current graphics port must be set to the window before calling this.
+    /// Use `ctx.set_port(&window)` first.
+    ///
+    /// # Example
+    ///
+    /// ```rust,ignore
+    /// let _port = ctx.set_port(&window);
+    /// let local_pt = event.location().to_local();
+    /// ```
+    #[inline]
+    pub fn to_local(mut self) -> Self {
+        unsafe { sys::GlobalToLocal(self.as_mut_ptr()) };
+        self
+    }
+
+    /// Convert this point from local (current port) to global (screen) coordinates.
+    ///
+    /// **Important**: The current graphics port must be set to the window before calling this.
+    #[inline]
+    pub fn to_global(mut self) -> Self {
+        unsafe { sys::LocalToGlobal(self.as_mut_ptr()) };
+        self
+    }
 }
 
 impl core::fmt::Debug for Point {

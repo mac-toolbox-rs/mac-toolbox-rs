@@ -124,10 +124,11 @@ pub fn resource(attr: TokenStream, item: TokenStream) -> TokenStream {
         "ICNn" | "ICN" => (quote!(::mac_toolbox_rsrc::id::IconMask), "ICN#"),
         "icl8" => (quote!(::mac_toolbox_rsrc::id::IconColor8), "icl8"),
         "icsn" | "ics" => (quote!(::mac_toolbox_rsrc::id::SmallIcon), "ics#"),
+        "CNTL" => (quote!(::mac_toolbox_rsrc::id::Control), "CNTL"),
         _ => {
             return syn::Error::new_spanned(
                 &attr_args.res_type,
-                format!("Unknown resource type: {}. Supported: MENU, MBAR, WIND, DLOG, DITL, ALRT, STRn, vers, ICON, ICNn, icl8, icsn", res_type_str)
+                format!("Unknown resource type: {}. Supported: MENU, MBAR, WIND, DLOG, DITL, ALRT, STRn, vers, ICON, ICNn, icl8, icsn, CNTL", res_type_str)
             ).to_compile_error().into();
         }
     };
