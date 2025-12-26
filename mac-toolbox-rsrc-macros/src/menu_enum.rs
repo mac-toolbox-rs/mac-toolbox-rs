@@ -436,7 +436,7 @@ pub fn process_menu_enum(attr: MenuAttr, item: ItemEnum) -> syn::Result<TokenStr
             pub const MENU_ID: i16 = #menu_id;
         }
 
-        impl ::mac_toolbox::menus::MenuItemLookup for #enum_name {
+        impl ::mac_toolbox_core::menus::MenuItemLookup for #enum_name {
             const MENU_ID: i16 = #menu_id;
 
             fn from_item_position(pos: i16) -> ::core::option::Option<Self> {

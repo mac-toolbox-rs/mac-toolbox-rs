@@ -465,14 +465,14 @@ pub fn mac_main(attr: TokenStream, input: TokenStream) -> TokenStream {
 
             // Extract location from PanicInfo
             if let Some(loc) = info.location() {
-                ::mac_toolbox::panic::show_panic_alert_with_message(
+                ::mac_toolbox_core::panic::show_panic_alert_with_message(
                     &message,
                     loc.file(),
                     loc.line(),
                     loc.column()
                 )
             } else {
-                ::mac_toolbox::panic::show_panic_alert_with_message(
+                ::mac_toolbox_core::panic::show_panic_alert_with_message(
                     &message,
                     "<unknown>",
                     0,
@@ -768,7 +768,7 @@ pub fn p(input: TokenStream) -> TokenStream {
             // Safety: pstr is repr(transparent) over [u8], and we've validated
             // that the length byte matches the data length
             unsafe {
-                &*(__PSTR_DATA.as_slice() as *const [u8] as *const ::mac_toolbox::strings::pstr)
+                &*(__PSTR_DATA.as_slice() as *const [u8] as *const ::mac_toolbox_core::strings::pstr)
             }
         }
     };
@@ -854,7 +854,7 @@ pub fn m(input: TokenStream) -> TokenStream {
             const __MACROMAN_DATA: [u8; #len] = [#(#bytes),*];
             // Safety: all bytes are valid MacRoman (validated above)
             unsafe {
-                ::mac_toolbox::strings::mstr::from_bytes_unchecked(&__MACROMAN_DATA[..])
+                ::mac_toolbox_core::strings::mstr::from_bytes_unchecked(&__MACROMAN_DATA[..])
             }
         }
     };

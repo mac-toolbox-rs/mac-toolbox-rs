@@ -27,7 +27,8 @@ shared_dir := env_var_or_default("SHARED_DIR", "/Users/kirk/repos/toolchain-maco
 build-all:
     cargo build --release -p mac-toolbox-macros
     cargo build --release -p mac-toolbox-rsrc-macros
-    cargo build --release -p mac-toolbox --target powerpc-unknown-macos9
+    cargo build --release -p mac-toolbox-core --target powerpc-unknown-macos9
+    cargo build --release -p mac-toolbox-app --target powerpc-unknown-macos9
     @echo "✓ All crates built successfully"
 
 # Regenerate FFI bindings (run after modifying build.rs allowlist)
@@ -49,16 +50,23 @@ regenerate-bindings:
     cp "$BINDINGS" mac-toolbox-sys/src/bindings.rs
     echo "✓ Bindings regenerated at mac-toolbox-sys/src/bindings.rs"
 
-# Build an example
+# Build a core example (beep_test, handle_test, pstr_test, panic_test, etc.)
 # Usage: just build-example beep_test
 # Usage: just build-example panic_test panic_alert
 build-example name features="":
-    cargo build --package mac-toolbox --example {{name}} --release --target powerpc-unknown-macos9 {{ if features != "" { "--features=" + features } else { "" } }}
+    cargo build --package mac-toolbox-core --example {{name}} --release --target powerpc-unknown-macos9 {{ if features != "" { "--features=" + features } else { "" } }}
     @echo "✓ Built target/powerpc-unknown-macos9/release/examples/{{name}}"
 
-# Build all examples
+# Build an app framework example (menu_bar, trait_app, silly_balls, etc.)
+# Usage: just build-app-example menu_bar
+build-app-example name features="":
+    cargo build --package mac-toolbox-app --example {{name}} --release --target powerpc-unknown-macos9 {{ if features != "" { "--features=" + features } else { "" } }}
+    @echo "✓ Built target/powerpc-unknown-macos9/release/examples/{{name}}"
+
+# Build all examples from both crates
 build-examples:
-    cargo build --package mac-toolbox --examples --release --target powerpc-unknown-macos9
+    cargo build --package mac-toolbox-core --examples --release --target powerpc-unknown-macos9
+    cargo build --package mac-toolbox-app --examples --release --target powerpc-unknown-macos9
     @echo "✓ Built all examples"
 
 # Add Mac OS 9 resource fork to a PEF binary using macpak
@@ -146,10 +154,15 @@ check:
     cargo check -p mac-toolbox-macros
     cargo check -p mac-toolbox-rsrc-macros
     cargo check -p mac-toolbox-rsrc
-    cargo check -p mac-toolbox --target powerpc-unknown-macos9
+    cargo check -p mac-toolbox-core --target powerpc-unknown-macos9
+    cargo check -p mac-toolbox-app --target powerpc-unknown-macos9
 
 # List available examples
 examples:
-    @echo "=== Available Examples ==="
+    @echo "=== Core Examples (mac-toolbox-core) ==="
     @echo ""
-    @ls -1 mac-toolbox/examples/*.rs | xargs -I {} basename {} .rs
+    @ls -1 mac-toolbox-core/examples/*.rs | xargs -I {} basename {} .rs
+    @echo ""
+    @echo "=== App Framework Examples (mac-toolbox-app) ==="
+    @echo ""
+    @ls -1 mac-toolbox-app/examples/*.rs | xargs -I {} basename {} .rs

@@ -1,0 +1,36 @@
+[package]
+name = "mac-toolbox-app"
+version = "0.1.0"
+edition = "2021"
+description = "Application framework for Classic Mac OS (System 7-9)"
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[features]
+default = []
+# Enable UTF-8 interop (MacRoman conversion, Display trait, chars() iterator)
+utf8 = ["mac-toolbox-core/utf8"]
+# Enable the global allocator for use with the `alloc` crate (Vec, Box, String, etc.)
+alloc = ["mac-toolbox-core/alloc"]
+# Enable panic alert: display a stop alert with panic message before exiting
+panic_alert = ["mac-toolbox-core/panic_alert"]
+
+[dependencies]
+mac-toolbox-core = { path = "../mac-toolbox-core" }
+mac-toolbox-sys = { path = "../mac-toolbox-sys" }
+mac-toolbox-rsrc = { path = "../mac-toolbox-rsrc" }
+mac-toolbox-macros = { path = "../mac-toolbox-macros" }
+
+[[example]]
+name = "menu_bar"
+
+[[example]]
+name = "trait_app"
+
+[[example]]
+name = "rich_text"
+
+[[example]]
+name = "all_resources"

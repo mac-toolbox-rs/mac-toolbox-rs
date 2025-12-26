@@ -98,8 +98,8 @@ pub fn process_menu_bar_enum(_attr: MenuBarAttr, item: ItemEnum) -> syn::Result<
             let variant = &v.variant_ident;
             let inner = &v.inner_type;
             quote! {
-                if raw.menu_id == <#inner as ::mac_toolbox::menus::MenuItemLookup>::MENU_ID {
-                    return <#inner as ::mac_toolbox::menus::MenuItemLookup>::from_item_position(raw.item)
+                if raw.menu_id == <#inner as ::mac_toolbox_core::menus::MenuItemLookup>::MENU_ID {
+                    return <#inner as ::mac_toolbox_core::menus::MenuItemLookup>::from_item_position(raw.item)
                         .map(#enum_name::#variant);
                 }
             }
@@ -150,15 +150,15 @@ pub fn process_menu_bar_enum(_attr: MenuBarAttr, item: ItemEnum) -> syn::Result<
             #(#variants),*
         }
 
-        impl ::mac_toolbox::menus::FromRawMenuSelection for #enum_name {
-            fn from_raw(raw: ::mac_toolbox::menus::RawMenuSelection) -> ::core::option::Option<Self> {
+        impl ::mac_toolbox_core::menus::FromRawMenuSelection for #enum_name {
+            fn from_raw(raw: ::mac_toolbox_core::menus::RawMenuSelection) -> ::core::option::Option<Self> {
                 #(#from_raw_arms)*
                 ::core::option::Option::None
             }
         }
 
-        impl ::mac_toolbox::menus::MenuBarSetup for #enum_name {
-            fn setup(menu_bar: &::mac_toolbox::menus::MenuBar) {
+        impl ::mac_toolbox_core::menus::MenuBarSetup for #enum_name {
+            fn setup(menu_bar: &::mac_toolbox_core::menus::MenuBar) {
                 #(#setup_calls)*
             }
         }

@@ -1,0 +1,209 @@
+//! Core Rust bindings for PowerPC Classic Mac OS (System 7-9)
+//!
+//! This crate provides memory-safe, imperative Rust wrappers for the Mac OS
+//! Toolbox APIs. For a higher-level application framework with typestate
+//! initialization and the `Application` trait, see `mac-toolbox-app`.
+//!
+//! # Memory Management
+//!
+//! Classic Mac OS uses relocatable memory blocks called "handles" to reduce heap
+//! fragmentation. The Memory Manager can move handle data to compact the heap,
+//! so handles must be locked before accessing their contents.
+//!
+//! This crate provides:
+//! - [`Handle<T>`]: Safe wrapper for a single value in relocatable memory
+//! - [`Hrc<T>`]: Reference-counted handle for shared ownership
+//! - [`collections::HVec<T>`]: A growable array using handle-based storage
+//! - [`collections::HHashMap<K, V>`]: Hash map using handle-based storage
+//! - [`collections::StringHandle`]: MacRoman-encoded string (Pascal format)
+//! - [`strings::pstr`]: Pascal string slice type for Toolbox FFI
+//! - [`MacAllocator`]: A global allocator using `NewPtr` (requires `alloc` feature)
+//!
+//! # Initialization
+//!
+//! Use the [`init`] module for standalone Toolbox initialization:
+//!
+//! ```rust,ignore
+//! use mac_toolbox_core::init::{init_graf, init_fonts, init_windows, init_cursor};
+//!
+//! // Initialize managers in order
+//! init_graf();
+//! init_fonts();
+//! init_windows();
+//! init_cursor();
+//!
+//! // Or use init_all() for convenience
+//! // init::init_all();
+//! ```
+//!
+//! # Pascal Strings
+//!
+//! ```rust,ignore
+//! use mac_toolbox_core::p;
+//! use mac_toolbox_core::strings::pstr;
+//!
+//! // Compile-time Pascal string literal
+//! const APP_NAME: &pstr = p!("My Mac App");
+//!
+//! // Pass to Toolbox functions
+//! unsafe { SetWTitle(window, APP_NAME.as_ptr()); }
+//! ```
+//!
+//! # Quick Start
+//!
+//! Use the prelude for convenient imports:
+//!
+//! ```rust,ignore
+//! #![no_std]
+//! #![no_main]
+//!
+//! use mac_toolbox_core::prelude::*;
+//! use mac_toolbox_core::init;
+//! use mac_toolbox_macros::mac_main;
+//!
+//! #[mac_main]
+//! fn main() {
+//!     init::init_all();
+//!     // ... your app code
+//! }
+//! ```
+//!
+//! The prelude is organized by Classic Mac OS Toolbox managers:
+//! - `prelude::quickdraw` - QuickDraw graphics (Rect, Point, RGBColor)
+//! - `prelude::windows` - Window Manager (Window, WindowHandle)
+//! - `prelude::events` - Event Manager (Event, KeyEvent, find_window)
+//! - `prelude::controls` - Control Manager (ControlHandle)
+//! - `prelude::menus` - Menu Manager (Menu, MenuBar)
+//! - `prelude::textedit` - TextEdit (TextEditHandle, TextStyle)
+//! - `prelude::sound` - Sound Manager (sys_beep)
+//! - `prelude::strings` - String types (p!, m!, pstr, mstr)
+//!
+//! # Simple Example
+//!
+//! ```rust,ignore
+//! #![no_std]
+//! #![no_main]
+//!
+//! use mac_toolbox_core::prelude::sound::*;
+//! use mac_toolbox_core::os::delay;
+//! use mac_toolbox_macros::mac_main;
+//!
+//! #[mac_main]
+//! fn main() {
+//!     sys_beep(30);
+//!     delay(60);
+//! }
+//! ```
+//!
+//! # Using Handles
+//!
+//! ```rust,ignore
+//! use mac_toolbox_core::handle::Handle;
+//! use mac_toolbox_core::collections::HVec;
+//!
+//! // Single value in relocatable memory
+//! let h = Handle::new(42u32);
+//! {
+//!     let guard = h.lock();  // immutable access
+//!     assert_eq!(*guard, 42);
+//! }
+//! h.with_mut(|val| *val = 100);  // mutable access
+//!
+//! // Growable array in relocatable memory
+//! let mut hv = HVec::new();
+//! hv.push(1);
+//! hv.push(2);
+//! {
+//!     let guard = hv.lock();
+//!     for val in guard.iter() {
+//!         // ...
+//!     }
+//! }
+//! ```
+
+#![no_std]
+
+pub extern crate mac_toolbox_sys;
+
+// Re-export raw FFI bindings for advanced users
+pub use mac_toolbox_sys as sys;
+
+// Error types
+pub mod error;
+
+// Allocator module (requires "alloc" feature)
+#[cfg(feature = "alloc")]
+pub mod alloc;
+
+// Handle-based memory management (core types)
+pub mod handle;
+
+// Handle-based collections
+pub mod collections;
+
+// MacRoman encoding support (behind utf8 feature)
+#[cfg(feature = "utf8")]
+pub mod encoding;
+
+// String types (Pascal and MacRoman)
+pub mod strings;
+pub use strings::{mstr, pstr, Pstr15, Pstr255, Pstr27, Pstr31, Pstr32, Pstr63};
+
+// Re-export macros for string literals
+/// Creates a Pascal string literal at compile time.
+/// See [`mac_toolbox_macros::p!`] for details.
+pub use mac_toolbox_macros::p;
+
+/// Creates a MacRoman string literal at compile time.
+/// See [`mac_toolbox_macros::m!`] for details.
+pub use mac_toolbox_macros::m;
+
+// Sound toolbox functions
+pub mod sound;
+
+// OSUtils toolbox functions
+pub mod os;
+
+// Process management functions
+pub mod processes;
+
+// MacMemory memory management
+pub mod mem;
+
+// QuickDraw graphics
+pub mod quickdraw;
+
+// Window Manager
+pub mod windows;
+
+// Standalone Toolbox initialization
+pub mod init;
+
+pub use quickdraw::QuickDraw;
+
+// Event Manager
+pub mod events;
+
+// Font Manager (placeholder)
+pub mod fonts;
+
+// Menu Manager
+pub mod menus;
+
+// Control Manager
+pub mod controls;
+pub use controls::{ControlHandle, ControlHit, ControlId};
+
+// TextEdit
+pub mod textedit;
+pub use textedit::{FaceStyle, StyleMode, TextEditHandle, TextEditId, TextStyle};
+
+// Dialog Manager (placeholder)
+pub mod dialogs;
+
+// Prelude for common imports
+pub mod prelude;
+
+// Panic alert support (requires panic_alert feature)
+#[cfg(feature = "panic_alert")]
+pub mod panic;

@@ -541,7 +541,7 @@ pub fn process_window_enum(attr: WindowEnumAttr, item: ItemEnum) -> syn::Result<
             }
         }
 
-        impl ::mac_toolbox::windows::WindowTemplate for #enum_name {
+        impl ::mac_toolbox_core::windows::WindowTemplate for #enum_name {
             #[inline]
             fn resource_id(self) -> i16 {
                 self.resource_id()

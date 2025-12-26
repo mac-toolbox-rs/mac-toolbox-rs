@@ -318,7 +318,7 @@ pub fn process_string_list_enum(attr: StringListAttr, item: ItemEnum) -> syn::Re
             /// port.draw_string(msg);
             /// ```
             #[inline]
-            pub fn load_into<'a>(self, buf: &'a mut ::mac_toolbox::strings::Pstr255) -> &'a ::mac_toolbox::strings::pstr {
+            pub fn load_into<'a>(self, buf: &'a mut ::mac_toolbox_core::strings::Pstr255) -> &'a ::mac_toolbox_core::strings::pstr {
                 unsafe {
                     ::mac_toolbox_sys::GetIndString(
                         buf.as_mut_ptr(),
@@ -342,8 +342,8 @@ pub fn process_string_list_enum(attr: StringListAttr, item: ItemEnum) -> syn::Re
             /// port.draw_string(&msg);
             /// ```
             #[inline]
-            pub fn get_pstr(self) -> ::mac_toolbox::strings::Pstr255 {
-                let mut buf = ::mac_toolbox::strings::Pstr255::new();
+            pub fn get_pstr(self) -> ::mac_toolbox_core::strings::Pstr255 {
+                let mut buf = ::mac_toolbox_core::strings::Pstr255::new();
                 unsafe {
                     ::mac_toolbox_sys::GetIndString(
                         buf.as_mut_ptr(),
@@ -355,7 +355,7 @@ pub fn process_string_list_enum(attr: StringListAttr, item: ItemEnum) -> syn::Re
             }
         }
 
-        impl ::mac_toolbox::strings::StringListItem for #enum_name {
+        impl ::mac_toolbox_core::strings::StringListItem for #enum_name {
             const RESOURCE_ID: i16 = #resource_id;
 
             #[inline]

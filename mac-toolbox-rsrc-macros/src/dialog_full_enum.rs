@@ -514,7 +514,7 @@ pub fn process_dialog_full_enum(attr: DialogFullAttr, item: ItemEnum) -> syn::Re
             pub const DIALOG_ID: i16 = #dialog_id;
         }
 
-        impl ::mac_toolbox::dialogs::DialogItems for #enum_name {
+        impl ::mac_toolbox_core::dialogs::DialogItems for #enum_name {
             const DIALOG_ID: i16 = #dialog_id;
 
             fn from_item(item: i16) -> ::core::option::Option<Self> {

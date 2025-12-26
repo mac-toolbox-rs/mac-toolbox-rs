@@ -506,7 +506,7 @@ pub fn process_alert_enum(attr: AlertAttr, item: ItemEnum) -> syn::Result<TokenS
             pub const ALERT_ID: i16 = #alert_id;
         }
 
-        impl ::mac_toolbox::dialogs::AlertItems for #enum_name {
+        impl ::mac_toolbox_core::dialogs::AlertItems for #enum_name {
             const ALERT_ID: i16 = #alert_id;
 
             fn from_item(item: i16) -> ::core::option::Option<Self> {

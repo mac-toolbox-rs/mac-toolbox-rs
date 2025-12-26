@@ -238,7 +238,7 @@ fn generate_menu_item_lookup(menu_id: i16, expr: &syn::Expr) -> Option<proc_macr
         .collect();
 
     Some(quote! {
-        impl ::mac_toolbox::menus::MenuItemLookup for #enum_ident {
+        impl ::mac_toolbox_core::menus::MenuItemLookup for #enum_ident {
             const MENU_ID: i16 = #menu_id;
 
             fn from_item_position(pos: i16) -> ::core::option::Option<Self> {
@@ -359,9 +359,9 @@ pub fn menu(attr: TokenStream, item: TokenStream) -> TokenStream {
 ///
 /// ```rust,ignore
 /// use mac_toolbox_rsrc::*;
-/// use mac_toolbox::app::{Application, EventContext};
-/// use mac_toolbox::events::DefaultBehaviorResult;
-/// use mac_toolbox::menus::FromRawMenuSelection;
+/// use mac_toolbox_core::app::{Application, EventContext};
+/// use mac_toolbox_core::events::DefaultBehaviorResult;
+/// use mac_toolbox_core::menus::FromRawMenuSelection;
 ///
 /// // Define menu enums with #[menu_rsrc]
 /// #[menu_rsrc(id = 128, title = "\x14")]
@@ -444,7 +444,7 @@ pub fn menu_bar(attr: TokenStream, item: TokenStream) -> TokenStream {
 ///
 /// ```rust,ignore
 /// use mac_toolbox_rsrc::*;
-/// use mac_toolbox::dialogs::DialogItems;
+/// use mac_toolbox_core::dialogs::DialogItems;
 ///
 /// #[dialog_items_rsrc(id = 256)]
 /// pub enum AboutDialogItem {
@@ -709,7 +709,7 @@ pub fn alert(attr: TokenStream, item: TokenStream) -> TokenStream {
 ///
 /// ```rust,ignore
 /// use mac_toolbox_rsrc::*;
-/// use mac_toolbox::Pstr255;
+/// use mac_toolbox_core::Pstr255;
 ///
 /// #[string_list_rsrc(id = 128)]
 /// enum ErrorStrings {
@@ -787,7 +787,7 @@ pub fn string_list(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// # Example
 ///
 /// ```rust,ignore
-/// use mac_toolbox::windows::WindowTemplate;
+/// use mac_toolbox_core::windows::WindowTemplate;
 /// use mac_toolbox_rsrc::*;
 ///
 /// #[window_rsrc(base_id = 128)]

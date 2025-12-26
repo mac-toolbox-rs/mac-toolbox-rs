@@ -1,0 +1,44 @@
+[package]
+name = "mac-toolbox-core"
+version = "0.1.0"
+edition = "2021"
+description = "Core Rust bindings for PowerPC Classic Mac OS (System 7-9)"
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[features]
+default = []
+# Enable UTF-8 interop (MacRoman conversion, Display trait, chars() iterator)
+# Disable to reduce binary size when working purely in MacRoman
+utf8 = []
+# Enable the global allocator for use with the `alloc` crate (Vec, Box, String, etc.)
+# This is off by default; prefer handle-based types (HVec, StringHandle, etc.) instead.
+alloc = []
+# Enable panic alert: display a stop alert with panic message before exiting
+panic_alert = ["mac-toolbox-macros/panic_alert"]
+
+[dependencies]
+mac-toolbox-sys = { path = "../mac-toolbox-sys" }
+mac-toolbox-macros = { path = "../mac-toolbox-macros" }
+mac-toolbox-rsrc = { path = "../mac-toolbox-rsrc" }
+
+[[example]]
+name = "silly_balls"
+
+[[example]]
+name = "quickdraw"
+
+[[example]]
+name = "event_loop"
+
+[[example]]
+name = "panic_alert"
+required-features = ["panic_alert"]
+
+[[example]]
+name = "handles"
+
+[[example]]
+name = "allocator"

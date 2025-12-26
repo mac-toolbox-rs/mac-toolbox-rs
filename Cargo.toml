@@ -1,5 +1,5 @@
 [workspace]
-members = ["mac-toolbox", "mac-toolbox-macros", "mac-toolbox-sys", "mac-toolbox-rsrc", "mac-toolbox-rsrc-macros", "macpak"]
+members = ["mac-toolbox-core", "mac-toolbox-app", "mac-toolbox-macros", "mac-toolbox-sys", "mac-toolbox-rsrc", "mac-toolbox-rsrc-macros", "macpak"]
 resolver = "2"
 
 [profile.release]
