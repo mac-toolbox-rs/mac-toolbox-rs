@@ -272,6 +272,19 @@ fn generate_bindings() {
         .allowlist_function("TEUpdate")
         .allowlist_function("TEActivate")
         .allowlist_function("TEDeactivate")
+        .allowlist_function("TESetSelect")
+        .allowlist_function("TECalText")
+        .allowlist_function("TEAutoView")
+        .allowlist_function("TESelView")
+        .allowlist_function("TEPinScroll")
+        .allowlist_function("TEFeatureFlag")
+        // Styled TextEdit functions
+        .allowlist_function("TEStyleNew")
+        .allowlist_function("TESetStyle")
+        .allowlist_function("TEGetStyle")
+        .allowlist_function("TEContinuousStyle")
+        .allowlist_function("TEStylePaste")
+        .allowlist_function("TENumStyles")
         // Event Manager functions
         .allowlist_function("Button")
         .allowlist_function("StillDown")
@@ -287,6 +300,7 @@ fn generate_bindings() {
         // Cursor functions
         .allowlist_function("InitCursor")
         .allowlist_function("SetCursor")
+        .allowlist_function("GetCursor")
         .allowlist_function("HideCursor")
         .allowlist_function("ShowCursor")
         .allowlist_function("ObscureCursor")
@@ -366,6 +380,13 @@ fn generate_bindings() {
         // TextEdit types
         .allowlist_type("TEHandle")
         .allowlist_type("TEPtr")
+        .allowlist_type("TextStyle")
+        .allowlist_type("TEStyleHandle")
+        .allowlist_type("StScrpHandle")
+        // Cursor types
+        .allowlist_type("Cursor")
+        .allowlist_type("CursPtr")
+        .allowlist_type("CursHandle")
         // System environment types
         .allowlist_type("SysEnvRec")
         // Date/Time types
@@ -380,6 +401,10 @@ fn generate_bindings() {
         .derive_eq(true)
         .derive_default(true)
         .use_core()
+        // Exclude RoutineRecord from PartialEq/Eq - it contains a function pointer
+        // (procDescriptor: ProcPtr) which triggers unpredictable_function_pointer_comparisons
+        // Note: no_partialeq also excludes Eq since Eq requires PartialEq
+        .no_partialeq("RoutineRecord")
         .generate()
         .expect("Unable to generate bindings");
 

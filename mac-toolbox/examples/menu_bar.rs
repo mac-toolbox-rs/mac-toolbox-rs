@@ -12,13 +12,10 @@
 #![no_std]
 #![no_main]
 
-use mac_toolbox::app::{Application, EventContext, MacApp};
-use mac_toolbox::events::{DefaultBehaviorResult, KeyEvent, MouseEvent};
-use mac_toolbox::p;
-use mac_toolbox::sound::sys_beep;
-use mac_toolbox::windows::{Window, WindowHandle, WindowId};
+use mac_toolbox::prelude::*;
+use mac_toolbox::prelude::app::*;
 use mac_toolbox_macros::mac_main;
-use mac_toolbox_rsrc::*;
+use mac_toolbox_rsrc::{menu_bar_rsrc, menu_rsrc, modal_dialog_rsrc, window_rsrc};
 
 // ============================================================================
 // Menu Definitions - Using #[menu_rsrc] attribute macro

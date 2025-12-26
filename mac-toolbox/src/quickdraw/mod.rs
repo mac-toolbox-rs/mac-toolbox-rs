@@ -103,6 +103,146 @@ pub fn random() -> i16 {
 }
 
 // ============================================================================
+// Cursor Management
+// ============================================================================
+
+/// System cursor resource IDs.
+pub mod cursor_id {
+    /// I-beam cursor (text editing cursor).
+    pub const I_BEAM: i16 = 1;
+    /// Crosshair cursor.
+    pub const CROSS: i16 = 2;
+    /// Plus sign cursor.
+    pub const PLUS: i16 = 3;
+    /// Watch cursor (busy indicator).
+    pub const WATCH: i16 = 4;
+}
+
+/// A handle to a cursor resource.
+///
+/// Cursors are loaded from system resources using [`get_cursor`] and set
+/// as the current cursor using [`set_cursor`].
+///
+/// # Example
+///
+/// ```rust,ignore
+/// use mac_toolbox::quickdraw::{get_cursor, set_cursor, set_arrow_cursor, cursor_id};
+///
+/// // Load and set the I-beam cursor for text editing
+/// if let Some(ibeam) = get_cursor(cursor_id::I_BEAM) {
+///     set_cursor(&ibeam);
+/// }
+///
+/// // Later, restore the arrow cursor
+/// set_arrow_cursor();
+/// ```
+#[derive(Clone, Copy)]
+pub struct CursorHandle(sys::CursHandle);
+
+impl CursorHandle {
+    /// Get the raw cursor handle.
+    #[inline]
+    pub fn as_raw(&self) -> sys::CursHandle {
+        self.0
+    }
+
+    /// Check if the handle is valid (non-null).
+    #[inline]
+    pub fn is_valid(&self) -> bool {
+        !self.0.is_null()
+    }
+}
+
+/// Load a cursor from resources.
+///
+/// Returns `None` if the cursor cannot be loaded.
+///
+/// # Common cursor IDs
+///
+/// - `cursor_id::I_BEAM` (1): I-beam cursor for text editing
+/// - `cursor_id::CROSS` (2): Crosshair cursor
+/// - `cursor_id::PLUS` (3): Plus sign cursor
+/// - `cursor_id::WATCH` (4): Watch cursor (busy)
+///
+/// # Example
+///
+/// ```rust,ignore
+/// use mac_toolbox::quickdraw::{get_cursor, set_cursor, cursor_id};
+///
+/// if let Some(ibeam) = get_cursor(cursor_id::I_BEAM) {
+///     set_cursor(&ibeam);
+/// }
+/// ```
+#[inline]
+pub fn get_cursor(id: i16) -> Option<CursorHandle> {
+    let handle = unsafe { sys::GetCursor(id) };
+    if handle.is_null() {
+        None
+    } else {
+        Some(CursorHandle(handle))
+    }
+}
+
+/// Set the current cursor from a cursor handle.
+///
+/// # Example
+///
+/// ```rust,ignore
+/// if let Some(ibeam) = get_cursor(cursor_id::I_BEAM) {
+///     set_cursor(&ibeam);
+/// }
+/// ```
+#[inline]
+pub fn set_cursor(cursor: &CursorHandle) {
+    unsafe {
+        // Dereference the handle to get the Cursor pointer
+        let cursor_ptr = *cursor.0;
+        if !cursor_ptr.is_null() {
+            sys::SetCursor(cursor_ptr);
+        }
+    }
+}
+
+/// Set the cursor to the standard arrow.
+///
+/// This restores the default arrow cursor. The arrow cursor data is
+/// stored in QDGlobals after QuickDraw initialization.
+#[inline]
+pub fn set_arrow_cursor() {
+    unsafe {
+        let qd = qd_globals_ptr();
+        // Get the arrow cursor from QDGlobals and set it
+        let arrow = (*qd).arrow();
+        sys::SetCursor(&arrow);
+    }
+}
+
+/// Hide the cursor.
+///
+/// The cursor becomes invisible. Each call to `hide_cursor` must be
+/// balanced by a call to `show_cursor`.
+#[inline]
+pub fn hide_cursor() {
+    unsafe { sys::HideCursor() }
+}
+
+/// Show the cursor.
+///
+/// Makes the cursor visible again after `hide_cursor`.
+#[inline]
+pub fn show_cursor() {
+    unsafe { sys::ShowCursor() }
+}
+
+/// Obscure the cursor.
+///
+/// Hides the cursor until the mouse moves. Useful when the user is typing.
+#[inline]
+pub fn obscure_cursor() {
+    unsafe { sys::ObscureCursor() }
+}
+
+// ============================================================================
 // QuickDraw API handle
 // ============================================================================
 

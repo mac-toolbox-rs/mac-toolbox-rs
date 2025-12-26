@@ -31,11 +31,15 @@
 
 mod hash;
 mod hashmap;
+mod macstring;
 mod string;
 mod vec;
 
 pub use self::hash::{fnv1a_hash, fnv1a_mix, HHash};
 pub use self::hashmap::{HHashMap, HHashMapRef, HHashMapRefMut};
+pub use self::macstring::{MacString, MacStringRef, MacStringRefMut};
+#[cfg(feature = "utf8")]
+pub use self::macstring::MacStringChars;
 pub use self::string::{StringHandle, StringHandleRef, StringHandleRefMut, MAX_LEN};
 #[cfg(feature = "utf8")]
 pub use self::string::StringHandleChars;

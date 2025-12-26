@@ -22,6 +22,7 @@ use mac_toolbox::events::{
 use mac_toolbox::p;
 use mac_toolbox::quickdraw::Rect;
 use mac_toolbox::sound::sys_beep;
+use mac_toolbox::textedit::TextEditHandle;
 use mac_toolbox::windows::{Window, WindowHandle, WindowId};
 use mac_toolbox_macros::mac_main;
 use mac_toolbox_rsrc::*;
@@ -282,6 +283,8 @@ struct ResourceApp {
     volume_scroll: Option<ControlHandle>,
     // Popup menu for color selection
     color_popup: Option<ControlHandle>,
+    // Text input field
+    name_field: Option<TextEditHandle>,
     running: bool,
     current_error: Option<ErrorStrings>,
 }
@@ -300,13 +303,14 @@ impl ResourceApp {
             beep_long: None,
             volume_scroll: None,
             color_popup: None,
+            name_field: None,
             running: false,
             current_error: None,
         }
     }
 
     /// Create controls in the main window.
-    fn create_main_controls(&mut self, window: &WindowHandle, ctx: &EventContext) {
+    fn create_main_controls(&mut self, window: &WindowHandle, ctx: &mut EventContext) {
         // Create "Error Demo" button
         let error_btn_bounds = Rect::new(180, 20, 200, 140);
         self.error_demo_btn = ctx.create_button(window, &error_btn_bounds, p!("Error Demo"));
@@ -353,6 +357,11 @@ impl ResourceApp {
         } else {
             sys_beep(30); // Long beep = control creation failed
         }
+
+        // Create a text input field for name entry
+        // Position it below the color popup
+        let text_bounds = Rect::new(80, 20, 100, 200);
+        self.name_field = ctx.create_text_field(window, &text_bounds, "Enter name");
     }
 
     /// Get the beep duration based on which radio button is selected.
@@ -522,6 +531,20 @@ impl ResourceApp {
             pen.draw_string(&err_str);
         }
 
+        // Draw text field label and frame
+        pen.move_to(20, 75);
+        pen.draw_string(p!("Name:"));
+
+        // Draw frame around text field (bounds are 80, 20, 100, 200)
+        let text_frame = Rect::new(79, 19, 101, 201);
+        pen.frame_rect(&text_frame);
+
+        // Update the TextEdit display
+        if let Some(ref field) = self.name_field {
+            let view_rect = Rect::new(80, 20, 100, 200);
+            field.update(&view_rect);
+        }
+
         // Draw controls (buttons and checkbox)
         window.draw_controls();
     }
@@ -640,6 +663,8 @@ impl ResourceApp {
             self.beep_long = None;
             self.volume_scroll = None;
             self.color_popup = None;
+            // TextEdit needs explicit disposal (via Drop) before window closes
+            self.name_field = None;
 
             ctx.close_window(self.main_window.take().unwrap());
             return true;
@@ -680,6 +705,20 @@ impl Application<MenuSelection> for ResourceApp {
                 // Set port and convert global mouse location to local coordinates
                 let _port = ctx.set_port(&id);
                 let local_pt = event.location().to_local();
+
+                // Check if click is in the text field area (top=80, left=20, bottom=100, right=200)
+                let in_text_field = local_pt.v() >= 80
+                    && local_pt.v() <= 100
+                    && local_pt.h() >= 20
+                    && local_pt.h() <= 200;
+                if in_text_field {
+                    if let Some(ref field) = self.name_field {
+                        // Handle click with shift for extending selection
+                        let extend = event.modifiers().shift();
+                        field.click(local_pt, extend);
+                        return;
+                    }
+                }
 
                 // Check if a control was hit
                 if let Some(hit) = ctx.find_control(&id, local_pt) {
@@ -737,6 +776,19 @@ impl Application<MenuSelection> for ResourceApp {
         // Quit on Escape or Cmd+Q
         if event.is_escape() || (event.modifiers().command() && event.char_code() == b'q') {
             self.running = false;
+            return;
+        }
+
+        // Send key to the text field if it exists (filtered for single-line)
+        if let Some(ref field) = self.name_field {
+            field.key_filtered(event.char_code());
+        }
+    }
+
+    fn auto_key(&mut self, event: KeyEvent, _ctx: &mut EventContext) {
+        // Handle key repeat for the text field
+        if let Some(ref field) = self.name_field {
+            field.key_filtered(event.char_code());
         }
     }
 
@@ -754,7 +806,12 @@ impl Application<MenuSelection> for ResourceApp {
         // Preferences window has no custom drawing
     }
 
-    fn idle(&mut self, _ctx: &mut EventContext) {}
+    fn idle(&mut self, _ctx: &mut EventContext) {
+        // Call TEIdle for cursor blinking in the text field
+        if let Some(ref field) = self.name_field {
+            field.idle();
+        }
+    }
 
     fn sleep_time(&self, _ctx: &EventContext) -> u32 {
         1

@@ -1,8 +1,7 @@
 //! Binary resource data generation.
 //!
 //! This module converts Rust resource definitions directly to binary data
-//! for use with macpak. This is a refactored version of rez_emitter that
-//! returns raw bytes instead of Rez text format.
+//! for use with macpak.
 
 use syn::Expr;
 
@@ -27,16 +26,8 @@ pub fn generate_binary(type_code: &str, id: i16, expr: &Expr) -> Result<Vec<u8>,
 }
 
 // ============================================================================
-// String and parsing utilities (copied from rez_emitter)
+// String and parsing utilities
 // ============================================================================
-
-/// Extract the token stream from a macro call.
-fn extract_macro_body(expr: &Expr) -> Result<proc_macro2::TokenStream, String> {
-    if let Expr::Macro(m) = expr {
-        return Ok(m.mac.tokens.clone());
-    }
-    Err("Expected macro call expression".to_string())
-}
 
 /// Extract a string field from a macro body.
 fn extract_string_field(expr: &Expr, field_name: &str) -> Result<String, String> {
@@ -238,7 +229,10 @@ fn extract_int_from_macro_body(
         }
     }
 
-    Err(format!("Could not extract '{}' int field from macro", field_name))
+    Err(format!(
+        "Could not extract '{}' int field from macro",
+        field_name
+    ))
 }
 
 fn extract_array_field<'a>(expr: &'a Expr, field_name: &str) -> Result<Vec<&'a Expr>, String> {
@@ -322,7 +316,10 @@ fn extract_rect_from_macro_body(
         }
     }
 
-    Err(format!("Could not extract '{}' rect field from macro", field_name))
+    Err(format!(
+        "Could not extract '{}' rect field from macro",
+        field_name
+    ))
 }
 
 /// Parse a comma-separated list of integers from a token stream.
@@ -492,12 +489,6 @@ pub struct MenuItem {
     pub cmd_key: Option<char>,
     /// The enum variant path (e.g., "FileItem::New") if specified with `=> Variant`.
     pub enum_variant: Option<String>,
-}
-
-impl MenuItem {
-    pub fn is_separator(&self) -> bool {
-        self.text == "-"
-    }
 }
 
 /// Extract menu items from a menu! macro expression.
@@ -828,7 +819,10 @@ struct DitlItem {
     item_data: Vec<u8>,
 }
 
-fn parse_ditl_item_macro(macro_name: &str, tokens: &proc_macro2::TokenStream) -> Result<DitlItem, String> {
+fn parse_ditl_item_macro(
+    macro_name: &str,
+    tokens: &proc_macro2::TokenStream,
+) -> Result<DitlItem, String> {
     // Parse bounds: [t, l, b, r]
     let bounds = extract_bounds_from_item_tokens(tokens)?;
 
@@ -840,7 +834,11 @@ fn parse_ditl_item_macro(macro_name: &str, tokens: &proc_macro2::TokenStream) ->
             let title_bytes = string_to_macroman(&title);
             let mut item_data = vec![title_bytes.len() as u8];
             item_data.extend_from_slice(&title_bytes);
-            Ok(DitlItem { bounds, item_type, item_data })
+            Ok(DitlItem {
+                bounds,
+                item_type,
+                item_data,
+            })
         }
         "static_text" => {
             let text = extract_text_from_item_tokens(tokens)?;
@@ -848,7 +846,11 @@ fn parse_ditl_item_macro(macro_name: &str, tokens: &proc_macro2::TokenStream) ->
             let text_bytes = string_to_macroman(&text);
             let mut item_data = vec![text_bytes.len() as u8];
             item_data.extend_from_slice(&text_bytes);
-            Ok(DitlItem { bounds, item_type, item_data })
+            Ok(DitlItem {
+                bounds,
+                item_type,
+                item_data,
+            })
         }
         "edit_text" => {
             let text = extract_text_from_item_tokens(tokens).unwrap_or_default();
@@ -856,7 +858,11 @@ fn parse_ditl_item_macro(macro_name: &str, tokens: &proc_macro2::TokenStream) ->
             let text_bytes = string_to_macroman(&text);
             let mut item_data = vec![text_bytes.len() as u8];
             item_data.extend_from_slice(&text_bytes);
-            Ok(DitlItem { bounds, item_type, item_data })
+            Ok(DitlItem {
+                bounds,
+                item_type,
+                item_data,
+            })
         }
         "checkbox" => {
             let title = extract_title_from_item_tokens(tokens)?;
@@ -865,7 +871,11 @@ fn parse_ditl_item_macro(macro_name: &str, tokens: &proc_macro2::TokenStream) ->
             let title_bytes = string_to_macroman(&title);
             let mut item_data = vec![title_bytes.len() as u8];
             item_data.extend_from_slice(&title_bytes);
-            Ok(DitlItem { bounds, item_type, item_data })
+            Ok(DitlItem {
+                bounds,
+                item_type,
+                item_data,
+            })
         }
         "radio" => {
             let title = extract_title_from_item_tokens(tokens)?;
@@ -874,7 +884,11 @@ fn parse_ditl_item_macro(macro_name: &str, tokens: &proc_macro2::TokenStream) ->
             let title_bytes = string_to_macroman(&title);
             let mut item_data = vec![title_bytes.len() as u8];
             item_data.extend_from_slice(&title_bytes);
-            Ok(DitlItem { bounds, item_type, item_data })
+            Ok(DitlItem {
+                bounds,
+                item_type,
+                item_data,
+            })
         }
         "icon" => {
             let icon_id = extract_id_from_item_tokens(tokens)?;
@@ -885,7 +899,11 @@ fn parse_ditl_item_macro(macro_name: &str, tokens: &proc_macro2::TokenStream) ->
             item_data[0] = 2;
             item_data[1] = (icon_id >> 8) as u8;
             item_data[2] = icon_id as u8;
-            Ok(DitlItem { bounds, item_type, item_data })
+            Ok(DitlItem {
+                bounds,
+                item_type,
+                item_data,
+            })
         }
         "picture" => {
             let pict_id = extract_id_from_item_tokens(tokens)?;
@@ -896,20 +914,30 @@ fn parse_ditl_item_macro(macro_name: &str, tokens: &proc_macro2::TokenStream) ->
             item_data[0] = 2;
             item_data[1] = (pict_id >> 8) as u8;
             item_data[2] = pict_id as u8;
-            Ok(DitlItem { bounds, item_type, item_data })
+            Ok(DitlItem {
+                bounds,
+                item_type,
+                item_data,
+            })
         }
         "user_item" => {
             let enabled = extract_enabled_from_item_tokens(tokens).unwrap_or(false);
             let item_type = if enabled { 0 } else { 0 + 128 };
             // User item has no data, just length byte of 0
             let item_data = vec![0];
-            Ok(DitlItem { bounds, item_type, item_data })
+            Ok(DitlItem {
+                bounds,
+                item_type,
+                item_data,
+            })
         }
         _ => Err(format!("Unknown dialog item macro: {}", macro_name)),
     }
 }
 
-fn extract_bounds_from_item_tokens(tokens: &proc_macro2::TokenStream) -> Result<(i16, i16, i16, i16), String> {
+fn extract_bounds_from_item_tokens(
+    tokens: &proc_macro2::TokenStream,
+) -> Result<(i16, i16, i16, i16), String> {
     let mut iter = tokens.clone().into_iter().peekable();
 
     while let Some(token) = iter.next() {

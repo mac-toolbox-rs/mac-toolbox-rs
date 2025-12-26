@@ -17,7 +17,6 @@ mod menu_bar_enum;
 mod menu_enum;
 mod parsers;
 mod registry;
-mod rez_emitter;
 mod string_list_enum;
 mod window_enum;
 

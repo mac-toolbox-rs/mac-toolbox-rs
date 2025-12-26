@@ -1236,6 +1236,119 @@ impl EventContext {
     }
 
     // ========================================================================
+    // TextEdit / Text Fields
+    // ========================================================================
+
+    /// Create a text field (TextEdit record) in a window.
+    ///
+    /// The text field uses the window's port for drawing. You must:
+    /// - Call `idle()` regularly for cursor blinking
+    /// - Call `key()` to process keyboard input
+    /// - Call `click()` to handle mouse clicks
+    /// - Call `update()` during update events
+    ///
+    /// # Parameters
+    ///
+    /// * `window` - The window to create the text field in
+    /// * `bounds` - The text field bounds (view and destination rects are the same)
+    /// * `initial_text` - Initial text content as a Pascal string
+    ///
+    /// # Example
+    ///
+    /// ```rust,ignore
+    /// use mac_toolbox::p;
+    /// use mac_toolbox::strings::EMPTY;
+    ///
+    /// let bounds = Rect::new(100, 20, 120, 200);
+    /// let name_field = ctx.create_text_field(&window, &bounds, EMPTY);
+    /// // Or with initial text:
+    /// let name_field = ctx.create_text_field(&window, &bounds, p!("Name:"));
+    /// ```
+    #[inline]
+    pub fn create_text_field(
+        &mut self,
+        window: &impl crate::windows::Window,
+        bounds: &Rect,
+        initial_text: &crate::strings::pstr,
+    ) -> Option<crate::textedit::TextEditHandle> {
+        // Set port to the window before creating the TextEdit
+        let _saved = self.set_port(window);
+
+        let handle = unsafe { sys::TENew(&bounds.0, &bounds.0) };
+        if handle.is_null() {
+            return None;
+        }
+
+        let te = crate::textedit::TextEditHandle::new(handle);
+
+        // Configure for single-line input (no word wrap, horizontal scrolling)
+        te.set_single_line();
+
+        // Enable auto-scroll to keep insertion point visible when typing
+        te.set_auto_view(true);
+
+        // Set initial text if provided
+        if !initial_text.is_empty() {
+            te.set_text_pstr(initial_text);
+        }
+
+        // Activate for immediate editing
+        te.activate();
+
+        Some(te)
+    }
+
+    /// Create a styled (rich text) TextEdit field.
+    ///
+    /// Unlike [`create_text_field()`](Self::create_text_field), this creates a styled TextEdit
+    /// that supports bold, italic, underline, fonts, sizes, and colors.
+    ///
+    /// The `initial_text` parameter accepts a MacRoman string. Use the [`m!`](crate::m)
+    /// macro for compile-time UTF-8 to MacRoman conversion.
+    ///
+    /// # Example
+    ///
+    /// ```rust,ignore
+    /// use mac_toolbox::m;
+    ///
+    /// let bounds = Rect::new(20, 20, 300, 400);
+    /// let editor = ctx.create_rich_text_field(&window, &bounds,
+    ///     m!("Welcome to the Rich Text Editor!\r\r\
+    ///         Try Cmd+B for bold, Cmd+I for italic."));
+    /// ```
+    #[inline]
+    pub fn create_rich_text_field(
+        &mut self,
+        window: &impl crate::windows::Window,
+        bounds: &Rect,
+        initial_text: &crate::strings::mstr,
+    ) -> Option<crate::textedit::TextEditHandle> {
+        // Set port to the window before creating the TextEdit
+        let _saved = self.set_port(window);
+
+        // Use TEStyleNew instead of TENew for styled text support
+        let handle = unsafe { sys::TEStyleNew(&bounds.0, &bounds.0) };
+        if handle.is_null() {
+            return None;
+        }
+
+        let te = crate::textedit::TextEditHandle::new(handle);
+
+        // Enable auto-scroll to keep insertion point visible
+        te.set_auto_view(true);
+
+        // Set initial text if provided
+        if !initial_text.is_empty() {
+            te.set_text(initial_text);
+        }
+
+        // Activate for immediate editing
+        te.activate();
+
+        Some(te)
+    }
+
+    // ========================================================================
     // Dialogs
     // ========================================================================
 

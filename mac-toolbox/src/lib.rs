@@ -30,14 +30,44 @@
 //! unsafe { SetWTitle(window, APP_NAME.as_ptr()); }
 //! ```
 //!
-//! # Example
+//! # Quick Start
+//!
+//! Use the prelude for convenient imports:
 //!
 //! ```rust,ignore
 //! #![no_std]
 //! #![no_main]
 //!
-//! use mac_toolbox::sound::sys_beep;
-//! use mac_toolbox::os_utils::delay;
+//! use mac_toolbox::prelude::*;
+//! use mac_toolbox::prelude::app::*;  // App framework is opt-in
+//! use mac_toolbox_macros::mac_main;
+//!
+//! #[mac_main]
+//! fn main() {
+//!     let app = MacApp::new().init_all();
+//!     // ... your app code
+//! }
+//! ```
+//!
+//! The prelude is organized by Classic Mac OS Toolbox managers:
+//! - `prelude::quickdraw` - QuickDraw graphics (Rect, Point, RGBColor)
+//! - `prelude::windows` - Window Manager (Window, WindowHandle)
+//! - `prelude::events` - Event Manager (MouseEvent, KeyEvent)
+//! - `prelude::controls` - Control Manager (ControlHandle)
+//! - `prelude::menus` - Menu Manager (Menu, MenuBar)
+//! - `prelude::textedit` - TextEdit (TextEditHandle, TextStyle)
+//! - `prelude::sound` - Sound Manager (sys_beep)
+//! - `prelude::strings` - String types (p!, m!, pstr, mstr)
+//! - `prelude::app` - Application framework (opt-in)
+//!
+//! # Simple Example
+//!
+//! ```rust,ignore
+//! #![no_std]
+//! #![no_main]
+//!
+//! use mac_toolbox::prelude::sound::*;
+//! use mac_toolbox::os::delay;
 //! use mac_toolbox_macros::mac_main;
 //!
 //! #[mac_main]
@@ -97,12 +127,18 @@ pub mod collections;
 #[cfg(feature = "utf8")]
 pub mod encoding;
 
-// Pascal string type
+// String types (Pascal and MacRoman)
 pub mod strings;
-pub use strings::{pstr, Pstr15, Pstr255, Pstr27, Pstr31, Pstr32, Pstr63};
+pub use strings::{mstr, pstr, Pstr15, Pstr255, Pstr27, Pstr31, Pstr32, Pstr63};
 
-// Re-export the p! macro for creating Pascal string literals
+// Re-export macros for string literals
+/// Creates a Pascal string literal at compile time.
+/// See [`mac_toolbox_macros::p!`] for details.
 pub use mac_toolbox_macros::p;
+
+/// Creates a MacRoman string literal at compile time.
+/// See [`mac_toolbox_macros::m!`] for details.
+pub use mac_toolbox_macros::m;
 
 // Sound toolbox functions
 pub mod sound;
@@ -143,11 +179,15 @@ pub mod menus;
 pub mod controls;
 pub use controls::{ControlHandle, ControlHit, ControlId};
 
-// TextEdit (placeholder)
+// TextEdit
 pub mod textedit;
+pub use textedit::{FaceStyle, StyleMode, TextEditHandle, TextEditId, TextStyle};
 
 // Dialog Manager (placeholder)
 pub mod dialogs;
+
+// Prelude for common imports
+pub mod prelude;
 
 // Panic alert support (requires panic_alert feature)
 #[cfg(feature = "panic_alert")]

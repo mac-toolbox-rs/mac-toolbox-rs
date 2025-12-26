@@ -10,14 +10,13 @@
 #![no_std]
 #![no_main]
 
-use mac_toolbox::app::MacApp;
+use mac_toolbox::prelude::*;
+use mac_toolbox::prelude::app::*;
 use mac_toolbox::os::delay;
 use mac_toolbox::quickdraw::{
     erase_rect, fill_oval, frame_oval, frame_rect, frame_round_rect, line_to, move_to,
-    paint_rect, pen_normal, pen_size, Pattern, Rect,
+    paint_rect, pen_normal, pen_size,
 };
-use mac_toolbox::sound::sys_beep;
-use mac_toolbox::p;
 use mac_toolbox_macros::mac_main;
 
 /// Draw a simple test pattern of lines.

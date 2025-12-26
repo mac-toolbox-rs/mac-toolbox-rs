@@ -776,3 +776,88 @@ pub fn p(input: TokenStream) -> TokenStream {
     output.into()
 }
 
+/// Converts a UTF-8 string literal to MacRoman at compile time.
+///
+/// Returns `&'static mstr` containing the MacRoman-encoded string.
+/// Unlike [`p!`], this macro has no length limit and produces a string
+/// without a length prefix.
+///
+/// # Use Cases
+///
+/// - TextEdit content that may exceed 255 characters
+/// - Any situation where MacRoman strings are needed without Pascal format
+/// - Building [`MacString`] from compile-time content
+///
+/// # Compile-Time Validation
+///
+/// The macro validates at compile time that all characters can be
+/// represented in MacRoman encoding.
+///
+/// # Example
+///
+/// ```rust,ignore
+/// use mac_toolbox::m;
+/// use mac_toolbox::strings::mstr;
+/// use mac_toolbox::collections::MacString;
+///
+/// // Compile-time MacRoman string
+/// const WELCOME: &mstr = m!("Welcome to the editor!");
+///
+/// // Use with TextEdit
+/// editor.set_text(m!("Hello with éxtended chars"));
+///
+/// // Use with MacString
+/// let s = MacString::from_macroman(m!("Dynamic content").as_bytes());
+///
+/// // Long strings work fine (unlike p! which is limited to 255 chars)
+/// let long_text: &mstr = m!("This can be as long as you want...");
+///
+/// // Iterate over characters
+/// for c in m!("Héllo").chars() {
+///     // c is a Unicode char
+/// }
+/// ```
+///
+/// # Errors
+///
+/// Compile error if a character cannot be represented in MacRoman
+/// (e.g., Chinese characters, emoji).
+#[proc_macro]
+pub fn m(input: TokenStream) -> TokenStream {
+    let lit = parse_macro_input!(input as LitStr);
+    let s = lit.value();
+
+    // Convert UTF-8 to MacRoman (no length limit, no length byte)
+    let mut bytes = Vec::with_capacity(s.len());
+
+    for (i, c) in s.chars().enumerate() {
+        match char_to_macroman(c) {
+            Some(byte) => bytes.push(byte),
+            None => {
+                return syn::Error::new_spanned(
+                    lit,
+                    format!(
+                        "Character '{}' (U+{:04X}) at position {} cannot be represented in MacRoman",
+                        c, c as u32, i
+                    ),
+                )
+                .to_compile_error()
+                .into();
+            }
+        }
+    }
+
+    let len = bytes.len();
+
+    let output = quote! {
+        {
+            const __MACROMAN_DATA: [u8; #len] = [#(#bytes),*];
+            // Safety: all bytes are valid MacRoman (validated above)
+            unsafe {
+                ::mac_toolbox::strings::mstr::from_bytes_unchecked(&__MACROMAN_DATA[..])
+            }
+        }
+    };
+
+    output.into()
+}

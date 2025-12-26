@@ -1,13 +1,14 @@
-//! Pascal string type for Classic Mac OS.
+//! String types for Classic Mac OS.
+//!
+//! This module provides two string slice types for MacRoman-encoded text:
+//!
+//! - [`pstr`]: Pascal strings (length-prefixed, max 255 chars) for Toolbox APIs
+//! - [`mstr`]: MacRoman strings (no length prefix, no limit) for general text
+//!
+//! # Pascal Strings (`pstr`)
 //!
 //! Pascal strings are length-prefixed strings used throughout the Mac OS Toolbox.
 //! The first byte contains the length (0-255), followed by the character bytes.
-//!
-//! This module provides:
-//! - [`pstr`]: An unsized type representing Pascal string data (like `str`)
-//! - The `pstr!` macro for compile-time Pascal string literals (in `mac_toolbox_macros`)
-//!
-//! # Example
 //!
 //! ```rust,ignore
 //! use mac_toolbox::p;
@@ -18,6 +19,22 @@
 //!
 //! // Pass to Toolbox functions
 //! unsafe { SetWTitle(window, APP_NAME.as_ptr()); }
+//! ```
+//!
+//! # MacRoman Strings (`mstr`)
+//!
+//! MacRoman strings are raw byte slices with MacRoman encoding semantics.
+//! Unlike Pascal strings, they have no length byte prefix and no 255-character limit.
+//!
+//! ```rust,ignore
+//! use mac_toolbox::m;
+//! use mac_toolbox::strings::mstr;
+//!
+//! // Compile-time MacRoman string (no length limit)
+//! const WELCOME: &mstr = m!("Welcome to the Rich Text Editor!");
+//!
+//! // Use with TextEdit (supports up to ~32KB)
+//! editor.set_text(WELCOME);
 //! ```
 
 use core::cmp::Ordering;
@@ -352,6 +369,356 @@ pub static EMPTY: &pstr = {
     // Safety: a single zero byte is a valid empty Pascal string
     unsafe { pstr::from_bytes_unchecked(&DATA) }
 };
+
+// ============================================================================
+// mstr - MacRoman string slice (no length prefix)
+// ============================================================================
+
+/// An unsized MacRoman string slice.
+///
+/// This type represents a sequence of MacRoman-encoded bytes, analogous to
+/// Rust's `str` for UTF-8. It is typically used behind a reference (`&mstr`).
+///
+/// Unlike [`pstr`], this type has no length prefix and no 255-character limit,
+/// making it suitable for longer text content like TextEdit fields (up to ~32KB).
+///
+/// # Memory Layout
+///
+/// ```text
+/// [byte_0] [byte_1] ... [byte_{len-1}]
+/// ```
+///
+/// The length comes from the slice metadata, not from the data itself.
+///
+/// # Example
+///
+/// ```rust,ignore
+/// use mac_toolbox::m;
+/// use mac_toolbox::strings::mstr;
+///
+/// // Compile-time MacRoman string
+/// const WELCOME: &mstr = m!("Welcome to the editor!");
+///
+/// // Use with TextEdit
+/// editor.set_text(WELCOME);
+///
+/// // Iterate over characters
+/// for c in WELCOME.chars() {
+///     // c is a Unicode char
+/// }
+/// ```
+#[repr(transparent)]
+#[allow(non_camel_case_types)]
+pub struct mstr {
+    /// The raw MacRoman bytes.
+    data: [u8],
+}
+
+impl mstr {
+    /// Creates a `&mstr` from a byte slice.
+    ///
+    /// All byte values are valid MacRoman, so this always succeeds.
+    #[inline]
+    pub const fn from_bytes(bytes: &[u8]) -> &mstr {
+        // Safety: mstr is repr(transparent) over [u8], and all bytes are valid MacRoman
+        unsafe { Self::from_bytes_unchecked(bytes) }
+    }
+
+    /// Creates a mutable `&mut mstr` from a byte slice.
+    #[inline]
+    pub fn from_bytes_mut(bytes: &mut [u8]) -> &mut mstr {
+        // Safety: mstr is repr(transparent) over [u8]
+        unsafe { Self::from_bytes_unchecked_mut(bytes) }
+    }
+
+    /// Creates a `&mstr` from a byte slice without validation.
+    ///
+    /// # Safety
+    ///
+    /// This is always safe since all byte values are valid MacRoman.
+    /// The unsafe marker is kept for API symmetry with `pstr`.
+    #[inline]
+    pub const unsafe fn from_bytes_unchecked(bytes: &[u8]) -> &mstr {
+        &*(bytes as *const [u8] as *const mstr)
+    }
+
+    /// Creates a mutable `&mut mstr` from a byte slice without validation.
+    ///
+    /// # Safety
+    ///
+    /// See [`from_bytes_unchecked`](Self::from_bytes_unchecked).
+    #[inline]
+    pub unsafe fn from_bytes_unchecked_mut(bytes: &mut [u8]) -> &mut mstr {
+        &mut *(bytes as *mut [u8] as *mut mstr)
+    }
+
+    /// Returns the length of the string in bytes.
+    #[inline]
+    pub const fn len(&self) -> usize {
+        self.data.len()
+    }
+
+    /// Returns `true` if the string is empty.
+    #[inline]
+    pub const fn is_empty(&self) -> bool {
+        self.data.is_empty()
+    }
+
+    /// Returns the raw bytes.
+    #[inline]
+    pub const fn as_bytes(&self) -> &[u8] {
+        &self.data
+    }
+
+    /// Returns a mutable reference to the raw bytes.
+    #[inline]
+    pub fn as_bytes_mut(&mut self) -> &mut [u8] {
+        &mut self.data
+    }
+
+    /// Returns a pointer to the data.
+    #[inline]
+    pub const fn as_ptr(&self) -> *const u8 {
+        self.data.as_ptr()
+    }
+
+    /// Returns a mutable pointer to the data.
+    #[inline]
+    pub fn as_mut_ptr(&mut self) -> *mut u8 {
+        self.data.as_mut_ptr()
+    }
+
+    /// Gets the MacRoman byte at the given index.
+    ///
+    /// Returns `None` if the index is out of bounds.
+    #[inline]
+    pub fn get(&self, index: usize) -> Option<u8> {
+        self.data.get(index).copied()
+    }
+
+    /// Converts ASCII characters to uppercase in-place.
+    ///
+    /// This only affects ASCII letters (a-z). MacRoman extended characters
+    /// are left unchanged.
+    #[inline]
+    pub fn make_ascii_uppercase(&mut self) {
+        self.data.make_ascii_uppercase();
+    }
+
+    /// Converts ASCII characters to lowercase in-place.
+    ///
+    /// This only affects ASCII letters (A-Z). MacRoman extended characters
+    /// are left unchanged.
+    #[inline]
+    pub fn make_ascii_lowercase(&mut self) {
+        self.data.make_ascii_lowercase();
+    }
+
+    /// Returns `true` if all characters are ASCII.
+    #[inline]
+    pub fn is_ascii(&self) -> bool {
+        self.data.is_ascii()
+    }
+
+    /// Iterate over the MacRoman bytes.
+    #[inline]
+    pub fn bytes(&self) -> impl Iterator<Item = u8> + '_ {
+        self.data.iter().copied()
+    }
+
+    /// Iterate over the characters as Unicode.
+    ///
+    /// Each MacRoman byte is converted to its Unicode equivalent.
+    #[cfg(feature = "utf8")]
+    #[inline]
+    pub fn chars(&self) -> MacRomanChars<'_> {
+        MacRomanChars::new(&self.data)
+    }
+
+    /// Convert to UTF-8, writing to the provided buffer.
+    ///
+    /// Returns the UTF-8 string slice, or `None` if the buffer is too small.
+    /// Maximum expansion is 3x (each MacRoman byte can become up to 3 UTF-8 bytes).
+    #[cfg(feature = "utf8")]
+    pub fn to_utf8<'a>(&self, buf: &'a mut [u8]) -> Option<&'a str> {
+        let len = macroman_to_utf8(&self.data, buf)?;
+        // Safety: macroman_to_utf8 produces valid UTF-8
+        Some(unsafe { core::str::from_utf8_unchecked(&buf[..len]) })
+    }
+}
+
+// ============================================================================
+// mstr Trait Implementations
+// ============================================================================
+
+impl PartialEq for mstr {
+    #[inline]
+    fn eq(&self, other: &mstr) -> bool {
+        self.data == other.data
+    }
+}
+
+impl Eq for mstr {}
+
+impl PartialOrd for mstr {
+    #[inline]
+    fn partial_cmp(&self, other: &mstr) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for mstr {
+    #[inline]
+    fn cmp(&self, other: &mstr) -> Ordering {
+        self.data.cmp(&other.data)
+    }
+}
+
+impl Hash for mstr {
+    #[inline]
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.data.hash(state);
+    }
+}
+
+impl core::fmt::Debug for mstr {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        #[cfg(feature = "utf8")]
+        {
+            // Show as string with MacRoman -> Unicode conversion
+            write!(f, "\"")?;
+            for &byte in &self.data {
+                let c = macroman_to_char(byte);
+                for c in c.escape_debug() {
+                    write!(f, "{}", c)?;
+                }
+            }
+            write!(f, "\"")
+        }
+        #[cfg(not(feature = "utf8"))]
+        {
+            // Show as hex bytes when utf8 feature is disabled
+            write!(f, "mstr[")?;
+            for (i, byte) in self.data.iter().enumerate() {
+                if i > 0 {
+                    write!(f, " ")?;
+                }
+                write!(f, "{:02X}", byte)?;
+            }
+            write!(f, "]")
+        }
+    }
+}
+
+#[cfg(feature = "utf8")]
+impl core::fmt::Display for mstr {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        for &byte in &self.data {
+            write!(f, "{}", macroman_to_char(byte))?;
+        }
+        Ok(())
+    }
+}
+
+// ============================================================================
+// mstr Comparison with byte slices
+// ============================================================================
+
+impl PartialEq<[u8]> for mstr {
+    #[inline]
+    fn eq(&self, other: &[u8]) -> bool {
+        &self.data == other
+    }
+}
+
+impl PartialEq<mstr> for [u8] {
+    #[inline]
+    fn eq(&self, other: &mstr) -> bool {
+        self == &other.data
+    }
+}
+
+// ============================================================================
+// mstr Index operations
+// ============================================================================
+
+impl core::ops::Index<usize> for mstr {
+    type Output = u8;
+
+    #[inline]
+    fn index(&self, index: usize) -> &u8 {
+        &self.data[index]
+    }
+}
+
+impl core::ops::Index<core::ops::Range<usize>> for mstr {
+    type Output = mstr;
+
+    #[inline]
+    fn index(&self, range: core::ops::Range<usize>) -> &mstr {
+        mstr::from_bytes(&self.data[range])
+    }
+}
+
+impl core::ops::Index<core::ops::RangeFrom<usize>> for mstr {
+    type Output = mstr;
+
+    #[inline]
+    fn index(&self, range: core::ops::RangeFrom<usize>) -> &mstr {
+        mstr::from_bytes(&self.data[range])
+    }
+}
+
+impl core::ops::Index<core::ops::RangeTo<usize>> for mstr {
+    type Output = mstr;
+
+    #[inline]
+    fn index(&self, range: core::ops::RangeTo<usize>) -> &mstr {
+        mstr::from_bytes(&self.data[range])
+    }
+}
+
+impl core::ops::Index<core::ops::RangeFull> for mstr {
+    type Output = mstr;
+
+    #[inline]
+    fn index(&self, _: core::ops::RangeFull) -> &mstr {
+        self
+    }
+}
+
+// ============================================================================
+// Empty mstr constant
+// ============================================================================
+
+/// An empty MacRoman string.
+///
+/// This is a static reference to a zero-length MacRoman string.
+pub static EMPTY_MSTR: &mstr = mstr::from_bytes(&[]);
+
+// ============================================================================
+// Conversions between pstr and mstr
+// ============================================================================
+
+impl pstr {
+    /// Convert to an mstr slice.
+    ///
+    /// Returns the character bytes without the length prefix.
+    #[inline]
+    pub fn as_mstr(&self) -> &mstr {
+        mstr::from_bytes(self.as_bytes())
+    }
+}
+
+impl mstr {
+    /// Create from a pstr.
+    ///
+    /// Returns the character bytes without the length prefix.
+    #[inline]
+    pub fn from_pstr(s: &pstr) -> &mstr {
+        s.as_mstr()
+    }
+}
 
 // ============================================================================
 // StringListItem trait

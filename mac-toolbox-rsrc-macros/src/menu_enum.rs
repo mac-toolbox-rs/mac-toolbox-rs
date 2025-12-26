@@ -399,7 +399,8 @@ pub fn process_menu_enum(attr: MenuAttr, item: ItemEnum) -> syn::Result<TokenStr
         .iter()
         .map(|v| {
             let mut v = v.clone();
-            v.attrs.retain(|a| !a.path().is_ident("item") && !a.path().is_ident("separator"));
+            v.attrs
+                .retain(|a| !a.path().is_ident("item") && !a.path().is_ident("separator"));
             v
         })
         .collect();
@@ -466,18 +467,6 @@ pub fn to_screaming_snake_case(s: &str) -> String {
             result.push('_');
         }
         result.push(c.to_ascii_uppercase());
-    }
-    result
-}
-
-/// Convert a CamelCase name to snake_case.
-pub fn to_snake_case(s: &str) -> String {
-    let mut result = String::new();
-    for (i, c) in s.chars().enumerate() {
-        if c.is_uppercase() && i > 0 {
-            result.push('_');
-        }
-        result.push(c.to_ascii_lowercase());
     }
     result
 }

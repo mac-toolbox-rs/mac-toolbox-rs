@@ -6,12 +6,9 @@
 #![no_std]
 #![no_main]
 
-use mac_toolbox::app::{Application, EventContext, MacApp};
-use mac_toolbox::events::{ActivateEvent, DefaultBehaviorResult, KeyEvent, MouseEvent, WindowPart};
+use mac_toolbox::prelude::*;
+use mac_toolbox::prelude::app::*;
 use mac_toolbox::os::delay;
-use mac_toolbox::p;
-use mac_toolbox::sound::sys_beep;
-use mac_toolbox::windows::{Window, WindowHandle, WindowId};
 use mac_toolbox_macros::mac_main;
 
 /// Our application state.

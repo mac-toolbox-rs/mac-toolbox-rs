@@ -10,12 +10,10 @@
 #![no_std]
 #![no_main]
 
-use mac_toolbox::events::button;
+use mac_toolbox::prelude::*;
+use mac_toolbox::prelude::app::*;
 use mac_toolbox::os::sys_environs;
-use mac_toolbox::p;
-use mac_toolbox::quickdraw::{random, GraphicsPen, RGBColor, Rect};
-use mac_toolbox::sound::sys_beep;
-use mac_toolbox::MacApp;
+use mac_toolbox::quickdraw::random;
 use mac_toolbox_macros::mac_main;
 
 // Constants

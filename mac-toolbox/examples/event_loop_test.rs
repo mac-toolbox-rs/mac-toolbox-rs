@@ -11,14 +11,10 @@
 #![no_std]
 #![no_main]
 
-use mac_toolbox::app::MacApp;
-use mac_toolbox::events::{
-    event_kind, event_mask, find_window, wait_next_event, Event, EventRecord, WindowPart,
-};
-use mac_toolbox::p;
-use mac_toolbox::quickdraw::{erase_rect, frame_rect, Rect};
-use mac_toolbox::sound::sys_beep;
-use mac_toolbox::windows::WindowHandle;
+use mac_toolbox::prelude::*;
+use mac_toolbox::prelude::app::*;
+use mac_toolbox::events::{event_kind, event_mask, find_window, wait_next_event, Event, EventRecord};
+use mac_toolbox::quickdraw::{erase_rect, frame_rect};
 use mac_toolbox_macros::mac_main;
 
 #[mac_main]

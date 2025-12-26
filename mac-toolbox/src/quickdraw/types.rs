@@ -155,6 +155,18 @@ impl RGBColor {
         &mut self.0
     }
 
+    /// Convert to the FFI RGBColor struct.
+    #[inline]
+    pub(crate) const fn to_sys(&self) -> sys::RGBColor {
+        self.0
+    }
+
+    /// Create from FFI RGBColor struct.
+    #[inline]
+    pub(crate) const fn from_sys(sys_color: sys::RGBColor) -> Self {
+        Self(sys_color)
+    }
+
     /// Invert the color in place.
     ///
     /// This calls the Toolbox InvertColor function.

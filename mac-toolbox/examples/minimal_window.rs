@@ -6,9 +6,8 @@
 #![no_std]
 #![no_main]
 
-use mac_toolbox::app::MacApp;
-use mac_toolbox::events::button;
-use mac_toolbox::p;
+use mac_toolbox::prelude::*;
+use mac_toolbox::prelude::app::*;
 use mac_toolbox_macros::mac_main;
 
 #[mac_main]

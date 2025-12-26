@@ -6,13 +6,10 @@
 #![no_std]
 #![no_main]
 
-use mac_toolbox::app::MacApp;
-use mac_toolbox::events::{event_mask, wait_next_event, Event, EventRecord, WindowPart};
+use mac_toolbox::prelude::*;
+use mac_toolbox::prelude::app::*;
+use mac_toolbox::events::{event_mask, wait_next_event, Event, EventRecord};
 use mac_toolbox::os::delay;
-use mac_toolbox::p;
-use mac_toolbox::quickdraw::Rect;
-use mac_toolbox::sound::sys_beep;
-use mac_toolbox::windows::WindowHandle;
 use mac_toolbox_macros::mac_main;
 
 #[mac_main]
