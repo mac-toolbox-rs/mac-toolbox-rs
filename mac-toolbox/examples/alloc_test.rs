@@ -37,7 +37,7 @@ unsafe impl Allocator for MacAlloc {
     }
 }
 
-#[mac_main]
+#[mac_main(with_alloc)]
 fn main() {
     // Create allocator instance for per-collection use
     let alloc = MacAlloc;

@@ -15,7 +15,7 @@
 use mac_toolbox::prelude::*;
 use mac_toolbox::prelude::app::*;
 use mac_toolbox_macros::mac_main;
-use mac_toolbox_rsrc::{menu_bar_rsrc, menu_rsrc, modal_dialog_rsrc, window_rsrc};
+use mac_toolbox_rsrc::{menu_bar_rsrc, menu_rsrc, modal_dialog_rsrc};
 
 // ============================================================================
 // Menu Definitions - Using #[menu_rsrc] attribute macro

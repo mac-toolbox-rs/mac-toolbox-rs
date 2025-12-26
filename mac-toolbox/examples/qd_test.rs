@@ -21,7 +21,8 @@ static mut QD: QDGlobals = QDGlobals::new();
 /// Test that QDGlobals can be created and has correct initial state.
 fn test_globals_creation() -> bool {
     // Before init_graf, thePort should be null
-    let qd = unsafe { &QD };
+    // SAFETY: We have exclusive access at this point in program startup
+    let qd = unsafe { &*(&raw const QD) };
 
     // thePort should be None before initialization
     if qd.the_port().is_some() {
@@ -39,8 +40,9 @@ fn test_globals_creation() -> bool {
 /// Test InitGraf call - this is the critical FFI test.
 fn test_init_graf() -> bool {
     // Initialize QuickDraw
+    // SAFETY: We have exclusive access during initialization
     unsafe {
-        init_graf(&mut QD);
+        init_graf(&mut *(&raw mut QD));
     }
 
     // After initialization, verify that patterns are populated
@@ -49,7 +51,8 @@ fn test_init_graf() -> bool {
     // - white: all 0x00
     // - gray: checkerboard
 
-    let qd = unsafe { &QD };
+    // SAFETY: Initialization is complete, we only read from here on
+    let qd = unsafe { &*(&raw const QD) };
 
     // Check black pattern (should be all 0xFF)
     let black = qd.black();
@@ -80,7 +83,8 @@ fn test_init_graf() -> bool {
 
 /// Test screen bitmap is populated after initialization.
 fn test_screen_bits() -> bool {
-    let qd = unsafe { &QD };
+    // SAFETY: QD is initialized and we only read
+    let qd = unsafe { &*(&raw const QD) };
     let screen = qd.screen_bits();
 
     // Screen bounds should have non-zero dimensions
@@ -111,7 +115,8 @@ fn test_screen_bits() -> bool {
 
 /// Test arrow cursor is populated after initialization.
 fn test_arrow_cursor() -> bool {
-    let qd = unsafe { &QD };
+    // SAFETY: QD is initialized and we only read
+    let qd = unsafe { &*(&raw const QD) };
     let arrow = qd.arrow();
 
     // Arrow cursor data should not be all zeros
@@ -170,7 +175,8 @@ fn test_pattern_constants() -> bool {
     }
 
     // Test that constants equal the initialized patterns from QD
-    let qd = unsafe { &QD };
+    // SAFETY: QD is initialized and we only read
+    let qd = unsafe { &*(&raw const QD) };
     if *qd.black() != Pattern::BLACK {
         return false;
     }
@@ -186,7 +192,8 @@ fn test_pattern_constants() -> bool {
 
 /// Test that thePort is set after initialization.
 fn test_the_port() -> bool {
-    let qd = unsafe { &QD };
+    // SAFETY: QD is initialized and we only read
+    let qd = unsafe { &*(&raw const QD) };
 
     // After InitGraf, thePort should be set (not null)
     // It points to the default/screen port

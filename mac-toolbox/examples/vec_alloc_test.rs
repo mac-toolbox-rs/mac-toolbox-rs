@@ -15,7 +15,7 @@ use mac_toolbox::os::delay;
 use mac_toolbox::sound::sys_beep;
 use mac_toolbox_macros::mac_main;
 
-#[mac_main]
+#[mac_main(with_alloc)]
 fn main() {
     // Create a Vec using the global allocator
     let mut v: Vec<i32> = Vec::new();

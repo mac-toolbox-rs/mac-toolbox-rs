@@ -12,8 +12,10 @@ use mac_toolbox::sound::sys_beep;
 use mac_toolbox_macros::mac_main;
 
 /// A simple trait to test vtable calls
+#[allow(dead_code)]
 trait Beeper {
     fn beep(&self, duration: i16);
+    /// Intentionally unused - exists to test vtable layout with multiple methods
     fn get_count(&self) -> u32;
 }
 

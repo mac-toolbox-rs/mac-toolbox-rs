@@ -361,7 +361,7 @@ impl ResourceApp {
         // Create a text input field for name entry
         // Position it below the color popup
         let text_bounds = Rect::new(80, 20, 100, 200);
-        self.name_field = ctx.create_text_field(window, &text_bounds, "Enter name");
+        self.name_field = ctx.create_text_field(window, &text_bounds, p!("Enter name"));
     }
 
     /// Get the beep duration based on which radio button is selected.
@@ -440,12 +440,20 @@ impl ResourceApp {
         // Determine which control was clicked using PartialEq
         if self.error_demo_btn == control {
             // Check if beep checkbox is checked
-            if self.beep_checkbox.as_ref().map_or(false, |c| c.is_checked()) {
+            if self
+                .beep_checkbox
+                .as_ref()
+                .map_or(false, |c| c.is_checked())
+            {
                 sys_beep(self.get_beep_duration());
             }
             self.show_error_demo(ctx);
         } else if self.alert_demo_btn == control {
-            if self.beep_checkbox.as_ref().map_or(false, |c| c.is_checked()) {
+            if self
+                .beep_checkbox
+                .as_ref()
+                .map_or(false, |c| c.is_checked())
+            {
                 sys_beep(self.get_beep_duration());
             }
             self.show_save_alert(ctx);
