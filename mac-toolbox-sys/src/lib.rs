@@ -21,6 +21,27 @@
 #![allow(non_snake_case)]
 #![allow(dead_code)]
 
+// Link against Open Transport libraries for networking functions
+//
+// PowerPC applications need BOTH static glue libraries (XCOFF .o files) AND
+// shared libraries (PEF). Per Apple's "Inside Macintosh: Open Transport":
+//
+// Static glue (linked into application via build.rs):
+//   OpenTransportAppPPC.o - Wrapper functions for core OT APIs (InitOpenTransport,
+//                           OTOpenEndpoint, OTCloseProvider, OTBind, OTConnect, etc.)
+//   OpenTptInetPPC.o      - Wrapper for OTOpenInternetServices
+//
+// Shared libraries (loaded at runtime by CFM):
+//   OpenTransportLib    - Contains *Priv functions and core implementation
+//   OpenTptInternetLib  - Contains DNS utilities (OTInetStringToAddress, etc.)
+//
+// The glue functions load __gOTClientRecord from TOC and call into the shared libs.
+// NOTE: Static glue .o files are linked via build.rs rustc-link-arg directives.
+
+// Shared libraries (PEF format, loaded at runtime)
+#[link(name = "OpenTransportLib")]
+extern "C" {}
+
 /// QuickDraw Point type.
 ///
 /// Represented as a packed `u32` where:

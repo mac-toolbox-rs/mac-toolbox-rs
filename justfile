@@ -57,6 +57,11 @@ build-example name features="":
     cargo build --package mac-toolbox-core --example {{name}} --release --target powerpc-unknown-macos9 {{ if features != "" { "--features=" + features } else { "" } }}
     @echo "✓ Built target/powerpc-unknown-macos9/release/examples/{{name}}"
 
+# Build a core example with full linker verbosity (shows command line and linker output)
+# Usage: just build-example-verbose beep_test
+build-example-verbose name features="":
+    cargo build --package mac-toolbox-core --example {{name}} --release --target powerpc-unknown-macos9 -vv {{ if features != "" { "--features=" + features } else { "" } }}
+
 # Build an app framework example (menu_bar, trait_app, silly_balls, etc.)
 # Usage: just build-app-example menu_bar
 build-app-example name features="":

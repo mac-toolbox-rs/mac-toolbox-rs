@@ -1,0 +1,113 @@
+//! DNS lookup example using Open Transport
+//!
+//! This demonstrates resolving hostnames to IP addresses using
+//! Open Transport's Internet Services.
+//!
+//! Build with: cargo build --example dns_lookup --release
+
+#![no_std]
+#![no_main]
+
+use mac_toolbox_core::net::{DnsResolver, OpenTransport};
+use mac_toolbox_core::os::delay;
+use mac_toolbox_core::sound::sys_beep;
+use mac_toolbox_macros::mac_main;
+
+#[mac_main]
+fn main() {
+    // Initialize Open Transport
+    let _ot = match OpenTransport::init() {
+        Ok(ot) => ot,
+        Err(_) => {
+            sys_beep(60); // Error: long beep
+            return;
+        }
+    };
+
+    // Short beep: OT initialized
+    sys_beep(5);
+    delay(15);
+
+    // Create DNS resolver
+    let resolver = match DnsResolver::new() {
+        Ok(r) => r,
+        Err(_) => {
+            sys_beep(45); // Error creating resolver
+            return;
+        }
+    };
+
+    // Two beeps: resolver created
+    sys_beep(5);
+    delay(10);
+    sys_beep(5);
+    delay(15);
+
+    // Resolve a hostname
+    // Using example.com which should always resolve
+    let addrs = match resolver.resolve("example.com") {
+        Ok(a) => a,
+        Err(_) => {
+            sys_beep(30); // DNS lookup failed
+            delay(30);
+            sys_beep(30);
+            return;
+        }
+    };
+
+    // Three beeps: lookup successful
+    sys_beep(5);
+    delay(8);
+    sys_beep(5);
+    delay(8);
+    sys_beep(5);
+    delay(15);
+
+    // Beep once for each address found (up to 5)
+    {
+        let guard = addrs.lock();
+        let count = guard.len().min(5);
+        for _ in 0..count {
+            sys_beep(10);
+            delay(15);
+        }
+    }
+
+    // Try a reverse lookup on the first address
+    {
+        let guard = addrs.lock();
+        if let Some(&ip) = guard.first() {
+            match resolver.reverse_lookup(ip) {
+                Ok(_hostname) => {
+                    // Reverse lookup successful - pattern of beeps
+                    sys_beep(3);
+                    delay(5);
+                    sys_beep(3);
+                    delay(5);
+                    sys_beep(3);
+                    delay(5);
+                    sys_beep(10);
+                    delay(15);
+                }
+                Err(_) => {
+                    // Reverse lookup failed (common - many IPs don't have PTR records)
+                    sys_beep(20);
+                    delay(15);
+                }
+            }
+        }
+    }
+
+    // Test parsing a dotted-decimal IP address
+    if let Some(ip) = resolver.parse_ip("192.168.1.1") {
+        let octets = ip.octets();
+        if octets[0] == 192 && octets[1] == 168 && octets[2] == 1 && octets[3] == 1 {
+            sys_beep(5); // Parse successful
+            delay(10);
+        }
+    }
+
+    // Success - final long beep
+    sys_beep(30);
+    delay(60);
+}

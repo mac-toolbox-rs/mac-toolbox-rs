@@ -1,0 +1,7 @@
+# typos configuration for mac-toolbox-rs
+# See https://github.com/crate-ci/typos
+
+[default.extend-words]
+# OT = Open Transport (Apple's networking API for Mac OS 8/9)
+OT = "OT"
+ot = "ot"

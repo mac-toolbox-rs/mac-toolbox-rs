@@ -1,4 +1,49 @@
 fn main() {
+    // Emit library search paths for linking
+    // The XCOFF static glue libraries are in PPCLibraries
+    let llvm_root = std::env::var("LLVM_ROOT").unwrap_or_else(|_| {
+        let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").unwrap();
+        let workspace_root = std::path::PathBuf::from(&manifest_dir)
+            .parent()
+            .unwrap()
+            .to_path_buf();
+        workspace_root
+            .parent()
+            .unwrap()
+            .join("llvm-project")
+            .to_string_lossy()
+            .to_string()
+    });
+
+    // Path to PPCLibraries containing XCOFF static glue (.o files)
+    // Use symlink to avoid the & character in "Interfaces&Libraries" path
+    let toolchain_root = llvm_root.replace("/llvm-project", "");
+    let ppc_libs = format!(
+        "{}/mac-classic-sdk/InterfacesAndLibraries/Libraries/PPCLibraries",
+        toolchain_root
+    );
+
+    // Link XCOFF object files directly as object files (not archives)
+    // These are the static glue wrappers for Open Transport
+    println!(
+        "cargo:rustc-link-arg={}/OpenTransportAppPPC.o",
+        ppc_libs
+    );
+    println!(
+        "cargo:rustc-link-arg={}/OpenTptInetPPC.o",
+        ppc_libs
+    );
+
+    // Add shared library search path and link against OpenTransport libraries
+    // These PEF shared libraries provide the *Priv functions that the XCOFF glue calls
+    let shared_libs = format!(
+        "{}/mac-classic-sdk/InterfacesAndLibraries/Libraries/SharedLibraries",
+        toolchain_root
+    );
+    println!("cargo:rustc-link-search={}", shared_libs);
+    println!("cargo:rustc-link-lib=OpenTransportLib");
+    println!("cargo:rustc-link-lib=OpenTptInternetLib");
+
     #[cfg(feature = "bindgen")]
     generate_bindings();
 }
@@ -20,9 +65,11 @@ fn generate_bindings() {
             .to_string()
     });
 
+    // Use symlink to avoid the & character in "Interfaces&Libraries" path
+    let toolchain_root = llvm_root.replace("/llvm-project", "");
     let cincludes = format!(
-        "{}/macos-classic/Interfaces&Libraries/Interfaces/CIncludes",
-        llvm_root
+        "{}/mac-classic-sdk/InterfacesAndLibraries/Interfaces/CIncludes",
+        toolchain_root
     );
     let resource_dir = format!("{}/build/lib/clang/20", llvm_root);
 
@@ -322,6 +369,77 @@ fn generate_bindings() {
         .allowlist_function("LoWord")
         // Text Utilities - String list access
         .allowlist_function("GetIndString")
+        // ========================================
+        // Open Transport - Core Functions
+        // ========================================
+        // OT Initialization (base names - libraries export these, not InContext variants)
+        .allowlist_function("InitOpenTransport")
+        .allowlist_function("CloseOpenTransport")
+        // Endpoint lifecycle
+        .allowlist_function("OTOpenEndpoint")
+        .allowlist_function("OTAsyncOpenEndpoint")
+        .allowlist_function("OTCloseProvider")
+        // Endpoint configuration
+        .allowlist_function("OTCreateConfiguration")
+        .allowlist_function("OTDestroyConfiguration")
+        // Mode control
+        .allowlist_function("OTSetSynchronous")
+        .allowlist_function("OTSetAsynchronous")
+        .allowlist_function("OTSetBlocking")
+        .allowlist_function("OTSetNonBlocking")
+        .allowlist_function("OTIsSynchronous")
+        .allowlist_function("OTIsBlocking")
+        // Binding
+        .allowlist_function("OTBind")
+        .allowlist_function("OTUnbind")
+        .allowlist_function("OTGetProtAddress")
+        // TCP Connection
+        .allowlist_function("OTConnect")
+        .allowlist_function("OTRcvConnect")
+        .allowlist_function("OTListen")
+        .allowlist_function("OTAccept")
+        .allowlist_function("OTSndDisconnect")
+        .allowlist_function("OTRcvDisconnect")
+        .allowlist_function("OTSndOrderlyDisconnect")
+        .allowlist_function("OTRcvOrderlyDisconnect")
+        // Data transfer
+        .allowlist_function("OTSnd")
+        .allowlist_function("OTRcv")
+        // UDP datagram
+        .allowlist_function("OTSndUData")
+        .allowlist_function("OTRcvUData")
+        .allowlist_function("OTRcvUDErr")
+        // Event handling
+        .allowlist_function("OTLook")
+        .allowlist_function("OTCountDataBytes")
+        .allowlist_function("OTGetEndpointState")
+        .allowlist_function("OTGetEndpointInfo")
+        // Options
+        .allowlist_function("OTOptionManagement")
+        // Memory
+        .allowlist_function("OTAlloc")
+        .allowlist_function("OTFree")
+        // Notifier
+        .allowlist_function("OTInstallNotifier")
+        .allowlist_function("OTRemoveNotifier")
+        // ========================================
+        // Open Transport - TCP/IP Provider Functions
+        // ========================================
+        // Address utilities
+        .allowlist_function("OTInitInetAddress")
+        .allowlist_function("OTInitDNSAddress")
+        .allowlist_function("OTInetStringToHost")
+        .allowlist_function("OTInetHostToString")
+        // Interface info
+        .allowlist_function("OTInetGetInterfaceInfo")
+        // DNS Services
+        // Note: OTOpenInternetServices is declared in headers but the library
+        // exports OTOpenInternetServicesPriv - we declare that manually in dns.rs
+        .allowlist_function("OTInetStringToAddress")
+        .allowlist_function("OTInetAddressToName")
+        .allowlist_function("OTInetSysInfo")
+        .allowlist_function("OTInetMailExchange")
+        .allowlist_function("OTInetQuery")
         // Allowlist types
         .allowlist_type("OSErr")
         .allowlist_type("OSStatus")
@@ -391,6 +509,59 @@ fn generate_bindings() {
         .allowlist_type("SysEnvRec")
         // Date/Time types
         .allowlist_type("DateTimeRec")
+        // ========================================
+        // Open Transport - Core Types
+        // ========================================
+        // References (opaque handles)
+        .allowlist_type("ProviderRef")
+        .allowlist_type("EndpointRef")
+        .allowlist_type("MapperRef")
+        .allowlist_type("OTConfigurationRef")
+        .allowlist_type("OTClientContextPtr")
+        // Flags and codes
+        .allowlist_type("OTOpenFlags")
+        .allowlist_type("OTFlags")
+        .allowlist_type("OTResult")
+        .allowlist_type("OTEventCode")
+        .allowlist_type("OTNotifyProcPtr")
+        .allowlist_type("OTNotifyUPP")
+        // Basic types
+        .allowlist_type("OTAddressType")
+        .allowlist_type("OTByteCount")
+        .allowlist_type("OTTimeout")
+        .allowlist_type("OTSequence")
+        .allowlist_type("OTBand")
+        // Buffer and data structures
+        .allowlist_type("TNetbuf")
+        .allowlist_type("strbuf")
+        .allowlist_type("OTData")
+        // XTI structures
+        .allowlist_type("TBind")
+        .allowlist_type("TCall")
+        .allowlist_type("TDiscon")
+        .allowlist_type("TUnitData")
+        .allowlist_type("TUDErr")
+        .allowlist_type("TOptMgmt")
+        .allowlist_type("TOption")
+        .allowlist_type("TEndpointInfo")
+        .allowlist_type("OTAddress")
+        // ========================================
+        // Open Transport - TCP/IP Types
+        // ========================================
+        // Address types
+        .allowlist_type("InetAddress")
+        .allowlist_type("InetPort")
+        .allowlist_type("InetHost")
+        .allowlist_type("DNSAddress")
+        .allowlist_type("InetDomainName")
+        // DNS types
+        .allowlist_type("InetSvcRef")
+        .allowlist_type("InetHostInfo")
+        .allowlist_type("InetSysInfo")
+        .allowlist_type("InetMailExchange")
+        .allowlist_type("DNSQueryInfo")
+        // Interface info
+        .allowlist_type("InetInterfaceInfo")
         // Skip layout tests for types that contain pointers because bindgen
         // runs on 64-bit host but target is 32-bit PowerPC (pointer size mismatch)
         .layout_tests(false)

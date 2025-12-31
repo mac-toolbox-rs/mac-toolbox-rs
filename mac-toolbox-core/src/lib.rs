@@ -201,6 +201,9 @@ pub use textedit::{FaceStyle, StyleMode, TextEditHandle, TextEditId, TextStyle};
 // Dialog Manager (placeholder)
 pub mod dialogs;
 
+// Open Transport networking
+pub mod net;
+
 // Prelude for common imports
 pub mod prelude;
 

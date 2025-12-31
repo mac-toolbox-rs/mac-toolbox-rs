@@ -49,3 +49,7 @@
 
 /* Text Utilities - GetIndString, etc. */
 #include <TextUtils.h>
+
+/* Open Transport - Network communication */
+#include <OpenTransport.h>
+#include <OpenTransportProviders.h>
