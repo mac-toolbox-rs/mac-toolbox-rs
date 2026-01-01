@@ -4,7 +4,6 @@
 //! - [`TcpStream`]: A connected TCP socket for bidirectional communication
 //! - [`TcpListener`]: A TCP socket listening for incoming connections
 
-use crate::sys;
 use super::endpoint::{Endpoint, T_LISTEN, T_DISCONNECT, T_ORDREL};
 use super::error::{OTError, OTResult};
 use super::buffer::CallRequest;
@@ -61,7 +60,7 @@ impl TcpStream {
 
         // Connect to the remote host
         let status = unsafe {
-            sys::OTConnect(
+            crate::sys::OTConnect(
                 endpoint.as_ref(),
                 call.as_mut_ptr(),
                 core::ptr::null_mut(), // we don't need the returned call info
@@ -108,10 +107,10 @@ impl TcpStream {
         }
 
         let result = unsafe {
-            sys::OTSnd(
+            crate::sys::OTSnd(
                 self.endpoint.as_ref(),
                 data.as_ptr() as *mut core::ffi::c_void,
-                data.len() as sys::OTByteCount,
+                data.len() as crate::sys::OTByteCount,
                 0, // flags (0 = normal data)
             )
         };
@@ -160,12 +159,12 @@ impl TcpStream {
             return Ok(0);
         }
 
-        let mut flags: sys::OTFlags = 0;
+        let mut flags: crate::sys::OTFlags = 0;
         let result = unsafe {
-            sys::OTRcv(
+            crate::sys::OTRcv(
                 self.endpoint.as_ref(),
                 buf.as_mut_ptr() as *mut core::ffi::c_void,
-                buf.len() as sys::OTByteCount,
+                buf.len() as crate::sys::OTByteCount,
                 &mut flags,
             )
         };
@@ -178,8 +177,12 @@ impl TcpStream {
                 return Err(OTError::ConnectionReset);
             }
             if event == T_ORDREL {
-                // Orderly disconnect - return 0 to indicate EOF
-                unsafe { sys::OTRcvOrderlyDisconnect(self.endpoint.as_ref()) };
+                // Orderly disconnect - receive the peer's FIN and send our own
+                unsafe {
+                    crate::sys::OTRcvOrderlyDisconnect(self.endpoint.as_ref());
+                    // Complete the TCP half-close by sending our FIN
+                    crate::sys::OTSndOrderlyDisconnect(self.endpoint.as_ref());
+                }
                 return Ok(0);
             }
         }
@@ -198,7 +201,7 @@ impl TcpStream {
     /// This sends a FIN to the peer, indicating no more data will be sent.
     /// The connection can still receive data until the peer also shuts down.
     pub fn shutdown(&self) -> OTResult<()> {
-        let status = unsafe { sys::OTSndOrderlyDisconnect(self.endpoint.as_ref()) };
+        let status = unsafe { crate::sys::OTSndOrderlyDisconnect(self.endpoint.as_ref()) };
         OTError::check_status(status)
     }
 
@@ -208,7 +211,7 @@ impl TcpStream {
     /// Any pending data may be lost.
     pub fn abort(&self) -> OTResult<()> {
         let status = unsafe {
-            sys::OTSndDisconnect(
+            crate::sys::OTSndDisconnect(
                 self.endpoint.as_ref(),
                 core::ptr::null_mut(), // no call to reject
             )
@@ -317,7 +320,7 @@ impl TcpListener {
         call.prepare_for_recv();
 
         let status = unsafe {
-            sys::OTListen(
+            crate::sys::OTListen(
                 self.endpoint.as_ref(),
                 call.as_mut_ptr(),
             )
@@ -331,7 +334,7 @@ impl TcpListener {
 
         // Accept the connection on the new endpoint
         let accept_status = unsafe {
-            sys::OTAccept(
+            crate::sys::OTAccept(
                 self.endpoint.as_ref(),
                 accepted.as_ref(),
                 call.as_mut_ptr(),

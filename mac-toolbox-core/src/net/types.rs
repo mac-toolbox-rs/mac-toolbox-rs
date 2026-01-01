@@ -153,6 +153,7 @@ impl SocketAddrV4 {
 
     /// Get a pointer to the inner structure for FFI.
     #[inline]
+    #[allow(dead_code)]
     pub(crate) fn as_ptr(&self) -> *const sys::InetAddress {
         &self.inner
     }

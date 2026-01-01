@@ -1,6 +1,5 @@
 fn main() {
     // Emit library search paths for linking
-    // The XCOFF static glue libraries are in PPCLibraries
     let llvm_root = std::env::var("LLVM_ROOT").unwrap_or_else(|_| {
         let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").unwrap();
         let workspace_root = std::path::PathBuf::from(&manifest_dir)
@@ -15,27 +14,8 @@ fn main() {
             .to_string()
     });
 
-    // Path to PPCLibraries containing XCOFF static glue (.o files)
-    // Use symlink to avoid the & character in "Interfaces&Libraries" path
     let toolchain_root = llvm_root.replace("/llvm-project", "");
-    let ppc_libs = format!(
-        "{}/mac-classic-sdk/InterfacesAndLibraries/Libraries/PPCLibraries",
-        toolchain_root
-    );
-
-    // Link XCOFF object files directly as object files (not archives)
-    // These are the static glue wrappers for Open Transport
-    println!(
-        "cargo:rustc-link-arg={}/OpenTransportAppPPC.o",
-        ppc_libs
-    );
-    println!(
-        "cargo:rustc-link-arg={}/OpenTptInetPPC.o",
-        ppc_libs
-    );
-
     // Add shared library search path and link against OpenTransport libraries
-    // These PEF shared libraries provide the *Priv functions that the XCOFF glue calls
     let shared_libs = format!(
         "{}/mac-classic-sdk/InterfacesAndLibraries/Libraries/SharedLibraries",
         toolchain_root
@@ -372,13 +352,12 @@ fn generate_bindings() {
         // ========================================
         // Open Transport - Core Functions
         // ========================================
-        // OT Initialization (base names - libraries export these, not InContext variants)
-        .allowlist_function("InitOpenTransport")
-        .allowlist_function("CloseOpenTransport")
-        // Endpoint lifecycle
-        .allowlist_function("OTOpenEndpoint")
+        // NOTE: InitOpenTransport, CloseOpenTransport, OTOpenEndpoint, and OTCloseProvider
+        // are NOT in this allowlist because they require the OTClientRecord wrapper.
+        // These are provided by ot_glue.rs instead.
+        //
+        // Endpoint lifecycle (async variant still from library)
         .allowlist_function("OTAsyncOpenEndpoint")
-        .allowlist_function("OTCloseProvider")
         // Endpoint configuration
         .allowlist_function("OTCreateConfiguration")
         .allowlist_function("OTDestroyConfiguration")

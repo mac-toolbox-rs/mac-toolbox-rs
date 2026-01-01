@@ -21,24 +21,24 @@
 #![allow(non_snake_case)]
 #![allow(dead_code)]
 
-// Link against Open Transport libraries for networking functions
-//
-// PowerPC applications need BOTH static glue libraries (XCOFF .o files) AND
-// shared libraries (PEF). Per Apple's "Inside Macintosh: Open Transport":
-//
-// Static glue (linked into application via build.rs):
-//   OpenTransportAppPPC.o - Wrapper functions for core OT APIs (InitOpenTransport,
-//                           OTOpenEndpoint, OTCloseProvider, OTBind, OTConnect, etc.)
-//   OpenTptInetPPC.o      - Wrapper for OTOpenInternetServices
-//
-// Shared libraries (loaded at runtime by CFM):
-//   OpenTransportLib    - Contains *Priv functions and core implementation
-//   OpenTptInternetLib  - Contains DNS utilities (OTInetStringToAddress, etc.)
-//
-// The glue functions load __gOTClientRecord from TOC and call into the shared libs.
-// NOTE: Static glue .o files are linked via build.rs rustc-link-arg directives.
+// Rust-native Open Transport glue, replacing the XCOFF glue libraries.
+// These wrapper functions call the *Priv functions with the OTClientRecord.
+mod ot_glue;
 
-// Shared libraries (PEF format, loaded at runtime)
+// Re-export the OT glue wrapper functions so they're visible to users of this crate.
+// These replace the functions that would otherwise be imported from the shared library.
+pub use ot_glue::{CloseOpenTransport, InitOpenTransport, OTCloseProvider, OTOpenEndpoint};
+
+// Link against Open Transport shared library.
+//
+// The ot_glue module provides Rust-native wrapper functions that replace the
+// CodeWarrior XCOFF glue libraries (OpenTransportAppPPC.o, OpenTptInetPPC.o).
+// These wrappers call the *Priv functions in OpenTransportLib directly.
+//
+// Most OT functions (OTBind, OTConnect, OTSnd, etc.) are exported directly by
+// the shared library and don't need wrappers - they're declared in bindings.rs.
+
+// Shared library (PEF format, loaded at runtime by CFM)
 #[link(name = "OpenTransportLib")]
 extern "C" {}
 

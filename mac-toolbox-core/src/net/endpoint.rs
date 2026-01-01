@@ -3,6 +3,8 @@
 //! This module provides the base `Endpoint` type that wraps an OT endpoint
 //! reference and provides common operations used by both TCP and UDP.
 
+#![allow(dead_code)]
+
 use super::buffer::{BindRequest, BindResult};
 use super::error::{OTError, OTResult};
 use super::types::SocketAddrV4;
@@ -35,7 +37,7 @@ impl Endpoint {
     fn open_with_config(config: sys::OTConfigurationRef) -> OTResult<Self> {
         let mut err: i32 = 0;
 
-        // Open endpoint in synchronous mode using base OTOpenEndpoint function
+        // Open endpoint in synchronous mode
         let ep = unsafe {
             sys::OTOpenEndpoint(
                 config,
@@ -187,7 +189,8 @@ impl Drop for Endpoint {
     fn drop(&mut self) {
         if !self.inner.is_null() {
             unsafe {
-                // Close the endpoint, ignoring errors
+                // Just close the endpoint - caller is responsible for orderly shutdown
+                // if needed (via TcpStream::shutdown)
                 sys::OTCloseProvider(self.inner);
             }
         }
