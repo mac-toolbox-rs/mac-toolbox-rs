@@ -81,6 +81,27 @@ pub struct WithDialogs<M = ()>(PhantomData<M>);
 /// Use `()` for applications without menus.
 pub struct Ready<M = ()>(PhantomData<M>);
 
+/// Fully initialized with OpenTransport networking enabled.
+///
+/// This state indicates that both the standard Toolbox managers AND
+/// OpenTransport have been initialized. Apps in this state can use
+/// networking APIs through [`EventContext`].
+///
+/// The type parameter `M` is the menu selection type from `#[menu_bar]`.
+/// Use `()` for applications without menus.
+pub struct WithNetwork<M = ()>(PhantomData<M>);
+
+/// Framework-managed OpenTransport instance.
+///
+/// This is stored here so the framework can automatically shut down
+/// OpenTransport in the correct order (before `exit_to_shell`).
+///
+/// # Safety
+/// Classic Mac OS is single-threaded, so this static is safe.
+/// Only the framework should access this - users access networking
+/// through [`EventContext`] methods.
+static mut OPEN_TRANSPORT: Option<mac_toolbox_core::net::OpenTransport> = None;
+
 /// Marker trait for states where the Window Manager is initialized.
 ///
 /// This trait is implemented for `WithWindows`, `WithMenus`, `WithTextEdit`,
@@ -92,6 +113,7 @@ impl<M> WindowsInitialized for WithMenus<M> {}
 impl<M> WindowsInitialized for WithTextEdit<M> {}
 impl<M> WindowsInitialized for WithDialogs<M> {}
 impl<M> WindowsInitialized for Ready<M> {}
+impl<M> WindowsInitialized for WithNetwork<M> {}
 
 // ============================================================================
 // MacApp - the application state machine
@@ -379,6 +401,39 @@ impl<M> MacApp<Ready<M>> {
 
         mac_toolbox_core::processes::exit_to_shell()
     }
+
+    /// Initialize OpenTransport for networking.
+    ///
+    /// This enables TCP, UDP, and DNS networking through [`EventContext`] methods.
+    /// OpenTransport will be automatically shut down in the correct order when
+    /// the event loop exits.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Err` if OpenTransport is not available on this system.
+    ///
+    /// # Example
+    ///
+    /// ```rust,ignore
+    /// MacApp::new()
+    ///     .init_all()
+    ///     .init_network()?
+    ///     .run(MyNetworkApp::new());
+    /// ```
+    pub fn init_network(self) -> Result<MacApp<WithNetwork<M>>, mac_toolbox_core::net::OTError> {
+        match mac_toolbox_core::net::OpenTransport::init() {
+            Ok(ot) => {
+                // Safety: Single-threaded Mac OS, framework controls lifecycle
+                unsafe {
+                    OPEN_TRANSPORT = Some(ot);
+                }
+                Ok(MacApp {
+                    _state: PhantomData,
+                })
+            }
+            Err(e) => Err(e),
+        }
+    }
 }
 
 /// Control flow directive for event loops.
@@ -611,9 +666,13 @@ pub trait Application<M: FromRawMenuSelection = ()> {
 ///
 /// `EventContext` is passed to all [`Application`] trait methods and provides
 /// access to system services, timing information, and window operations.
+///
+/// When networking is enabled via [`MacApp::init_network()`], this context
+/// also provides access to TCP, UDP, and DNS operations.
 pub struct EventContext {
     in_background: bool,
     screen_bounds: Rect,
+    network_available: bool,
 }
 
 impl EventContext {
@@ -622,7 +681,13 @@ impl EventContext {
         Self {
             in_background: false,
             screen_bounds: QuickDraw::new().screen_bounds(),
+            network_available: false,
         }
+    }
+
+    /// Set whether networking is available (called by the framework).
+    pub(crate) fn set_network_available(&mut self, available: bool) {
+        self.network_available = available;
     }
 
     // ========================================================================
@@ -1576,6 +1641,121 @@ impl EventContext {
         window.as_ref().set_port_internal();
         unsafe { BWGraphicsPen::new() }
     }
+
+    // ========================================================================
+    // Networking
+    // ========================================================================
+
+    /// Returns `true` if networking was initialized with [`MacApp::init_network()`].
+    ///
+    /// If this returns `false`, the networking methods (`tcp_connect`, `udp_bind`,
+    /// `tcp_listen`, `dns_lookup`) will panic.
+    #[inline]
+    pub fn network_available(&self) -> bool {
+        self.network_available
+    }
+
+    /// Create a TCP connection to a remote address.
+    ///
+    /// # Panics
+    ///
+    /// Panics if [`MacApp::init_network()`] was not called.
+    ///
+    /// # Example
+    ///
+    /// ```rust,ignore
+    /// let server_addr = SocketAddrV4::new(Ipv4Addr::new(10, 0, 2, 2), 8080);
+    /// let stream = ctx.tcp_connect(server_addr)?;
+    /// ```
+    #[inline]
+    pub fn tcp_connect(
+        &self,
+        addr: mac_toolbox_core::net::SocketAddrV4,
+    ) -> mac_toolbox_core::net::OTResult<mac_toolbox_core::net::TcpStream> {
+        assert!(
+            self.network_available,
+            "networking not initialized - call init_network()"
+        );
+        mac_toolbox_core::net::TcpStream::connect(addr)
+    }
+
+    /// Create a UDP socket bound to a local address.
+    ///
+    /// Use [`Ipv4Addr::UNSPECIFIED`](mac_toolbox_core::net::Ipv4Addr::UNSPECIFIED) with port 0
+    /// to let the system choose a local address and port.
+    ///
+    /// # Panics
+    ///
+    /// Panics if [`MacApp::init_network()`] was not called.
+    ///
+    /// # Example
+    ///
+    /// ```rust,ignore
+    /// // Bind to any available local address/port
+    /// let local_addr = SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0);
+    /// let socket = ctx.udp_bind(local_addr)?;
+    /// ```
+    #[inline]
+    pub fn udp_bind(
+        &self,
+        addr: mac_toolbox_core::net::SocketAddrV4,
+    ) -> mac_toolbox_core::net::OTResult<mac_toolbox_core::net::UdpSocket> {
+        assert!(
+            self.network_available,
+            "networking not initialized - call init_network()"
+        );
+        mac_toolbox_core::net::UdpSocket::bind(addr)
+    }
+
+    /// Create a TCP listener bound to a local address.
+    ///
+    /// # Panics
+    ///
+    /// Panics if [`MacApp::init_network()`] was not called.
+    ///
+    /// # Example
+    ///
+    /// ```rust,ignore
+    /// let local_addr = SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 8080);
+    /// let listener = ctx.tcp_listen(local_addr)?;
+    /// ```
+    #[inline]
+    pub fn tcp_listen(
+        &self,
+        addr: mac_toolbox_core::net::SocketAddrV4,
+    ) -> mac_toolbox_core::net::OTResult<mac_toolbox_core::net::TcpListener> {
+        assert!(
+            self.network_available,
+            "networking not initialized - call init_network()"
+        );
+        mac_toolbox_core::net::TcpListener::bind(addr)
+    }
+
+    /// Resolve a hostname to an IP address using DNS.
+    ///
+    /// The hostname should be an ASCII byte slice without a trailing dot
+    /// (e.g., `b"example.com"`).
+    ///
+    /// # Panics
+    ///
+    /// Panics if [`MacApp::init_network()`] was not called.
+    ///
+    /// # Example
+    ///
+    /// ```rust,ignore
+    /// let ip = ctx.dns_lookup("example.com")?;
+    /// ```
+    #[inline]
+    pub fn dns_lookup(
+        &self,
+        hostname: &str,
+    ) -> mac_toolbox_core::net::OTResult<mac_toolbox_core::net::Ipv4Addr> {
+        assert!(
+            self.network_available,
+            "networking not initialized - call init_network()"
+        );
+        mac_toolbox_core::net::DnsResolver::new()?.resolve_one(hostname)
+    }
 }
 
 // ============================================================================
@@ -1635,7 +1815,10 @@ impl<M: FromRawMenuSelection> MacApp<Ready<M>> {
 
             // Parse and dispatch
             match event.parse() {
-                Event::Null => app.idle(&mut ctx),
+                Event::Null => {
+                    app.idle(&mut ctx);
+                    if app.should_quit() { break; }
+                }
                 Event::MouseDown(e) => {
                     // Check if click is in menu bar - handle automatically
                     let part = e.find_window();
@@ -1650,35 +1833,260 @@ impl<M: FromRawMenuSelection> MacApp<Ready<M>> {
                         {
                             if let Some(selection) = M::from_raw(raw) {
                                 app.menu_command(selection, &mut ctx);
+                                if app.should_quit() { break; }
                             }
                         }
                     } else {
                         // Non-menu-bar click - dispatch to app
                         app.mouse_down(e, &mut ctx);
+                        if app.should_quit() { break; }
                     }
                 }
-                Event::MouseUp(e) => app.mouse_up(e, &mut ctx),
-                Event::KeyDown(e) => app.key_down(e, &mut ctx),
-                Event::KeyUp(e) => app.key_up(e, &mut ctx),
-                Event::AutoKey(e) => app.auto_key(e, &mut ctx),
+                Event::MouseUp(e) => {
+                    app.mouse_up(e, &mut ctx);
+                    if app.should_quit() { break; }
+                }
+                Event::KeyDown(e) => {
+                    app.key_down(e, &mut ctx);
+                    if app.should_quit() { break; }
+                }
+                Event::KeyUp(e) => {
+                    app.key_up(e, &mut ctx);
+                    if app.should_quit() { break; }
+                }
+                Event::AutoKey(e) => {
+                    app.auto_key(e, &mut ctx);
+                    if app.should_quit() { break; }
+                }
                 Event::Update(id) => {
+                    // Check if quitting BEFORE touching the window
+                    if app.should_quit() { break; }
                     id.begin_update();
                     app.update(id, &mut ctx);
                     id.end_update();
                 }
-                Event::Activate(e) => app.activate(e, &mut ctx),
-                Event::Disk(e) => app.disk_inserted(e, &mut ctx),
+                Event::Activate(e) => {
+                    // Check if quitting BEFORE processing window activation
+                    if app.should_quit() { break; }
+                    app.activate(e, &mut ctx);
+                }
+                Event::Disk(e) => {
+                    app.disk_inserted(e, &mut ctx);
+                    if app.should_quit() { break; }
+                }
                 Event::Suspend => {
                     ctx.set_in_background(true);
                     app.suspend(&mut ctx);
+                    if app.should_quit() { break; }
                 }
                 Event::Resume(e) => {
                     ctx.set_in_background(false);
                     app.resume(e, &mut ctx);
+                    if app.should_quit() { break; }
                 }
-                Event::MouseMoved(e) => app.mouse_moved(e, &mut ctx),
-                Event::HighLevel(e) => app.high_level_event(e, &mut ctx),
+                Event::MouseMoved(e) => {
+                    app.mouse_moved(e, &mut ctx);
+                    if app.should_quit() { break; }
+                }
+                Event::HighLevel(e) => {
+                    app.high_level_event(e, &mut ctx);
+                    if app.should_quit() { break; }
+                }
                 Event::Unknown { .. } => {}
+            }
+        }
+
+        mac_toolbox_core::processes::exit_to_shell()
+    }
+}
+
+// ============================================================================
+// MacApp::run for WithNetwork - Run with automatic OT shutdown
+// ============================================================================
+
+impl<M: FromRawMenuSelection> MacApp<WithNetwork<M>> {
+    /// Run the application's main event loop with automatic OpenTransport shutdown.
+    ///
+    /// This is the networking-aware version of [`MacApp<Ready>::run()`]. It provides
+    /// the same event dispatching but automatically shuts down OpenTransport in the
+    /// correct order (before `exit_to_shell`) to prevent crashes.
+    ///
+    /// When using this version, your [`Application`] implementation can access
+    /// networking through [`EventContext`] methods like `tcp_connect()` and
+    /// `udp_bind()`.
+    ///
+    /// # Example
+    ///
+    /// ```rust,ignore
+    /// use mac_toolbox::app::{Application, EventContext, MacApp};
+    /// use mac_toolbox_macros::mac_main;
+    ///
+    /// struct MyNetApp {
+    ///     stream: Option<TcpStream>,
+    ///     running: bool,
+    /// }
+    ///
+    /// impl Application for MyNetApp {
+    ///     fn started(&mut self, ctx: &mut EventContext) {
+    ///         // Access networking through EventContext
+    ///         let addr = SocketAddrV4::new(Ipv4Addr::new(10, 0, 2, 2), 8080);
+    ///         self.stream = ctx.tcp_connect(addr).ok();
+    ///         self.running = true;
+    ///     }
+    ///
+    ///     fn should_quit(&self) -> bool { !self.running }
+    /// }
+    ///
+    /// #[mac_main]
+    /// fn main() {
+    ///     MacApp::new()
+    ///         .init_all()
+    ///         .init_network()
+    ///         .expect("OpenTransport not available")
+    ///         .run(MyNetApp { stream: None, running: false });
+    /// }
+    /// ```
+    pub fn run<A: Application<M>>(self, mut app: A) -> ! {
+        use mac_toolbox_core::events::{event_mask, wait_next_event, Event, EventRecord, WindowPart};
+
+        let mut ctx = EventContext::new();
+
+        // Enable networking APIs in the context
+        ctx.set_network_available(true);
+
+        // Notify app that we're starting
+        app.started(&mut ctx);
+
+        let mut event = EventRecord::new();
+        loop {
+            // Check for quit
+            if app.should_quit() {
+                break;
+            }
+
+            // Get sleep time from app
+            let sleep = app.sleep_time(&ctx);
+
+            // Poll for next event
+            wait_next_event(event_mask::EVERY_EVENT, &mut event, sleep);
+
+            // Parse and dispatch
+            match event.parse() {
+                Event::Null => {
+                    app.idle(&mut ctx);
+                    if app.should_quit() {
+                        break;
+                    }
+                }
+                Event::MouseDown(e) => {
+                    // Check if click is in menu bar - handle automatically
+                    let part = e.find_window();
+                    if let WindowPart::MenuBar = part {
+                        // Track through menus until user releases
+                        let result = unsafe { sys::MenuSelect(e.location().to_sys()) };
+                        // Unhighlight the menu title
+                        unsafe { sys::HiliteMenu(0) };
+                        // Convert to typed selection and dispatch
+                        if let Some(raw) =
+                            mac_toolbox_core::menus::RawMenuSelection::from_menu_select(result as i32)
+                        {
+                            if let Some(selection) = M::from_raw(raw) {
+                                app.menu_command(selection, &mut ctx);
+                                if app.should_quit() {
+                                    break;
+                                }
+                            }
+                        }
+                    } else {
+                        // Non-menu-bar click - dispatch to app
+                        app.mouse_down(e, &mut ctx);
+                        if app.should_quit() {
+                            break;
+                        }
+                    }
+                }
+                Event::MouseUp(e) => {
+                    app.mouse_up(e, &mut ctx);
+                    if app.should_quit() {
+                        break;
+                    }
+                }
+                Event::KeyDown(e) => {
+                    app.key_down(e, &mut ctx);
+                    if app.should_quit() {
+                        break;
+                    }
+                }
+                Event::KeyUp(e) => {
+                    app.key_up(e, &mut ctx);
+                    if app.should_quit() {
+                        break;
+                    }
+                }
+                Event::AutoKey(e) => {
+                    app.auto_key(e, &mut ctx);
+                    if app.should_quit() {
+                        break;
+                    }
+                }
+                Event::Update(id) => {
+                    // Check if quitting BEFORE touching the window
+                    if app.should_quit() {
+                        break;
+                    }
+                    id.begin_update();
+                    app.update(id, &mut ctx);
+                    id.end_update();
+                }
+                Event::Activate(e) => {
+                    // Check if quitting BEFORE processing window activation
+                    if app.should_quit() {
+                        break;
+                    }
+                    app.activate(e, &mut ctx);
+                }
+                Event::Disk(e) => {
+                    app.disk_inserted(e, &mut ctx);
+                    if app.should_quit() {
+                        break;
+                    }
+                }
+                Event::Suspend => {
+                    ctx.set_in_background(true);
+                    app.suspend(&mut ctx);
+                    if app.should_quit() {
+                        break;
+                    }
+                }
+                Event::Resume(e) => {
+                    ctx.set_in_background(false);
+                    app.resume(e, &mut ctx);
+                    if app.should_quit() {
+                        break;
+                    }
+                }
+                Event::MouseMoved(e) => {
+                    app.mouse_moved(e, &mut ctx);
+                    if app.should_quit() {
+                        break;
+                    }
+                }
+                Event::HighLevel(e) => {
+                    app.high_level_event(e, &mut ctx);
+                    if app.should_quit() {
+                        break;
+                    }
+                }
+                Event::Unknown { .. } => {}
+            }
+        }
+
+        // CRITICAL: Shut down OpenTransport BEFORE exit_to_shell
+        // This prevents crashes caused by OT cleanup during event loop teardown
+        // Safety: We own OPEN_TRANSPORT and Classic Mac OS is single-threaded
+        unsafe {
+            if let Some(ot) = OPEN_TRANSPORT.take() {
+                ot.shutdown();
             }
         }
 

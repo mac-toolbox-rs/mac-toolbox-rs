@@ -102,8 +102,30 @@ pub use dns::DnsResolver;
 ///
 /// Only one `OpenTransport` instance should exist at a time.
 /// Creating multiple instances may lead to undefined behavior.
+///
+/// # Shutdown Ordering
+///
+/// **IMPORTANT**: On Classic Mac OS, OpenTransport must be shut down
+/// before the application's event loop exits or windows are closed.
+/// This is because OpenTransport integrates with the Mac OS event system
+/// and notification manager.
+///
+/// Use [`shutdown()`](OpenTransport::shutdown) to explicitly close
+/// OpenTransport before exiting. If not called explicitly, `Drop` will
+/// close it automatically, but this may cause crashes if called during
+/// event loop teardown.
+///
+/// # Example
+///
+/// ```rust,ignore
+/// // In your quit handlers:
+/// fn quit(&mut self) {
+///     self.ot.take().map(|ot| ot.shutdown());  // Explicit shutdown
+///     // Now safe to close windows and exit event loop
+/// }
+/// ```
 pub struct OpenTransport {
-    _private: (),
+    active: bool,
 }
 
 impl OpenTransport {
@@ -125,7 +147,39 @@ impl OpenTransport {
             return Err(OTError::from_os_status(status));
         }
 
-        Ok(Self { _private: () })
+        Ok(Self { active: true })
+    }
+
+    /// Explicitly shut down OpenTransport.
+    ///
+    /// This should be called before closing windows or exiting the event loop
+    /// to ensure clean shutdown. After calling this method, the `OpenTransport`
+    /// instance is consumed and cannot be used again.
+    ///
+    /// # Why This Matters
+    ///
+    /// OpenTransport on Classic Mac OS integrates with the event system and
+    /// notification manager. Shutting it down during event loop teardown or
+    /// after windows are closed can cause crashes. Always call `shutdown()`
+    /// in your quit handlers before closing windows.
+    ///
+    /// # Example
+    ///
+    /// ```rust,ignore
+    /// // In close handler:
+    /// if let Some(ot) = self.ot.take() {
+    ///     ot.shutdown();  // Clean shutdown before window closes
+    /// }
+    /// self.window.close();
+    /// ```
+    pub fn shutdown(mut self) {
+        if self.active {
+            unsafe {
+                sys::CloseOpenTransport();
+            }
+            self.active = false;
+        }
+        // self is consumed, Drop won't run CloseOpenTransport again
     }
 
     /// Check if Open Transport is available on this system.
@@ -149,8 +203,10 @@ impl OpenTransport {
 
 impl Drop for OpenTransport {
     fn drop(&mut self) {
-        unsafe {
-            sys::CloseOpenTransport();
+        if self.active {
+            unsafe {
+                sys::CloseOpenTransport();
+            }
         }
     }
 }

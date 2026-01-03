@@ -84,5 +84,5 @@ pub use mac_toolbox_core as core;
 // Re-export main types at crate root
 pub use app::{
     Application, ControlFlow, EventContext, MacApp, Ready, WindowsInitialized, WithDialogs,
-    WithFonts, WithMenus, WithQuickDraw, WithTextEdit, WithWindows,
+    WithFonts, WithMenus, WithNetwork, WithQuickDraw, WithTextEdit, WithWindows,
 };

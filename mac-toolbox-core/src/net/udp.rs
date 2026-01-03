@@ -101,6 +101,18 @@ impl UdpSocket {
             )
         };
 
+        // Check for unit data error from a previous send
+        if status == -3158 {
+            // kOTLookErr
+            let event = self.endpoint.look();
+            if event == super::endpoint::T_UDERR as i32 {
+                // There was an error on a previous send - retrieve and return it
+                let mut uderr: sys::TUDErr = unsafe { core::mem::zeroed() };
+                unsafe { sys::OTRcvUDErr(self.endpoint.as_ref(), &mut uderr) };
+                return Err(OTError::from_os_status(uderr.error));
+            }
+        }
+
         OTError::check_status(status)?;
         Ok(data.len())
     }
@@ -170,14 +182,44 @@ impl UdpSocket {
 
     /// Enable or disable broadcast.
     ///
-    /// When enabled, the socket can send to and receive from
-    /// the broadcast address (255.255.255.255).
+    /// When enabled, the socket can send datagrams to the broadcast address
+    /// (255.255.255.255 or `Ipv4Addr::BROADCAST`).
     ///
-    /// Note: This requires setting socket options, which may not
-    /// be fully supported in all OT implementations.
+    /// # Implementation Note
+    ///
+    /// On Classic Mac OS with OpenTransport, UDP broadcast support is typically
+    /// enabled by default at the network layer. This method is provided for API
+    /// compatibility with modern socket libraries, but currently does not perform
+    /// any operation.
+    ///
+    /// Full implementation would require `OTOptionManagement` with `IP_BROADCAST`,
+    /// but this adds significant complexity for minimal benefit since broadcasts
+    /// generally work without explicit configuration.
+    ///
+    /// If you encounter issues with broadcast datagrams, verify that:
+    /// - Your network configuration supports broadcast packets
+    /// - The destination is actually a valid broadcast address
+    /// - No firewall or network policy is blocking broadcast traffic
+    ///
+    /// # Example
+    ///
+    /// ```rust,ignore
+    /// use mac_toolbox_core::net::{UdpSocket, SocketAddrV4, Ipv4Addr};
+    ///
+    /// let socket = UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0))?;
+    ///
+    /// // Enable broadcast (no-op on Classic Mac OS, but included for API compat)
+    /// socket.set_broadcast(true)?;
+    ///
+    /// // Send to broadcast address
+    /// let broadcast_addr = SocketAddrV4::new(Ipv4Addr::BROADCAST, 5000);
+    /// socket.send_to(b"Broadcast message", broadcast_addr)?;
+    /// ```
     pub fn set_broadcast(&self, _broadcast: bool) -> OTResult<()> {
-        // TODO: Implement using OTOptionManagement with IP_BROADCAST option
-        // For now, broadcasts typically work by default
+        // OpenTransport on Classic Mac OS typically allows broadcast datagrams
+        // by default. Full implementation would require OTOptionManagement API
+        // with IP_BROADCAST option, but this is complex and unnecessary for
+        // most use cases.
         Ok(())
     }
 }

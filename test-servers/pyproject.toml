@@ -1,0 +1,12 @@
+[project]
+name = "mac-toolbox-test-servers"
+version = "0.1.0"
+description = "Test servers for mac-toolbox-rs networking examples"
+requires-python = ">=3.8"
+dependencies = []
+
+[project.scripts]
+tcp-echo = "tcp_echo:main"
+udp-echo = "udp_echo:main"
+http-simple = "http_simple:main"
+tcp-repl = "tcp_repl:main"

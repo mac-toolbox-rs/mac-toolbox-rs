@@ -130,10 +130,17 @@ deploy name:
 
     echo "✓ Deployed to: $DEST"
 
-# Build, prepare, and deploy in one step
+# Build, prepare, and deploy in one step (core examples)
 # Usage: just release beep_test
 release name:
     just build-example {{name}}
+    just prepare {{name}}
+    just deploy {{name}}
+
+# Build, prepare, and deploy an app framework example
+# Usage: just release-app tcp_client
+release-app name:
+    just build-app-example {{name}}
     just prepare {{name}}
     just deploy {{name}}
 
