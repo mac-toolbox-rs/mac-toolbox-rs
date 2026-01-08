@@ -8,22 +8,18 @@
 //! 5. `#[string_list_rsrc]` - Runtime-loaded strings from STR# resources
 //! 6. `#[window_rsrc]` - Window templates from WIND resources
 //!
-//! Build: just build-example all_resources
-//! Deploy: just release all_resources
+//! Build: just build-app-example all_resources
+//! Deploy: just release-app all_resources
 
 #![no_std]
 #![no_main]
 
-use mac_toolbox_app::{Application, EventContext, MacApp};
+use mac_toolbox_app::prelude::*;
 use mac_toolbox_core::controls::{ControlHandle, ControlId};
-use mac_toolbox_core::events::{
-    event_mask, flush_events, DefaultBehaviorResult, KeyEvent, MouseEvent, WindowPart,
-};
-use mac_toolbox_core::p;
+use mac_toolbox_core::events::{event_mask, flush_events};
 use mac_toolbox_core::quickdraw::Rect;
-use mac_toolbox_core::sound::sys_beep;
 use mac_toolbox_core::textedit::TextEditHandle;
-use mac_toolbox_core::windows::{Window, WindowHandle, WindowId};
+use mac_toolbox_core::windows::{Window, WindowId, WindowTemplate};
 use mac_toolbox_macros::mac_main;
 use mac_toolbox_rsrc::*;
 
@@ -32,14 +28,6 @@ use mac_toolbox_rsrc::*;
 // ============================================================================
 
 /// Error messages loaded from resource fork at runtime.
-///
-/// The `#[string_list_rsrc]` macro generates:
-/// - STR# resource (id = 128) with the strings embedded in the resource fork
-/// - `index()` method returning 1-based string index
-/// - `load_into(&mut Pstr255)` method to load string into caller-provided buffer
-///
-/// IMPORTANT: Strings are NOT embedded in the binary - they are loaded
-/// from the resource fork via GetIndString at runtime!
 #[string_list_rsrc(id = 128)]
 pub enum ErrorStrings {
     #[string("File not found")]
@@ -68,12 +56,6 @@ pub enum StatusStrings {
 // ============================================================================
 
 /// Application window templates.
-///
-/// The `#[window_rsrc]` macro generates:
-/// - WIND resource for each variant
-/// - `resource_id()` returning the window's resource ID
-/// - `create()` to create a color window from template (returns `Option<WindowHandle>`)
-/// - `create_bw()` to create a B&W window (returns `Option<BWWindow>`)
 #[window_rsrc(base_id = 128)]
 pub enum AppWindows {
     /// Main document window - standard resizable
@@ -159,7 +141,6 @@ pub enum WindowMenu {
 }
 
 /// Color popup menu (ID 200) - for popup menu control demo.
-/// Note: This menu is NOT in the menu bar; it's used by a popup control.
 #[menu_rsrc(id = 200, title = "Color")]
 pub enum ColorPopup {
     #[item("Red")]
@@ -175,19 +156,15 @@ pub enum ColorPopup {
 }
 
 /// Control resource for the color popup menu.
-///
-/// Popup menu controls (proc_id 1008) require resource-based creation via
-/// GetNewControl rather than programmatic NewControl. This CNTL resource
-/// defines the popup's bounds, menu ID, and initial selection.
 #[resource(CNTL, id = 128)]
 const COLOR_POPUP_CNTL: ControlResource = control! {
-    bounds: [140, 20, 170, 200],       // Position below window title area, similar to buttons
-    value: 1,                          // Initial selection (1-based, "Red")
+    bounds: [140, 20, 170, 200],
+    value: 1,
     visible: true,
-    max: 0,                            // Title width (0 = variable width)
-    min: 200,                          // Menu resource ID (ColorPopup)
-    proc_id: 1008,                     // popupMenuProc (base, no variants)
-    ref_con: 0x00C80000,               // (menuID << 16) = (200 << 16) - popup CDEF uses this
+    max: 0,
+    min: 200,
+    proc_id: 1008,
+    ref_con: 0x00C80000,
     title: "Color:",
 };
 
@@ -224,12 +201,7 @@ enum AboutDialog {
     Ok,
 }
 
-/// Save changes alert - demonstrates typed alert responses.
-///
-/// The `#[alert_rsrc]` macro generates:
-/// - ALRT resource (id = 129)
-/// - DITL resource (id = 129)
-/// - `AlertItems` impl for exhaustive matching
+/// Save changes alert.
 #[alert_rsrc(
     id = 129,
     bounds = [0, 0, 120, 360],
@@ -248,7 +220,7 @@ enum SaveChangesAlert {
     Cancel,
 }
 
-/// Error display alert - shows runtime-loaded error strings.
+/// Error display alert.
 #[alert_rsrc(
     id = 130,
     bounds = [0, 0, 120, 320],
@@ -285,61 +257,41 @@ struct ResourceApp {
     color_popup: Option<ControlHandle>,
     // Text input field
     name_field: Option<TextEditHandle>,
-    running: bool,
     current_error: Option<ErrorStrings>,
 }
 
 impl ResourceApp {
-    fn new() -> Self {
-        Self {
-            main_window: None,
-            palette_window: None,
-            prefs_window: None,
-            error_demo_btn: None,
-            alert_demo_btn: None,
-            beep_checkbox: None,
-            beep_short: None,
-            beep_medium: None,
-            beep_long: None,
-            volume_scroll: None,
-            color_popup: None,
-            name_field: None,
-            running: false,
-            current_error: None,
-        }
-    }
-
     /// Create controls in the main window.
-    fn create_main_controls(&mut self, window: &WindowHandle, ctx: &mut EventContext) {
+    fn create_main_controls(&mut self, window: &WindowHandle, ctx: &mut Ctx) {
+        let windows = ctx.get::<WindowManager>();
+
         // Create "Error Demo" button
         let error_btn_bounds = Rect::new(180, 20, 200, 140);
-        self.error_demo_btn = ctx.create_button(window, &error_btn_bounds, p!("Error Demo"));
+        self.error_demo_btn = windows.create_button(window, &error_btn_bounds, p!("Error Demo"));
 
         // Create "Alert Demo" button
         let alert_btn_bounds = Rect::new(180, 160, 200, 280);
-        self.alert_demo_btn = ctx.create_button(window, &alert_btn_bounds, p!("Alert Demo"));
+        self.alert_demo_btn = windows.create_button(window, &alert_btn_bounds, p!("Alert Demo"));
 
         // Create "Beep on click" checkbox
         let beep_bounds = Rect::new(210, 20, 230, 160);
-        self.beep_checkbox = ctx.create_checkbox(window, &beep_bounds, p!("Beep on click"), true);
+        self.beep_checkbox = windows.create_checkbox(window, &beep_bounds, p!("Beep on click"), true);
 
         // Create radio buttons for beep duration
         let short_bounds = Rect::new(235, 20, 255, 100);
-        self.beep_short = ctx.create_radio_button(window, &short_bounds, p!("Short"), true);
+        self.beep_short = windows.create_radio_button(window, &short_bounds, p!("Short"), true);
 
         let medium_bounds = Rect::new(235, 110, 255, 200);
-        self.beep_medium = ctx.create_radio_button(window, &medium_bounds, p!("Medium"), false);
+        self.beep_medium = windows.create_radio_button(window, &medium_bounds, p!("Medium"), false);
 
         let long_bounds = Rect::new(235, 210, 255, 280);
-        self.beep_long = ctx.create_radio_button(window, &long_bounds, p!("Long"), false);
+        self.beep_long = windows.create_radio_button(window, &long_bounds, p!("Long"), false);
 
         // Create a scroll bar (vertical, on the right side)
         let scroll_bounds = Rect::new(260, 300, 280, 460);
-        self.volume_scroll = ctx.create_scroll_bar(window, &scroll_bounds, 50, 0, 100);
+        self.volume_scroll = windows.create_scroll_bar(window, &scroll_bounds, 50, 0, 100);
 
         // Create a popup menu for color selection from CNTL resource.
-        // Popup menus require resource-based creation via GetNewControl.
-        // First, insert the menu into the hierarchical menu list (not menu bar).
         unsafe {
             let menu_handle = mac_toolbox_core::sys::GetMenu(200);
             if !menu_handle.is_null() {
@@ -347,21 +299,20 @@ impl ResourceApp {
             }
         }
         // Now create the control from the CNTL resource
-        self.color_popup = ctx.create_control_from_resource(COLOR_POPUP_CNTL, window);
+        self.color_popup = windows.create_control_from_resource(COLOR_POPUP_CNTL, window);
 
         // Debug: beep and ensure the control is visible
         if let Some(ref popup) = self.color_popup {
-            sys_beep(1); // One beep = control created successfully
-            popup.show(); // Explicitly show the control
-            popup.draw(); // Force redraw
+            sys_beep(1);
+            popup.show();
+            popup.draw();
         } else {
-            sys_beep(30); // Long beep = control creation failed
+            sys_beep(30);
         }
 
         // Create a text input field for name entry
-        // Position it below the color popup
         let text_bounds = Rect::new(80, 20, 100, 200);
-        self.name_field = ctx.create_text_field(window, &text_bounds, p!("Enter name"));
+        self.name_field = ctx.get::<TextEdit>().create_field(window, &text_bounds, p!("Enter name"));
     }
 
     /// Get the beep duration based on which radio button is selected.
@@ -371,13 +322,12 @@ impl ResourceApp {
         } else if self.beep_long.as_ref().map_or(false, |c| c.is_checked()) {
             30
         } else {
-            1 // Short (default)
+            1
         }
     }
 
     /// Select a radio button and deselect the others.
     fn select_radio(&mut self, selected: ControlId) {
-        // Deselect all radio buttons
         if let Some(ref c) = self.beep_short {
             c.set_value(0);
         }
@@ -387,7 +337,6 @@ impl ResourceApp {
         if let Some(ref c) = self.beep_long {
             c.set_value(0);
         }
-        // Select the clicked one
         selected.set_value(1);
     }
 
@@ -396,131 +345,93 @@ impl ResourceApp {
         &mut self,
         control: ControlId,
         part: i16,
-        point: mac_toolbox_core::quickdraw::Point,
-        ctx: &mut EventContext,
+        point: Point,
+        ctx: &mut Ctx,
     ) {
         use mac_toolbox_core::controls::part_code;
 
-        // Popup menus need special handling - port must be set before TrackControl
+        // Popup menus need special handling
         if self.color_popup == control {
-            // Debug: beep [part] times to show what FindControl returned
             for _ in 0..part {
                 sys_beep(1);
             }
-
-            // Ensure port is set for popup menu CDEF
             if let Some(ref window) = self.main_window {
-                let _port = ctx.set_port(window);
+                let _ = ctx.get::<WindowManager>().set_port(window);
             }
-            // TrackControl handles the entire popup menu interaction
             let hit_part = control.track(point);
-
-            // Debug: long beep after TrackControl completes
             sys_beep(10);
-
-            // Debug: beep [hit_part] times to show what TrackControl returned
             for _ in 0..hit_part {
                 sys_beep(1);
             }
-
             if hit_part != 0 {
-                // Menu item was selected, value is now updated
                 let _selected = control.value();
-                // Could handle specific menu selections here
             }
             return;
         }
 
-        // Track the control - returns part if released inside, 0 if outside
         let hit_part = control.track(point);
         if hit_part == 0 {
-            return; // Mouse released outside control
+            return;
         }
 
-        // Determine which control was clicked using PartialEq
         if self.error_demo_btn == control {
-            // Check if beep checkbox is checked
-            if self
-                .beep_checkbox
-                .as_ref()
-                .map_or(false, |c| c.is_checked())
-            {
+            if self.beep_checkbox.as_ref().map_or(false, |c| c.is_checked()) {
                 sys_beep(self.get_beep_duration());
             }
             self.show_error_demo(ctx);
         } else if self.alert_demo_btn == control {
-            if self
-                .beep_checkbox
-                .as_ref()
-                .map_or(false, |c| c.is_checked())
-            {
+            if self.beep_checkbox.as_ref().map_or(false, |c| c.is_checked()) {
                 sys_beep(self.get_beep_duration());
             }
             self.show_save_alert(ctx);
         } else if self.beep_checkbox == control {
-            // Toggle the checkbox
             control.toggle();
         } else if self.beep_short == control
             || self.beep_medium == control
             || self.beep_long == control
         {
-            // Radio button clicked - select it and deselect others
             self.select_radio(control);
         } else if self.volume_scroll == control {
-            // Scroll bar interaction - handle based on which part was hit
             match part {
                 part_code::UP_BUTTON => {
-                    // Decrease value by 1
                     let val = control.value().saturating_sub(1);
                     control.set_value(val.max(control.min()));
                 }
                 part_code::DOWN_BUTTON => {
-                    // Increase value by 1
                     let val = control.value().saturating_add(1);
                     control.set_value(val.min(control.max()));
                 }
                 part_code::PAGE_UP => {
-                    // Decrease value by 10
                     let val = control.value().saturating_sub(10);
                     control.set_value(val.max(control.min()));
                 }
                 part_code::PAGE_DOWN => {
-                    // Increase value by 10
                     let val = control.value().saturating_add(10);
                     control.set_value(val.min(control.max()));
                 }
-                _ => {
-                    // Thumb drag or other - value already updated by TrackControl
-                }
+                _ => {}
             }
         } else if self.color_popup == control {
-            // Popup menu - TrackControl already handled the menu interaction
-            // The control's value now reflects the selected item (1-based)
-            // We could do something with the selection here if needed
             let _selected = control.value();
-            // For demo purposes, just let it update visually
         }
     }
 
-    fn draw_main_window(&self, window: &impl Window, ctx: &mut EventContext) {
-        let pen = ctx.set_port(window);
+    fn draw_main_window(&self, window: &impl Window, ctx: &mut Ctx) {
+        let mut windows = ctx.get::<WindowManager>();
+        let pen = windows.set_port(window);
         let bounds = Rect::new(0, 0, 300, 480);
         pen.erase_rect(&bounds);
 
-        // Draw title
         pen.move_to(20, 30);
         pen.draw_string(p!("All Resources Demo"));
 
-        // Draw status using runtime-loaded string
         pen.move_to(20, 60);
         pen.draw_string(p!("Status: "));
 
-        // Load and display status string from resource fork
         let mut status_buf = mac_toolbox_core::strings::Pstr255::new();
         StatusStrings::Ready.load_into(&mut status_buf);
         pen.draw_string(&status_buf);
 
-        // Instructions
         pen.move_to(20, 100);
         pen.draw_string(p!("Use buttons below or menu commands:"));
         pen.move_to(20, 120);
@@ -530,35 +441,30 @@ impl ResourceApp {
         pen.move_to(20, 160);
         pen.draw_string(p!("Window menu: Toggle palette/prefs"));
 
-        // Draw current error if one is set (from Error Demo)
         if let Some(error) = self.current_error {
             pen.move_to(20, 270);
             pen.draw_string(p!("Current error: "));
-            // Load error string using get_pstr() - exercises memcpy when returning Pstr255
             let err_str = error.get_pstr();
             pen.draw_string(&err_str);
         }
 
-        // Draw text field label and frame
         pen.move_to(20, 75);
         pen.draw_string(p!("Name:"));
 
-        // Draw frame around text field (bounds are 80, 20, 100, 200)
         let text_frame = Rect::new(79, 19, 101, 201);
         pen.frame_rect(&text_frame);
 
-        // Update the TextEdit display
         if let Some(ref field) = self.name_field {
             let view_rect = Rect::new(80, 20, 100, 200);
             field.update(&view_rect);
         }
 
-        // Draw controls (buttons and checkbox)
         window.draw_controls();
     }
 
-    fn draw_palette(&self, window: &impl Window, ctx: &mut EventContext) {
-        let port = ctx.set_port(window);
+    fn draw_palette(&self, window: &impl Window, ctx: &mut Ctx) {
+        let mut windows = ctx.get::<WindowManager>();
+        let port = windows.set_port(window);
         let bounds = Rect::new(0, 0, 200, 90);
         port.erase_rect(&bounds);
 
@@ -568,9 +474,7 @@ impl ResourceApp {
         port.draw_string(p!("(from WIND resource)"));
     }
 
-    fn show_error_demo(&mut self, ctx: &mut EventContext) {
-        // Demonstrate loading strings from STR# resource at runtime
-        // Cycle through different error messages
+    fn show_error_demo(&mut self, ctx: &mut Ctx) {
         let next_error = match self.current_error {
             None => ErrorStrings::FileNotFound,
             Some(ErrorStrings::FileNotFound) => ErrorStrings::PermissionDenied,
@@ -580,65 +484,47 @@ impl ResourceApp {
         };
         self.current_error = Some(next_error);
 
-        // Redraw main window to show the new error message
-        // (draw_main_window handles displaying current_error)
         if let Some(ref handle) = self.main_window {
             self.draw_main_window(handle, ctx);
         }
 
-        // Flush any pending mouse events to prevent the alert from being
-        // immediately dismissed by a stale mouse-up from the menu click
         flush_events(event_mask::MOUSE_UP_MASK, 0);
 
-        // Show the error alert as a stop alert (fatal error style with hand icon)
-        match ctx.stop_alert::<ErrorAlert>() {
-            Some(ErrorAlert::Ok) => {
-                // User acknowledged the error
-            }
-            None => {
-                // Alert failed to display
-            }
+        match ctx.get::<DialogManager>().stop::<ErrorAlert>() {
+            Some(ErrorAlert::Ok) => {}
+            None => {}
         }
     }
 
-    fn show_save_alert(&mut self, ctx: &mut EventContext) {
-        // Demonstrate typed alert with multiple buttons
-        match ctx.note_alert::<SaveChangesAlert>() {
+    fn show_save_alert(&mut self, ctx: &mut Ctx) {
+        match ctx.get::<DialogManager>().note::<SaveChangesAlert>() {
             Some(SaveChangesAlert::Save) => {
-                sys_beep(3); // Would save here
+                sys_beep(3);
             }
             Some(SaveChangesAlert::DontSave) => {
-                sys_beep(1); // Close without saving
+                sys_beep(1);
             }
-            Some(SaveChangesAlert::Cancel) => {
-                // User cancelled - do nothing
-            }
-            None => {
-                // Alert failed
-            }
+            Some(SaveChangesAlert::Cancel) => {}
+            None => {}
         }
     }
 
-    fn toggle_palette(&mut self, ctx: &mut EventContext) {
+    fn toggle_palette(&mut self, ctx: &mut Ctx) {
         if let Some(handle) = self.palette_window.take() {
-            // Hide palette by closing it (consumes the WindowHandle)
-            ctx.close_window(handle);
+            ctx.get::<WindowManager>().close(handle);
         } else {
-            // Create palette from WIND resource template using type-safe API
-            if let Some(handle) = ctx.create_window_from_template(AppWindows::Palette) {
+            if let Some(handle) = ctx.get::<WindowManager>().create_from_template(AppWindows::Palette) {
                 handle.show();
                 self.palette_window = Some(handle);
             }
         }
     }
 
-    fn toggle_preferences(&mut self, ctx: &mut EventContext) {
+    fn toggle_preferences(&mut self, ctx: &mut Ctx) {
         if let Some(handle) = self.prefs_window.take() {
-            // Hide preferences by closing it (consumes the WindowHandle)
-            ctx.close_window(handle);
+            ctx.get::<WindowManager>().close(handle);
         } else {
-            // Create preferences from WIND resource template
-            if let Some(handle) = ctx.create_window_from_template(AppWindows::Preferences) {
+            if let Some(handle) = ctx.get::<WindowManager>().create_from_template(AppWindows::Preferences) {
                 handle.show();
                 self.prefs_window = Some(handle);
             }
@@ -646,23 +532,18 @@ impl ResourceApp {
     }
 
     /// Close a specific window by id, returning true if it was the main window.
-    fn close_window_by_id(&mut self, id: WindowId, ctx: &mut EventContext) -> bool {
-        // Check if it's the palette window
-        if self.palette_window == id {
-            ctx.close_window(self.palette_window.take().unwrap());
+    fn close_window_by_id(&mut self, id: WindowId, ctx: &mut Ctx) -> bool {
+        if self.palette_window.as_ref().map(|w| w.id()) == Some(id) {
+            ctx.get::<WindowManager>().close(self.palette_window.take().unwrap());
             return false;
         }
 
-        // Check if it's the prefs window
-        if self.prefs_window == id {
-            ctx.close_window(self.prefs_window.take().unwrap());
+        if self.prefs_window.as_ref().map(|w| w.id()) == Some(id) {
+            ctx.get::<WindowManager>().close(self.prefs_window.take().unwrap());
             return false;
         }
 
-        // Check if it's the main window - quit the app
-        if self.main_window == id {
-            // Controls are auto-disposed when their window closes.
-            // Clear our references to prevent use-after-close.
+        if self.main_window.as_ref().map(|w| w.id()) == Some(id) {
             self.error_demo_btn = None;
             self.alert_demo_btn = None;
             self.beep_checkbox = None;
@@ -671,89 +552,21 @@ impl ResourceApp {
             self.beep_long = None;
             self.volume_scroll = None;
             self.color_popup = None;
-            // TextEdit needs explicit disposal (via Drop) before window closes
             self.name_field = None;
 
-            ctx.close_window(self.main_window.take().unwrap());
+            ctx.get::<WindowManager>().close(self.main_window.take().unwrap());
             return true;
         }
 
         false
     }
-}
 
-// ============================================================================
-// Application Trait Implementation
-// ============================================================================
-
-impl Application<MenuSelection> for ResourceApp {
-    fn started(&mut self, ctx: &mut EventContext) {
-        // Create main window from template using type-safe API
-        if let Some(handle) = ctx.create_window_from_template(AppWindows::Main) {
-            handle.show();
-            // Create controls before drawing (controls need the window to exist)
-            self.create_main_controls(&handle, ctx);
-            self.draw_main_window(&handle, ctx);
-            self.main_window = Some(handle);
-        }
-
-        self.running = true;
-    }
-
-    fn should_quit(&self) -> bool {
-        !self.running
-    }
-
-    fn mouse_down(&mut self, event: MouseEvent, ctx: &mut EventContext) {
-        let part = event.find_window();
-
-        // Check for control clicks in the main window's content area
-        if let WindowPart::Content(id) = part {
-            if self.main_window == id {
-                // Set port and convert global mouse location to local coordinates
-                let _port = ctx.set_port(&id);
-                let local_pt = event.location().to_local();
-
-                // Check if click is in the text field area (top=80, left=20, bottom=100, right=200)
-                let in_text_field = local_pt.v() >= 80
-                    && local_pt.v() <= 100
-                    && local_pt.h() >= 20
-                    && local_pt.h() <= 200;
-                if in_text_field {
-                    if let Some(ref field) = self.name_field {
-                        // Handle click with shift for extending selection
-                        let extend = event.modifiers().shift();
-                        field.click(local_pt, extend);
-                        return;
-                    }
-                }
-
-                // Check if a control was hit
-                if let Some(hit) = ctx.find_control(&id, local_pt) {
-                    self.handle_control_click(hit.control, hit.part, local_pt, ctx);
-                    return;
-                }
-            }
-        }
-
-        match part.default_behavior(&event, &ctx.drag_bounds()) {
-            DefaultBehaviorResult::CloseRequested(id) => {
-                // Close the window by its id
-                if self.close_window_by_id(id, ctx) {
-                    self.running = false;
-                }
-            }
-            DefaultBehaviorResult::None => {}
-        }
-    }
-
-    fn menu_command(&mut self, sel: MenuSelection, ctx: &mut EventContext) {
+    fn handle_menu(&mut self, sel: MenuSelection, ctx: &mut Ctx) -> Command {
         match sel {
             MenuSelection::Apple(item) => match item {
-                AppleMenu::About => match ctx.modal_dialog::<AboutDialog>() {
-                    Some(AboutDialog::Ok) => {}
-                    None => {}
-                },
+                AppleMenu::About => {
+                    let _ = ctx.get::<DialogManager>().modal::<AboutDialog>();
+                }
                 AppleMenu::_DAs => {}
             },
 
@@ -763,7 +576,7 @@ impl Application<MenuSelection> for ResourceApp {
                 FileMenu::Close => sys_beep(1),
                 FileMenu::ErrorDemo => self.show_error_demo(ctx),
                 FileMenu::AlertDemo => self.show_save_alert(ctx),
-                FileMenu::Quit => self.running = false,
+                FileMenu::Quit => return Command::Quit,
             },
 
             MenuSelection::Edit(item) => match item {
@@ -778,51 +591,130 @@ impl Application<MenuSelection> for ResourceApp {
                 WindowMenu::ShowPreferences => self.toggle_preferences(ctx),
             },
         }
+        Command::None
+    }
+}
+
+// ============================================================================
+// Application Trait Implementation
+// ============================================================================
+
+impl Application for ResourceApp {
+    fn new() -> Self {
+        Self {
+            main_window: None,
+            palette_window: None,
+            prefs_window: None,
+            error_demo_btn: None,
+            alert_demo_btn: None,
+            beep_checkbox: None,
+            beep_short: None,
+            beep_medium: None,
+            beep_long: None,
+            volume_scroll: None,
+            color_popup: None,
+            name_field: None,
+            current_error: None,
+        }
     }
 
-    fn key_down(&mut self, event: KeyEvent, _ctx: &mut EventContext) {
-        // Quit on Escape or Cmd+Q
-        if event.is_escape() || (event.modifiers().command() && event.char_code() == b'q') {
-            self.running = false;
-            return;
-        }
+    fn init(&mut self, ctx: &mut Ctx) {
+        // Set up menus
+        ctx.get::<MenuManager>().setup::<MenuSelection>();
 
-        // Send key to the text field if it exists (filtered for single-line)
-        if let Some(ref field) = self.name_field {
-            field.key_filtered(event.char_code());
+        // Create main window from template
+        if let Some(handle) = ctx.get::<WindowManager>().create_from_template(AppWindows::Main) {
+            handle.show();
+            self.create_main_controls(&handle, ctx);
+            self.draw_main_window(&handle, ctx);
+            self.main_window = Some(handle);
         }
     }
 
-    fn auto_key(&mut self, event: KeyEvent, _ctx: &mut EventContext) {
-        // Handle key repeat for the text field
-        if let Some(ref field) = self.name_field {
-            field.key_filtered(event.char_code());
+    fn update(&mut self, event: Event, ctx: &mut Ctx) -> Command {
+        match event {
+            Event::Update(id) => {
+                if self.main_window.as_ref().map(|w| w.id()) == Some(id) {
+                    self.draw_main_window(&id, ctx);
+                } else if self.palette_window.as_ref().map(|w| w.id()) == Some(id) {
+                    self.draw_palette(&id, ctx);
+                }
+                Command::None
+            }
+
+            Event::MouseDown(event) => {
+                let part = event.find_window();
+
+                // Check for control clicks in the main window's content area
+                if let WindowPart::Content(id) = part {
+                    if self.main_window.as_ref().map(|w| w.id()) == Some(id) {
+                        let _ = ctx.get::<WindowManager>().set_port(&id);
+                        let local_pt = event.location().to_local();
+
+                        // Check if click is in the text field area
+                        let in_text_field = local_pt.v() >= 80
+                            && local_pt.v() <= 100
+                            && local_pt.h() >= 20
+                            && local_pt.h() <= 200;
+                        if in_text_field {
+                            if let Some(ref field) = self.name_field {
+                                let extend = event.modifiers().shift();
+                                field.click(local_pt, extend);
+                                return Command::None;
+                            }
+                        }
+
+                        // Check if a control was hit
+                        if let Some(hit) = ctx.get::<WindowManager>().find_control(&id, local_pt) {
+                            self.handle_control_click(hit.control, hit.part, local_pt, ctx);
+                            return Command::None;
+                        }
+                    }
+                }
+
+                match part.default_behavior(&event, &ctx.drag_bounds()) {
+                    DefaultBehaviorResult::CloseRequested(id) => {
+                        if self.close_window_by_id(id, ctx) {
+                            return Command::Quit;
+                        }
+                    }
+                    DefaultBehaviorResult::None => {}
+                }
+                Command::None
+            }
+
+            Event::MenuSelect(raw) => {
+                if let Some(sel) = raw.as_menu::<MenuSelection>() {
+                    return self.handle_menu(sel, ctx);
+                }
+                Command::None
+            }
+
+            Event::KeyDown(event) => {
+                if event.is_escape() || (event.modifiers().command() && event.char_code() == b'q') {
+                    return Command::Quit;
+                }
+                if let Some(ref field) = self.name_field {
+                    field.key_filtered(event.char_code());
+                }
+                Command::None
+            }
+
+            Event::AutoKey(event) => {
+                if let Some(ref field) = self.name_field {
+                    field.key_filtered(event.char_code());
+                }
+                Command::None
+            }
+
+            _ => Command::None,
         }
     }
 
-    fn update(&mut self, id: WindowId, ctx: &mut EventContext) {
-        // Determine which window needs updating and draw it
-        // Use PartialEq between Option<WindowHandle> and WindowId for comparison
-        if self.main_window == id {
-            self.draw_main_window(&id, ctx);
-            return;
-        }
-        if self.palette_window == id {
-            self.draw_palette(&id, ctx);
-            return;
-        }
-        // Preferences window has no custom drawing
-    }
-
-    fn idle(&mut self, _ctx: &mut EventContext) {
-        // Call TEIdle for cursor blinking in the text field
+    fn idle(&mut self, _ctx: &mut Ctx) {
         if let Some(ref field) = self.name_field {
             field.idle();
         }
-    }
-
-    fn sleep_time(&self, _ctx: &EventContext) -> u32 {
-        1
     }
 }
 
@@ -832,12 +724,5 @@ impl Application<MenuSelection> for ResourceApp {
 
 #[mac_main]
 fn main() {
-    MacApp::new()
-        .init_fonts()
-        .init_windows()
-        .init_menus_with::<MenuSelection>()
-        .init_textedit()
-        .init_dialogs()
-        .init_cursor()
-        .run(ResourceApp::new());
+    AppBuilder::new().standard().run::<ResourceApp>();
 }

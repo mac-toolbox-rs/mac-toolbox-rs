@@ -15,14 +15,11 @@
 #![no_std]
 #![no_main]
 
-use mac_toolbox_app::{Application, EventContext, MacApp};
+use mac_toolbox_app::prelude::*;
 use mac_toolbox_core::controls::ControlHandle;
 use mac_toolbox_core::net::{Ipv4Addr, SocketAddrV4};
-use mac_toolbox_core::p;
 use mac_toolbox_core::quickdraw::Rect;
-use mac_toolbox_core::sound::sys_beep;
 use mac_toolbox_core::strings::pstr;
-use mac_toolbox_core::windows::{WindowHandle, WindowId};
 use mac_toolbox_macros::mac_main;
 
 const MAX_RESPONSE_LEN: usize = 2048;
@@ -35,26 +32,14 @@ struct HttpApp {
     http_status: Option<&'static pstr>,
     content_length: Option<&'static pstr>,
     body_preview: Option<&'static pstr>,
-    running: bool,
 }
 
 impl HttpApp {
-    fn new() -> Self {
-        Self {
-            window: None,
-            download_button: None,
-            status_msg: p!("Click 'Download' to fetch HTTP"),
-            http_status: None,
-            content_length: None,
-            body_preview: None,
-            running: true,
-        }
-    }
-
-    fn redraw_window(&self, ctx: &mut EventContext) {
+    fn redraw_window(&self, ctx: &mut NetCtx) {
         if let Some(ref window) = self.window {
             let bounds = ctx.screen_bounds().inset_by(50, 50).to_local();
-            let port = ctx.set_port(&window.id());
+            let mut windows = ctx.get::<WindowManager>();
+            let port = windows.set_port(&window.id());
 
             port.erase_rect(&bounds);
             port.text_size(12);
@@ -96,13 +81,13 @@ impl HttpApp {
         }
     }
 
-    fn download_http(&mut self, ctx: &EventContext) {
+    fn download_http(&mut self, ctx: &mut NetCtx) {
         self.status_msg = p!("Connecting to 10.0.2.2:8080...");
 
         // Connect to HTTP server (10.0.2.2:8080 - host address in SheepShaver)
         let server_addr = SocketAddrV4::new(Ipv4Addr::new(10, 0, 2, 2), 8080);
 
-        let stream = match ctx.tcp_connect(server_addr) {
+        let stream = match ctx.get::<OpenTransport>().tcp_connect(server_addr) {
             Ok(s) => {
                 self.status_msg = p!("Connected! Sending GET request...");
                 sys_beep(15);
@@ -263,139 +248,157 @@ impl HttpApp {
             self.body_preview = Some(body_to_pstr(&body[..preview_len]));
         }
     }
+
+    fn close_window(&mut self, ctx: &mut NetCtx) {
+        // Clear button reference (controls auto-dispose with window)
+        self.download_button = None;
+        if let Some(window) = self.window.take() {
+            ctx.get::<WindowManager>().close(window);
+        }
+    }
 }
 
-impl Application for HttpApp {
-    fn started(&mut self, ctx: &mut EventContext) {
+impl Application<NetworkManagers> for HttpApp {
+    fn new() -> Self {
+        Self {
+            window: None,
+            download_button: None,
+            status_msg: p!("Click 'Download' to fetch HTTP"),
+            http_status: None,
+            content_length: None,
+            body_preview: None,
+        }
+    }
+
+    fn init(&mut self, ctx: &mut NetCtx) {
         // Create window
         let bounds = ctx.screen_bounds().inset_by(50, 50);
-        self.window = ctx.create_window(&bounds, p!("HTTP Client"), true);
+        let window = ctx.get::<WindowManager>().create(&bounds, p!("HTTP Client"), true);
 
-        if let Some(ref window) = self.window {
+        if let Some(ref window) = window {
             window.show();
 
             // Create "Download" button centered near top of window
             // Rect::new(top, left, bottom, right)
             let button_rect = Rect::new(20, 170, 40, 260);
-            self.download_button = ctx.create_button(window, &button_rect, p!("Download"));
+            self.download_button = ctx.get::<WindowManager>().create_button(window, &button_rect, p!("Download"));
 
             // Initial draw
             let local_bounds = bounds.to_local();
-            let port = ctx.set_port(&window.id());
+            let mut windows = ctx.get::<WindowManager>();
+            let port = windows.set_port(&window.id());
             port.erase_rect(&local_bounds);
         }
+
+        self.window = window;
     }
 
-    fn update(&mut self, id: WindowId, ctx: &mut EventContext) {
-        // Safety check: only update if window still exists
-        if self.window.is_none() || self.window != id {
-            return;
-        }
+    fn update(&mut self, event: Event, ctx: &mut NetCtx) -> Command {
+        match event {
+            Event::Update(id) => {
+                // Safety check: only update if window still exists
+                if self.window.is_none() || self.window.as_ref().map(|w| w.id()) != Some(id) {
+                    return Command::None;
+                }
 
-        let bounds = ctx.screen_bounds().inset_by(50, 50).to_local();
-        let port = ctx.set_port(&id);
-        port.erase_rect(&bounds);
+                let bounds = ctx.screen_bounds().inset_by(50, 50).to_local();
+                let mut windows = ctx.get::<WindowManager>();
+                let port = windows.set_port(&id);
+                port.erase_rect(&bounds);
 
-        // Draw status message
-        port.text_size(12);
-        port.move_to(10, 70);
-        port.draw_string(self.status_msg);
+                // Draw status message
+                port.text_size(12);
+                port.move_to(10, 70);
+                port.draw_string(self.status_msg);
 
-        let mut y = 100;
+                let mut y = 100;
 
-        // Draw HTTP status
-        if let Some(status) = self.http_status {
-            port.move_to(10, y);
-            port.draw_string(p!("Status:"));
-            y += 15;
-            port.move_to(20, y);
-            port.draw_string(status);
-            y += 20;
-        }
+                // Draw HTTP status
+                if let Some(status) = self.http_status {
+                    port.move_to(10, y);
+                    port.draw_string(p!("Status:"));
+                    y += 15;
+                    port.move_to(20, y);
+                    port.draw_string(status);
+                    y += 20;
+                }
 
-        // Draw Content-Length
-        if let Some(len) = self.content_length {
-            port.move_to(10, y);
-            port.draw_string(p!("Content-Length:"));
-            y += 15;
-            port.move_to(20, y);
-            port.draw_string(len);
-            y += 20;
-        }
+                // Draw Content-Length
+                if let Some(len) = self.content_length {
+                    port.move_to(10, y);
+                    port.draw_string(p!("Content-Length:"));
+                    y += 15;
+                    port.move_to(20, y);
+                    port.draw_string(len);
+                    y += 20;
+                }
 
-        // Draw body preview
-        if let Some(preview) = self.body_preview {
-            port.move_to(10, y);
-            port.draw_string(p!("Body Preview:"));
-            y += 15;
-            port.move_to(20, y);
-            port.draw_string(preview);
-        }
+                // Draw body preview
+                if let Some(preview) = self.body_preview {
+                    port.move_to(10, y);
+                    port.draw_string(p!("Body Preview:"));
+                    y += 15;
+                    port.move_to(20, y);
+                    port.draw_string(preview);
+                }
 
-        // Redraw button
-        if let Some(ref button) = self.download_button {
-            button.draw();
-        }
-    }
+                // Redraw button
+                if let Some(ref button) = self.download_button {
+                    button.draw();
+                }
 
-    fn should_quit(&self) -> bool {
-        !self.running
-    }
+                Command::None
+            }
 
-    fn mouse_down(&mut self, event: mac_toolbox_core::events::MouseEvent, ctx: &mut EventContext) {
-        use mac_toolbox_core::events::{DefaultBehaviorResult, WindowPart};
+            Event::MouseDown(event) => {
+                let part = event.find_window();
 
-        let part = event.find_window();
+                // Check if button was clicked
+                if let WindowPart::Content(id) = part {
+                    if self.window.as_ref().map(|w| w.id()) == Some(id) {
+                        // Convert global to local coordinates
+                        let local_pt = event.location().to_local();
 
-        // Check if button was clicked
-        if let WindowPart::Content(id) = part {
-            if self.window == id {
-                // Convert global to local coordinates
-                let local_pt = event.location().to_local();
+                        // Check if a control was hit using find_control
+                        if let Some(hit) = ctx.get::<WindowManager>().find_control(&id, local_pt) {
+                            // Track the control click
+                            let final_part = hit.track(local_pt);
 
-                // Check if a control was hit using find_control
-                if let Some(hit) = ctx.find_control(&id, local_pt) {
-                    // Track the control click
-                    let final_part = hit.track(local_pt);
+                            // Check if it was our button and tracking completed
+                            if final_part != 0 && self.download_button.as_ref().map(|b| b.id()) == Some(hit.control) {
+                                // Button was clicked - download HTTP response
+                                self.download_http(ctx);
 
-                    // Check if it was our button and tracking completed
-                    if final_part != 0 && self.download_button == hit.control {
-                        // Button was clicked - download HTTP response
-                        self.download_http(ctx);
-
-                        // Force immediate window redraw to show results
-                        self.redraw_window(ctx);
-                        return;
+                                // Force immediate window redraw to show results
+                                self.redraw_window(ctx);
+                                return Command::None;
+                            }
+                        }
                     }
                 }
-            }
-        }
 
-        // Handle default window behavior (select, drag, close)
-        if let DefaultBehaviorResult::CloseRequested(id) = part.default_behavior(&event, &ctx.drag_bounds()) {
-            // Check if this is our window
-            if self.window == id {
-                // Clear button reference (controls auto-dispose with window)
-                self.download_button = None;
-                // Close the window
-                ctx.close_window(self.window.take().unwrap());
-                // Signal quit
-                self.running = false;
-            }
-        }
-    }
+                // Handle default window behavior (select, drag, close)
+                if let DefaultBehaviorResult::CloseRequested(id) = part.default_behavior(&event, &ctx.drag_bounds()) {
+                    // Check if this is our window
+                    if self.window.as_ref().map(|w| w.id()) == Some(id) {
+                        self.close_window(ctx);
+                        return Command::Quit;
+                    }
+                }
 
-    fn key_down(&mut self, event: mac_toolbox_core::events::KeyEvent, ctx: &mut EventContext) {
-        // Handle Cmd+Q to quit
-        if event.modifiers().command() && (event.char_code() == b'q' || event.char_code() == b'Q') {
-            if let Some(window) = self.window.take() {
-                // Clear button reference (controls auto-dispose with window)
-                self.download_button = None;
-                // Close the window properly
-                ctx.close_window(window);
-                // Signal quit
-                self.running = false;
+                Command::None
             }
+
+            Event::KeyDown(event) => {
+                // Handle Cmd+Q to quit
+                if event.modifiers().command() && (event.char_code() == b'q' || event.char_code() == b'Q') {
+                    self.close_window(ctx);
+                    return Command::Quit;
+                }
+                Command::None
+            }
+
+            _ => Command::None,
         }
     }
 }
@@ -470,9 +473,5 @@ fn find_subsequence(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 
 #[mac_main]
 fn main() {
-    MacApp::new()
-        .init_all()
-        .init_network()
-        .expect("OpenTransport not available")
-        .run(HttpApp::new());
+    AppBuilder::new().network().run::<HttpApp>();
 }

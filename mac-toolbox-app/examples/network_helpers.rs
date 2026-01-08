@@ -5,11 +5,9 @@
 
 #![allow(dead_code)]
 
-use core::fmt::Write;
-use mac_toolbox_app::EventContext;
+use mac_toolbox_app::prelude::*;
 use mac_toolbox_core::net::SocketAddrV4;
 use mac_toolbox_core::strings::pstr;
-use mac_toolbox_core::windows::{WindowHandle, WindowId};
 
 const MAX_STATUS_LINES: usize = 20;
 
@@ -47,8 +45,9 @@ impl NetworkApp {
     /// Draw all status lines in the window.
     ///
     /// Renders text starting at position (10, 20) with 15px line spacing.
-    pub fn draw_status(&self, ctx: &mut EventContext, window: WindowId) {
-        let port = ctx.set_port(&window);
+    pub fn draw_status(&self, ctx: &mut NetCtx, window: WindowId) {
+        let mut windows = ctx.get::<WindowManager>();
+        let port = windows.set_port(&window);
         port.text_size(12);
 
         for (i, line_opt) in self.status_lines.iter().enumerate() {

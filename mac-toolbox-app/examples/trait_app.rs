@@ -1,7 +1,10 @@
 //! Application trait example - demonstrates the full event-driven API.
 //!
 //! This example shows how to implement the Application trait for a
-//! complete event-driven Mac application, similar to winit's ApplicationHandler.
+//! complete event-driven Mac application using the new manager-based framework.
+//!
+//! Build: just build-app-example trait_app
+//! Deploy: just release-app trait_app
 
 #![no_std]
 #![no_main]
@@ -13,132 +16,148 @@ use mac_toolbox_macros::mac_main;
 /// Our application state.
 struct TraitApp {
     window: Option<WindowHandle>,
-    running: bool,
     click_count: u32,
 }
 
 impl TraitApp {
-    fn new() -> Self {
-        Self {
-            window: None,
-            running: false,
-            click_count: 0,
-        }
-    }
+    fn draw_window(&self, ctx: &mut Ctx) {
+        if let Some(ref window) = self.window {
+            let content = ctx.screen_bounds().inset_by(50, 50).to_local();
+            let mut windows = ctx.get::<WindowManager>();
+            let port = windows.set_port(window);
+            port.erase_rect(&content);
+            port.frame_rect(&content.inset_by(10, 10));
 
-    fn draw_window(&self, window: &impl Window, ctx: &mut EventContext) {
-        let content = ctx.screen_bounds().inset_by(50, 50).to_local();
-        let port = ctx.set_port(window);
-        port.erase_rect(&content);
-        port.frame_rect(&content.inset_by(10, 10));
+            // Draw click counter
+            port.move_to(20, 30);
+            port.draw_string(p!("Application Trait Demo"));
+            port.move_to(20, 50);
+            port.draw_string(p!("Click in window to beep"));
+        }
     }
 }
 
 impl Application for TraitApp {
-    fn started(&mut self, ctx: &mut EventContext) {
+    fn new() -> Self {
+        Self {
+            window: None,
+            click_count: 0,
+        }
+    }
+
+    fn init(&mut self, ctx: &mut Ctx) {
         // Create our main window
         let bounds = ctx.screen_bounds().inset_by(50, 50);
-        let handle = ctx.create_window(&bounds, p!("Application Trait Demo"), true).unwrap();
-        handle.show();
-        self.running = true;
-
-        // Initial draw
-        self.draw_window(&handle, ctx);
-        self.window = Some(handle);
-    }
-
-    fn should_quit(&self) -> bool {
-        !self.running
-    }
-
-    fn mouse_down(&mut self, event: MouseEvent, ctx: &mut EventContext) {
-        let part = event.find_window();
-
-        // Check if it's a content click before handling default behavior
-        let is_content_click = matches!(part, WindowPart::Content(_));
-
-        // Handle default window behavior (select, drag, close)
-        if let DefaultBehaviorResult::CloseRequested(id) =
-            part.default_behavior(&event, &ctx.drag_bounds())
-        {
-            // Check if this is our window
-            if self.window == id {
-                ctx.close_window(self.window.take().unwrap());
-                self.running = false;
-            }
-            return;
+        let handle = ctx
+            .get::<WindowManager>()
+            .create(&bounds, p!("Application Trait Demo"), true);
+        if let Some(ref h) = handle {
+            h.show();
         }
 
-        // Handle content clicks specially
-        if is_content_click {
-            self.click_count += 1;
-
-            // Beep based on modifier state
-            if event.modifiers().shift() {
-                sys_beep(2);
-                delay(8);
-            } else if event.modifiers().option() {
-                sys_beep(3);
-                delay(8);
-            } else {
-                sys_beep(1);
-                delay(8);
-            }
-        }
+        self.window = handle;
     }
 
-    fn key_down(&mut self, event: KeyEvent, _ctx: &mut EventContext) {
-        if event.modifiers().command() {
-            match event.char_code() {
-                b'q' | b'Q' => self.running = false,
-                _ => {
+    fn update(&mut self, event: Event, ctx: &mut Ctx) -> Command {
+        match event {
+            // Window update - redraw content
+            Event::Update(id) => {
+                if self.window.as_ref().map(|w| w.id()) == Some(id) {
+                    self.draw_window(ctx);
+                }
+                Command::None
+            }
+
+            // Mouse click handling
+            Event::MouseDown(event) => {
+                let part = event.find_window();
+
+                // Check if it's a content click before handling default behavior
+                let is_content_click = matches!(part, WindowPart::Content(_));
+
+                // Handle default window behavior (select, drag, close)
+                match part.default_behavior(&event, &ctx.drag_bounds()) {
+                    DefaultBehaviorResult::CloseRequested(id) => {
+                        // Check if this is our window
+                        if self.window.as_ref().map(|w| w.id()) == Some(id) {
+                            if let Some(w) = self.window.take() {
+                                ctx.get::<WindowManager>().close(w);
+                            }
+                            return Command::Quit;
+                        }
+                    }
+                    DefaultBehaviorResult::None => {}
+                }
+
+                // Handle content clicks specially
+                if is_content_click {
+                    self.click_count += 1;
+
+                    // Beep based on modifier state
+                    if event.modifiers().shift() {
+                        sys_beep(2);
+                        delay(8);
+                    } else if event.modifiers().option() {
+                        sys_beep(3);
+                        delay(8);
+                    } else {
+                        sys_beep(1);
+                        delay(8);
+                    }
+                }
+                Command::None
+            }
+
+            // Keyboard handling
+            Event::KeyDown(event) => {
+                if event.modifiers().command() {
+                    match event.char_code() {
+                        b'q' | b'Q' => return Command::Quit,
+                        _ => {
+                            sys_beep(1);
+                            delay(8);
+                        }
+                    }
+                } else if event.is_escape() {
+                    return Command::Quit;
+                } else if event.is_printable() {
                     sys_beep(1);
                     delay(8);
                 }
+                Command::None
             }
-        } else if event.is_escape() {
-            self.running = false;
-        } else if event.is_printable() {
-            sys_beep(1);
-            delay(8);
+
+            // Window activation
+            Event::Activate(event) => {
+                if event.is_activating() {
+                    // Window becoming active - could show cursor, enable menus
+                } else {
+                    // Window becoming inactive - could hide cursor
+                }
+                Command::None
+            }
+
+            // Application suspend/resume
+            Event::Suspend => {
+                // App going to background
+                Command::None
+            }
+
+            Event::Resume(_event) => {
+                // App coming to foreground
+                Command::None
+            }
+
+            _ => Command::None,
         }
     }
 
-    fn update(&mut self, id: WindowId, ctx: &mut EventContext) {
-        // Match the WindowId to our stored handle for redrawing
-        if self.window == id {
-            self.draw_window(&id, ctx);
-        }
-    }
-
-    fn activate(&mut self, event: ActivateEvent, _ctx: &mut EventContext) {
-        if event.is_activating() {
-            // Window becoming active - could show cursor, enable menus
-        } else {
-            // Window becoming inactive - could hide cursor
-        }
-    }
-
-    fn suspend(&mut self, _ctx: &mut EventContext) {
-        // App going to background
-    }
-
-    fn resume(&mut self, _event: mac_toolbox_core::events::ResumeEvent, _ctx: &mut EventContext) {
-        // App coming to foreground
-    }
-
-    fn idle(&mut self, _ctx: &mut EventContext) {
+    fn idle(&mut self, _ctx: &mut Ctx) {
         // Could blink cursor here for text editing apps
-    }
-
-    fn sleep_time(&self, _ctx: &EventContext) -> u32 {
-        // Use default of 1 tick for responsive apps
-        1
     }
 }
 
 #[mac_main]
 fn main() {
-    // Initialize and run
-    MacApp::new().init_all().run(TraitApp::new());
+    AppBuilder::new().standard().run::<TraitApp>();
 }

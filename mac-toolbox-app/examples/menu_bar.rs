@@ -6,7 +6,7 @@
 //! 3. Handle menu selection with compile-time guaranteed exhaustiveness
 //! 4. Display an About dialog using `#[modal_dialog_rsrc]`
 //!
-//! Build: just build-example menu_bar
+//! Build: just build-app-example menu_bar
 //! Deploy: just release menu_bar
 
 #![no_std]
@@ -73,7 +73,7 @@ pub enum EditMenu {
 ///
 /// The `#[menu_bar_rsrc]` macro generates:
 /// - `FromRawMenuSelection` impl for converting raw selections
-/// - `setup_menu_bar()` function to load and install all menus
+/// - `MenuBarSetup` impl for use with `ctx.setup_menu_bar::<MenuSelection>()`
 #[menu_bar_rsrc]
 pub enum MenuSelection {
     Apple(AppleMenu),
@@ -118,81 +118,28 @@ enum AboutDialog {
 
 struct MenuApp {
     window: Option<WindowHandle>,
-    running: bool,
 }
 
 impl MenuApp {
-    fn new() -> Self {
-        Self {
-            window: None,
-            running: false,
+    fn draw_window(&self, ctx: &mut Ctx) {
+        if let Some(ref window) = self.window {
+            let content = ctx.screen_bounds().inset_by(50, 50).to_local();
+            let mut windows = ctx.get::<WindowManager>();
+            let port = windows.set_port(window);
+            port.erase_rect(&content);
+
+            // Draw a simple frame
+            port.frame_rect(&content.inset_by(10, 10));
         }
     }
 
-    fn draw_window(&self, window: &impl Window, ctx: &mut EventContext) {
-        let content = ctx.screen_bounds().inset_by(50, 50).to_local();
-        let port = ctx.set_port(window);
-        port.erase_rect(&content);
-
-        // Draw a simple frame
-        port.frame_rect(&content.inset_by(10, 10));
-    }
-}
-
-// ============================================================================
-// Application Trait Implementation
-// ============================================================================
-
-impl Application<MenuSelection> for MenuApp {
-    fn started(&mut self, ctx: &mut EventContext) {
-        // Menus are set up during MacApp::init_menus_with::<MenuSelection>()
-
-        // Create our main window
-        let bounds = ctx.screen_bounds().inset_by(50, 50);
-        let handle = ctx.create_window(&bounds, p!("Menu Bar Demo"), true).unwrap();
-        handle.show();
-        self.running = true;
-
-        // Initial draw
-        self.draw_window(&handle, ctx);
-        self.window = Some(handle);
-    }
-
-    fn should_quit(&self) -> bool {
-        !self.running
-    }
-
-    fn mouse_down(&mut self, event: MouseEvent, ctx: &mut EventContext) {
-        // Menu bar clicks are handled automatically by the event loop and
-        // dispatched to menu_command(). This only receives non-menu clicks.
-        let part = event.find_window();
-
-        // Handle standard window behaviors: dragging, close box, etc.
-        match part.default_behavior(&event, &ctx.drag_bounds()) {
-            DefaultBehaviorResult::CloseRequested(id) => {
-                // Check if it's our window
-                if self.window == id {
-                    ctx.close_window(self.window.take().unwrap());
-                    self.running = false;
-                }
-            }
-            DefaultBehaviorResult::None => {
-                // Handle content clicks or other cases here if needed
-            }
-        }
-    }
-
-    /// Called by the event loop when a menu item is selected.
-    ///
-    /// The typed `MenuSelection` enum enables exhaustive pattern matching -
-    /// the compiler will error if any menu item is not handled.
-    fn menu_command(&mut self, sel: MenuSelection, ctx: &mut EventContext) {
+    fn handle_menu(&mut self, sel: MenuSelection, ctx: &mut Ctx) -> Command {
         match sel {
             // Apple menu
             MenuSelection::Apple(item) => match item {
                 AppleMenu::About => {
                     // Show the about dialog with typed result
-                    match ctx.modal_dialog::<AboutDialog>() {
+                    match ctx.get::<DialogManager>().modal::<AboutDialog>() {
                         Some(AboutDialog::Ok) => {
                             // User clicked OK - dialog dismissed
                         }
@@ -200,53 +147,123 @@ impl Application<MenuSelection> for MenuApp {
                             // Dialog failed to load
                         }
                     }
+                    Command::None
                 }
                 AppleMenu::_DAs => {
                     // Desk Accessories would be handled here on older systems
+                    Command::None
                 }
             },
 
             // File menu - every item must be handled!
             MenuSelection::File(item) => match item {
-                FileMenu::New => sys_beep(2),
-                FileMenu::Open => sys_beep(3),
-                FileMenu::Close => sys_beep(1),
-                FileMenu::Quit => self.running = false,
+                FileMenu::New => {
+                    sys_beep(2);
+                    Command::None
+                }
+                FileMenu::Open => {
+                    sys_beep(3);
+                    Command::None
+                }
+                FileMenu::Close => {
+                    sys_beep(1);
+                    Command::None
+                }
+                FileMenu::Quit => Command::Quit,
             },
 
             // Edit menu - every item must be handled!
-            MenuSelection::Edit(item) => match item {
-                EditMenu::Undo => sys_beep(1),
-                EditMenu::Cut => sys_beep(1),
-                EditMenu::Copy => sys_beep(1),
-                EditMenu::Paste => sys_beep(1),
-                EditMenu::Clear => sys_beep(1),
-                EditMenu::SelectAll => sys_beep(1),
-            },
+            MenuSelection::Edit(item) => {
+                match item {
+                    EditMenu::Undo => sys_beep(1),
+                    EditMenu::Cut => sys_beep(1),
+                    EditMenu::Copy => sys_beep(1),
+                    EditMenu::Paste => sys_beep(1),
+                    EditMenu::Clear => sys_beep(1),
+                    EditMenu::SelectAll => sys_beep(1),
+                }
+                Command::None
+            }
         }
     }
+}
 
-    fn key_down(&mut self, event: KeyEvent, _ctx: &mut EventContext) {
-        // Escape to quit
-        if event.is_escape() {
-            self.running = false;
+// ============================================================================
+// Application Trait Implementation
+// ============================================================================
+
+impl Application for MenuApp {
+    fn new() -> Self {
+        Self { window: None }
+    }
+
+    fn init(&mut self, ctx: &mut Ctx) {
+        // Set up the menu bar using the Menus subsystem
+        ctx.get::<MenuManager>().setup::<MenuSelection>();
+
+        // Create our main window using the Windows subsystem
+        let bounds = ctx.screen_bounds().inset_by(50, 50);
+        let handle = ctx
+            .get::<WindowManager>()
+            .create(&bounds, p!("Menu Bar Demo"), true);
+        if let Some(ref h) = handle {
+            h.show();
         }
+
+        self.window = handle;
     }
 
-    fn update(&mut self, id: WindowId, ctx: &mut EventContext) {
-        // Match by id to find our stored handle
-        if self.window == id {
-            self.draw_window(&id, ctx);
+    fn update(&mut self, event: Event, ctx: &mut Ctx) -> Command {
+        match event {
+            // Menu selection - convert to typed enum for exhaustive matching
+            Event::MenuSelect(raw) => {
+                if let Some(sel) = raw.as_menu::<MenuSelection>() {
+                    return self.handle_menu(sel, ctx);
+                }
+                Command::None
+            }
+
+            // Window update - redraw content
+            Event::Update(id) => {
+                if self.window.as_ref().map(|w| w.id()) == Some(id) {
+                    self.draw_window(ctx);
+                }
+                Command::None
+            }
+
+            // Mouse click handling
+            Event::MouseDown(event) => {
+                let part = event.find_window();
+
+                // Handle standard window behaviors: dragging, close box, etc.
+                match part.default_behavior(&event, &ctx.drag_bounds()) {
+                    DefaultBehaviorResult::CloseRequested(id) => {
+                        // Check if it's our window
+                        if self.window.as_ref().map(|w| w.id()) == Some(id) {
+                            if let Some(w) = self.window.take() {
+                                ctx.get::<WindowManager>().close(w);
+                            }
+                            return Command::Quit;
+                        }
+                    }
+                    DefaultBehaviorResult::None => {
+                        // Handle content clicks or other cases here if needed
+                    }
+                }
+                Command::None
+            }
+
+            // Keyboard handling
+            Event::KeyDown(event) => {
+                // Escape to quit
+                if event.is_escape() {
+                    return Command::Quit;
+                }
+                Command::None
+            }
+
+            _ => Command::None,
         }
-    }
-
-    fn idle(&mut self, _ctx: &mut EventContext) {
-        // Could blink cursor here for text editing apps
-    }
-
-    fn sleep_time(&self, _ctx: &EventContext) -> u32 {
-        // Use default of 1 tick for responsive apps
-        1
     }
 }
 
@@ -256,12 +273,5 @@ impl Application<MenuSelection> for MenuApp {
 
 #[mac_main]
 fn main() {
-    MacApp::new()
-        .init_fonts()
-        .init_windows()
-        .init_menus_with::<MenuSelection>()
-        .init_textedit()
-        .init_dialogs()
-        .init_cursor()
-        .run(MenuApp::new());
+    AppBuilder::new().standard().run::<MenuApp>();
 }

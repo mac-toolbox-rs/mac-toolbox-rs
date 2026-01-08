@@ -1,0 +1,101 @@
+//! Event loop with zero-cost dispatch.
+//!
+//! This module provides the main event loop that dispatches events to
+//! the [`Application`] trait implementation.
+
+use super::{Application, Command, Event, RawMenuSelection};
+use crate::manager::{AppContext, AppContextBase, ManagerSet, OpenTransport};
+use mac_toolbox_core::events::{event_mask, wait_next_event, EventRecord, WindowPart};
+use mac_toolbox_core::processes::exit_to_shell;
+use mac_toolbox_core::sys;
+
+/// Run the application event loop.
+///
+/// This is the main entry point for applications using the new manager-based
+/// framework. It:
+///
+/// 1. Calls [`Application::new`] to create the application instance
+/// 2. Runs the event loop, dispatching events to [`Application::update`]
+/// 3. Handles menu bar clicks automatically (if MenuManager is installed)
+/// 4. Calls [`Application::exit`] for application cleanup on quit
+/// 5. Shuts down OpenTransport cleanly (if networking is installed)
+/// 6. Calls `exit_to_shell()` when the application quits
+///
+/// # Arguments
+///
+/// * `app` - The application instance
+/// * `ctx` - The application context
+/// * `has_menus` - Whether the MenuManager is installed (compile-time constant)
+pub fn run_app<M: ManagerSet, A: Application<M>>(mut app: A, mut ctx: AppContext<M>, has_menus: bool) -> ! {
+    let mut raw_event = EventRecord::new();
+
+    loop {
+        wait_next_event(event_mask::EVERY_EVENT, &mut raw_event, 1);
+
+        // Convert raw event to our extended Event enum
+        let event = parse_event(&raw_event, has_menus, &mut ctx.base);
+
+        let cmd = match event {
+            Event::Null => {
+                app.idle(&mut ctx);
+                Command::None
+            }
+            Event::Update(id) => {
+                // Automatically handle begin_update/end_update
+                id.begin_update();
+                let cmd = app.update(event, &mut ctx);
+                id.end_update();
+                cmd
+            }
+            event => app.update(event, &mut ctx),
+        };
+
+        if let Command::Quit = cmd {
+            break;
+        }
+    }
+
+    // Give the application a chance to clean up (close connections, save state, etc.)
+    app.exit(&mut ctx);
+
+    // Shut down OpenTransport if it was initialized
+    OpenTransport::shutdown();
+
+    exit_to_shell()
+}
+
+/// Parse raw event, handling menu bar clicks specially.
+fn parse_event(raw: &EventRecord, has_menus: bool, ctx: &mut AppContextBase) -> Event {
+    let core_event = raw.parse();
+
+    // Intercept menu bar clicks when MenuManager is installed
+    if has_menus {
+        if let mac_toolbox_core::events::Event::MouseDown(e) = &core_event {
+            if let WindowPart::MenuBar = e.find_window() {
+                let result = unsafe { sys::MenuSelect(e.location().to_sys()) };
+                unsafe { sys::HiliteMenu(0) };
+                if result != 0 {
+                    return Event::MenuSelect(RawMenuSelection {
+                        menu_id: (result >> 16) as i16,
+                        item: (result & 0xFFFF) as i16,
+                    });
+                }
+                return Event::Null; // Menu cancelled
+            }
+        }
+    }
+
+    // Handle suspend/resume to track background state
+    match &core_event {
+        mac_toolbox_core::events::Event::Suspend => {
+            ctx.in_background = true;
+        }
+        mac_toolbox_core::events::Event::Resume(_) => {
+            ctx.in_background = false;
+        }
+        _ => {}
+    }
+
+    // Convert core::Event to our extended Event
+    Event::from_core(core_event)
+}

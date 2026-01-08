@@ -25,12 +25,3 @@ mac-toolbox-macros = { path = "../mac-toolbox-macros" }
 
 [[example]]
 name = "menu_bar"
-
-[[example]]
-name = "trait_app"
-
-[[example]]
-name = "rich_text"
-
-[[example]]
-name = "all_resources"

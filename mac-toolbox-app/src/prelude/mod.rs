@@ -8,12 +8,32 @@
 //! ```rust,ignore
 //! use mac_toolbox_app::prelude::*;
 //!
-//! struct MyApp { ... }
+//! struct MyApp { window: Option<WindowHandle> }
 //!
-//! impl Application<MyMenu> for MyApp {
-//!     fn started(&mut self, ctx: &mut EventContext) {
-//!         // All common types are available
+//! impl Application for MyApp {
+//!     fn new() -> Self {
+//!         // Create struct with initial values (no context access)
+//!         MyApp { window: None }
 //!     }
+//!
+//!     fn init(&mut self, ctx: &mut Ctx) {
+//!         // Initialize with context access
+//!         let bounds = ctx.screen_bounds().inset_by(50, 50);
+//!         self.window = ctx.get::<WindowManager>().create(&bounds, p!("My App"), true);
+//!     }
+//!
+//!     fn update(&mut self, event: Event, ctx: &mut Ctx) -> Command {
+//!         match event {
+//!             Event::MenuSelect(raw) => { /* handle menu */ }
+//!             _ => {}
+//!         }
+//!         Command::None
+//!     }
+//! }
+//!
+//! #[mac_main]
+//! fn main() {
+//!     AppBuilder::new().standard().run::<MyApp>();
 //! }
 //! ```
 //!
@@ -21,12 +41,23 @@
 //!
 //! ## Framework Types
 //!
-//! - [`MacApp`], [`Application`], [`EventContext`], [`ControlFlow`]
-//! - State markers: [`Ready`], [`WithWindows`], etc.
+//! - [`AppBuilder`] - Application builder with manager tracking
+//! - [`Application`] - Application trait with single update() method
+//! - [`AppContext`] - Runtime context for system services
+//! - [`Command`] - Return type from event handlers
+//! - [`Event`] - Extended event enum with menu selections
+//! - [`RawMenuSelection`] - Raw menu selection data
 //!
-//! ## Event Types
+//! ## Manager Types
 //!
-//! - [`Event`], [`MouseEvent`], [`KeyEvent`], [`ActivateEvent`]
+//! - Core: [`QuickDraw`], [`FontManager`], [`WindowManager`], [`MenuManager`],
+//!         [`TextEdit`], [`DialogManager`], [`CursorManager`]
+//! - Optional: [`OpenTransport`]
+//! - Groups: [`StandardManagers`], [`NetworkManagers`], [`MinimalManagers`]
+//!
+//! ## Event Types (from core)
+//!
+//! - [`MouseEvent`], [`KeyEvent`], [`ActivateEvent`]
 //! - [`WindowPart`], [`DefaultBehaviorResult`]
 //!
 //! ## Core Types (from `mac_toolbox_core::prelude`)
@@ -42,13 +73,49 @@
 pub use mac_toolbox_core::prelude::*;
 
 // Re-export framework types
-pub use crate::app::{
-    Application, ControlFlow, EventContext, MacApp, Ready, WindowsInitialized, WithDialogs,
-    WithFonts, WithMenus, WithQuickDraw, WithTextEdit, WithWindows,
+pub use crate::builder::AppBuilder;
+pub use crate::context::AppContext;
+pub use crate::runtime::{
+    Application, Command, Event, FromRawMenuSelection, RawMenuSelection, RawMenuSelectionExt,
 };
 
-// Re-export event types
-pub use crate::events::{
-    ActivateEvent, DefaultBehaviorResult, DiskEvent, Event, HighLevelEvent, KeyEvent, Modifiers,
+// Re-export manager types
+pub use crate::manager::{
+    Contains, CursorManager, DialogManager, FontManager, HasManager, HasSubsystem, Manager,
+    ManagerSet, MenuManager, MinimalManagers, NetworkManagers, OpenTransport, QuickDraw,
+    StandardManagers, TextEdit, WindowManager,
+};
+
+// Re-export subsystem types
+pub use crate::context::{Dialogs, Menus, Network, Text, Windows};
+
+// Convenient type aliases for common AppContext configurations
+/// Standard application context (most common).
+///
+/// Use this with `Application` trait implementations:
+/// ```rust,ignore
+/// impl Application for MyApp {
+///     fn new() -> Self { ... }
+///     fn init(&mut self, ctx: &mut Ctx) { ... }
+///     fn update(&mut self, event: Event, ctx: &mut Ctx) -> Command { ... }
+/// }
+/// ```
+pub type Ctx = AppContext<StandardManagers>;
+
+/// Networking application context.
+///
+/// Use this when your app needs OpenTransport networking:
+/// ```rust,ignore
+/// impl Application<NetworkManagers> for MyApp {
+///     fn new() -> Self { ... }
+///     fn init(&mut self, ctx: &mut NetCtx) { ... }
+///     fn update(&mut self, event: Event, ctx: &mut NetCtx) -> Command { ... }
+/// }
+/// ```
+pub type NetCtx = AppContext<NetworkManagers>;
+
+// Re-export event types from core (these are wrapped in our extended Event enum)
+pub use mac_toolbox_core::events::{
+    ActivateEvent, DefaultBehaviorResult, DiskEvent, HighLevelEvent, KeyEvent, Modifiers,
     MouseEvent, MouseMovedEvent, ResumeEvent, WindowPart,
 };

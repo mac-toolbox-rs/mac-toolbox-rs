@@ -20,12 +20,9 @@
 #![no_std]
 #![no_main]
 
-use mac_toolbox_app::{Application, EventContext, MacApp};
+use mac_toolbox_app::prelude::*;
 use mac_toolbox_core::net::{Ipv4Addr, SocketAddrV4, TcpStream};
-use mac_toolbox_core::p;
-use mac_toolbox_core::sound::sys_beep;
 use mac_toolbox_core::strings::pstr;
-use mac_toolbox_core::windows::{WindowHandle, WindowId};
 use mac_toolbox_macros::mac_main;
 
 const MAX_MESSAGES: usize = 12;
@@ -42,26 +39,10 @@ struct TcpChatApp {
     input_len: usize,
     recv_buffer: [u8; RECV_BUF_SIZE],
     recv_len: usize,
-    running: bool,
     status_msg: &'static pstr,
 }
 
 impl TcpChatApp {
-    fn new() -> Self {
-        Self {
-            window: None,
-            stream: None,
-            messages: [None; MAX_MESSAGES],
-            message_count: 0,
-            input_buffer: [0; MAX_INPUT_LEN],
-            input_len: 0,
-            recv_buffer: [0; RECV_BUF_SIZE],
-            recv_len: 0,
-            running: true,
-            status_msg: p!("Connecting to 10.0.2.2:8081..."),
-        }
-    }
-
     fn add_message(&mut self, msg: &'static pstr) {
         // Scroll messages if full
         if self.message_count >= MAX_MESSAGES {
@@ -184,146 +165,168 @@ impl TcpChatApp {
             }
         }
     }
+
+    fn close_window(&mut self, ctx: &mut NetCtx) {
+        if let Some(window) = self.window.take() {
+            ctx.get::<WindowManager>().close(window);
+        }
+    }
 }
 
-impl Application for TcpChatApp {
-    fn started(&mut self, ctx: &mut EventContext) {
+impl Application<NetworkManagers> for TcpChatApp {
+    fn new() -> Self {
+        Self {
+            window: None,
+            stream: None,
+            messages: [None; MAX_MESSAGES],
+            message_count: 0,
+            input_buffer: [0; MAX_INPUT_LEN],
+            input_len: 0,
+            recv_buffer: [0; RECV_BUF_SIZE],
+            recv_len: 0,
+            status_msg: p!("Connecting..."),
+        }
+    }
+
+    fn init(&mut self, ctx: &mut NetCtx) {
         // Create window
         let bounds = ctx.screen_bounds().inset_by(50, 50);
-        self.window = ctx.create_window(&bounds, p!("TCP Chat"), true);
+        let window = ctx.get::<WindowManager>().create(&bounds, p!("TCP Chat"), true);
 
-        if let Some(ref window) = self.window {
+        if let Some(ref window) = window {
             window.show();
 
             // Initial draw
-            let port = ctx.set_port(&window.id());
+            let mut windows = ctx.get::<WindowManager>();
+            let port = windows.set_port(&window.id());
             port.erase_rect(&bounds.to_local());
         }
+
+        self.window = window;
 
         // Connect to server (10.0.2.2:8081 - host address in SheepShaver)
         let server_addr = SocketAddrV4::new(Ipv4Addr::new(10, 0, 2, 2), 8081);
 
-        match ctx.tcp_connect(server_addr) {
+        match ctx.get::<OpenTransport>().tcp_connect(server_addr) {
             Ok(stream) => {
-                self.status_msg = p!("Connected! Type and press Enter to send.");
                 sys_beep(20);
 
                 // Set non-blocking for idle polling
                 stream.set_non_blocking(true);
                 self.stream = Some(stream);
+                self.status_msg = p!("Connected! Type and press Enter to send.");
             }
             Err(_) => {
-                self.status_msg = p!("ERROR: Connection failed");
                 sys_beep(30);
+                self.status_msg = p!("ERROR: Connection failed");
             }
+        };
+    }
+
+    fn update(&mut self, event: Event, ctx: &mut NetCtx) -> Command {
+        match event {
+            Event::Update(id) => {
+                // Safety check: only update if window still exists
+                if self.window.is_none() || self.window.as_ref().map(|w| w.id()) != Some(id) {
+                    return Command::None;
+                }
+
+                let bounds = ctx.screen_bounds().inset_by(50, 50).to_local();
+                let mut windows = ctx.get::<WindowManager>();
+                let port = windows.set_port(&id);
+                port.erase_rect(&bounds);
+
+                port.text_size(12);
+
+                // Draw status message at top
+                port.move_to(10, 20);
+                port.draw_string(self.status_msg);
+
+                // Draw message history
+                let mut y = 50;
+                for msg_opt in &self.messages {
+                    if let Some(msg) = msg_opt {
+                        port.move_to(10, y);
+                        port.draw_string(msg);
+                        y += 15;
+                    }
+                }
+
+                // Draw input prompt and current input
+                let y = bounds.bottom() - 30;
+                port.move_to(10, y);
+                port.draw_string(p!("> "));
+
+                // Draw input buffer as Pascal string
+                let input_str = make_pstr_from_slice(&self.input_buffer[..self.input_len]);
+                port.draw_string(input_str);
+
+                // Draw cursor (simple underscore)
+                port.draw_string(p!("_"));
+
+                Command::None
+            }
+
+            Event::KeyDown(event) => {
+                let char_code = event.char_code();
+
+                // Handle Cmd+Q to quit
+                if event.modifiers().command() && (char_code == b'q' || char_code == b'Q') {
+                    self.close_window(ctx);
+                    return Command::Quit;
+                }
+
+                match char_code {
+                    b'\r' => {
+                        // Enter - send input
+                        self.send_input();
+                    }
+                    0x08 | 0x7F => {
+                        // Backspace or Delete - remove last character
+                        if self.input_len > 0 {
+                            self.input_len -= 1;
+                        }
+                    }
+                    c if c >= 0x20 && c < 0x7F => {
+                        // Printable ASCII - add to input buffer
+                        if self.input_len < MAX_INPUT_LEN {
+                            self.input_buffer[self.input_len] = c;
+                            self.input_len += 1;
+                        }
+                    }
+                    _ => {
+                        // Ignore other keys
+                    }
+                }
+
+                // Window updates happen automatically via the event loop
+                Command::None
+            }
+
+            Event::MouseDown(event) => {
+                let part = event.find_window();
+
+                // Handle default window behavior (select, drag, close)
+                if let DefaultBehaviorResult::CloseRequested(id) = part.default_behavior(&event, &ctx.drag_bounds()) {
+                    // Check if this is our window
+                    if self.window.as_ref().map(|w| w.id()) == Some(id) {
+                        self.close_window(ctx);
+                        return Command::Quit;
+                    }
+                }
+
+                Command::None
+            }
+
+            _ => Command::None,
         }
     }
 
-    fn idle(&mut self, _ctx: &mut EventContext) {
+    fn idle(&mut self, _ctx: &mut NetCtx) {
         // Poll for incoming data
         self.poll_for_data();
 
         // Note: Window updates happen automatically via the event loop
-    }
-
-    fn update(&mut self, id: WindowId, ctx: &mut EventContext) {
-        // Safety check: only update if window still exists
-        if self.window.is_none() || self.window != id {
-            return;
-        }
-
-        let bounds = ctx.screen_bounds().inset_by(50, 50).to_local();
-        let port = ctx.set_port(&id);
-        port.erase_rect(&bounds);
-
-        port.text_size(12);
-
-        // Draw status message at top
-        port.move_to(10, 20);
-        port.draw_string(self.status_msg);
-
-        // Draw message history
-        let mut y = 50;
-        for msg_opt in &self.messages {
-            if let Some(msg) = msg_opt {
-                port.move_to(10, y);
-                port.draw_string(msg);
-                y += 15;
-            }
-        }
-
-        // Draw input prompt and current input
-        y = bounds.bottom() - 30;
-        port.move_to(10, y);
-        port.draw_string(p!("> "));
-
-        // Draw input buffer as Pascal string
-        let input_str = make_pstr_from_slice(&self.input_buffer[..self.input_len]);
-        port.draw_string(input_str);
-
-        // Draw cursor (simple underscore)
-        port.draw_string(p!("_"));
-    }
-
-    fn should_quit(&self) -> bool {
-        !self.running
-    }
-
-    fn key_down(&mut self, event: mac_toolbox_core::events::KeyEvent, ctx: &mut EventContext) {
-        let char_code = event.char_code();
-
-        // Handle Cmd+Q to quit
-        if event.modifiers().command() && (char_code == b'q' || char_code == b'Q') {
-            if let Some(window) = self.window.take() {
-                // Close the window properly
-                ctx.close_window(window);
-                // Signal quit
-                self.running = false;
-            }
-            return;
-        }
-
-        match char_code {
-            b'\r' => {
-                // Enter - send input
-                self.send_input();
-            }
-            0x08 | 0x7F => {
-                // Backspace or Delete - remove last character
-                if self.input_len > 0 {
-                    self.input_len -= 1;
-                }
-            }
-            c if c >= 0x20 && c < 0x7F => {
-                // Printable ASCII - add to input buffer
-                if self.input_len < MAX_INPUT_LEN {
-                    self.input_buffer[self.input_len] = c;
-                    self.input_len += 1;
-                }
-            }
-            _ => {
-                // Ignore other keys
-            }
-        }
-
-        // Window updates happen automatically via the event loop
-    }
-
-    fn mouse_down(&mut self, event: mac_toolbox_core::events::MouseEvent, ctx: &mut EventContext) {
-        use mac_toolbox_core::events::DefaultBehaviorResult;
-
-        let part = event.find_window();
-
-        // Handle default window behavior (select, drag, close)
-        if let DefaultBehaviorResult::CloseRequested(id) = part.default_behavior(&event, &ctx.drag_bounds()) {
-            // Check if this is our window
-            if self.window == id {
-                // Close the window
-                ctx.close_window(self.window.take().unwrap());
-                // Signal quit
-                self.running = false;
-            }
-        }
     }
 }
 
@@ -376,9 +379,5 @@ fn make_pstr_from_slice(bytes: &[u8]) -> &'static pstr {
 
 #[mac_main]
 fn main() {
-    MacApp::new()
-        .init_all()
-        .init_network()
-        .expect("OpenTransport not available")
-        .run(TcpChatApp::new());
+    AppBuilder::new().network().run::<TcpChatApp>();
 }

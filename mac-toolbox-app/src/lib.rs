@@ -2,87 +2,112 @@
 //!
 //! This crate provides a high-level, trait-based framework for building
 //! Classic Mac OS applications in Rust. It builds on `mac_toolbox_core`
-//! to provide typestate-safe initialization and an event-driven application model.
-//!
-//! # Features
-//!
-//! - **Typestate initialization**: The [`MacApp`] type ensures Toolbox managers
-//!   are initialized in the correct order at compile time
-//! - **Trait-based events**: Implement the [`Application`] trait to handle events
-//!   with strongly-typed handlers
-//! - **Safe window management**: Create and manage windows with RAII handles
-//! - **Menu integration**: Derive `#[menu_bar]` to get type-safe menu selections
+//! to provide compile-time safe initialization and an event-driven application model.
 //!
 //! # Quick Start
 //!
 //! ```rust,ignore
 //! use mac_toolbox_app::prelude::*;
+//! use mac_toolbox_macros::mac_main;
 //!
 //! struct MyApp {
-//!     main_window: Option<WindowHandle>,
+//!     window: Option<WindowHandle>,
 //! }
 //!
-//! impl Application<MyMenu> for MyApp {
-//!     fn started(&mut self, ctx: &mut EventContext) {
-//!         self.main_window = ctx.create_window(...);
+//! impl Application for MyApp {
+//!     fn new(ctx: &AppContext) -> Self {
+//!         let bounds = ctx.screen_bounds().inset_by(50, 50);
+//!         let window = ctx.create_window(&bounds, p!("My App"), true);
+//!         if let Some(ref w) = window {
+//!             w.show();
+//!         }
+//!         MyApp { window }
 //!     }
 //!
-//!     fn mouse_down(&mut self, event: MouseEvent, ctx: &mut EventContext) {
-//!         // Handle mouse clicks
-//!     }
-//!
-//!     fn menu_command(&mut self, selection: MyMenu, ctx: &mut EventContext) {
-//!         match selection {
-//!             MyMenu::File(FileMenu::Quit) => ctx.quit(),
-//!             _ => {}
+//!     fn update(&mut self, event: Event, ctx: &mut AppContext) -> Command {
+//!         match event {
+//!             Event::MenuSelect(raw) => {
+//!                 if let Some(sel) = raw.as_menu::<MenuSelection>() {
+//!                     match sel {
+//!                         MenuSelection::File(FileMenu::Quit) => return Command::Quit,
+//!                         _ => {}
+//!                     }
+//!                 }
+//!                 Command::None
+//!             }
+//!             _ => Command::None,
 //!         }
 //!     }
 //! }
 //!
+//! #[mac_main]
 //! fn main() {
-//!     MacApp::new().init_all().run(MyApp { main_window: None });
+//!     AppBuilder::new()
+//!         .standard()
+//!         .run::<MyApp>();
 //! }
+//! ```
+//!
+//! # Manager System
+//!
+//! The manager system provides zero-cost compile-time verification that
+//! Toolbox managers are initialized in the correct order:
+//!
+//! - [`manager::QuickDraw`] - Graphics subsystem (no dependencies)
+//! - [`manager::FontManager`] - Font handling (requires QuickDraw)
+//! - [`manager::WindowManager`] - Window handling (requires FontManager)
+//! - [`manager::MenuManager`] - Menu bar and menus (requires WindowManager)
+//! - [`manager::TextEdit`] - Text editing (requires MenuManager)
+//! - [`manager::DialogManager`] - Dialogs and alerts (requires TextEdit)
+//! - [`manager::CursorManager`] - Cursor handling (requires DialogManager)
+//! - [`manager::OpenTransport`] - Networking (requires CursorManager)
+//!
+//! # Convenience Methods
+//!
+//! Use convenience methods to initialize common manager combinations:
+//!
+//! ```rust,ignore
+//! // All standard managers
+//! AppBuilder::new().standard().run::<MyApp>();
+//!
+//! // Standard + networking
+//! AppBuilder::new().network().run::<MyApp>();
+//!
+//! // Minimal (QuickDraw + FontManager + WindowManager)
+//! AppBuilder::new().minimal().run::<MyApp>();
 //! ```
 //!
 //! # Crate Organization
 //!
-//! - [`app`]: Main application types ([`MacApp`], [`Application`], [`EventContext`])
+//! - [`manager`]: Zero-cost manager types for Toolbox subsystems
+//! - [`builder`]: Application builder with compile-time manager tracking
+//! - [`runtime`]: Application trait, events, and commands
+//! - [`context`]: Manager-gated application context
 //! - [`events`]: Re-exports event types from `mac_toolbox_core`
-//! - [`prelude`]: Convenient re-exports for `use mac_toolbox_app::prelude::*`
-//!
-//! # Relationship to `mac_toolbox_core`
-//!
-//! This crate depends on `mac_toolbox_core` and re-exports it for convenience.
-//! If you need lower-level access to Toolbox functions, you can use the core
-//! crate directly:
-//!
-//! ```rust,ignore
-//! use mac_toolbox_core::init::{init_graf, init_fonts, init_windows};
-//! use mac_toolbox_core::events::{EventRecord, wait_next_event};
-//!
-//! // Manual event loop without the Application trait
-//! init_graf();
-//! init_fonts();
-//! init_windows();
-//!
-//! let mut event = EventRecord::new();
-//! loop {
-//!     wait_next_event(0xFFFF, &mut event, 1);
-//!     // Handle events manually...
-//! }
-//! ```
+//! - [`prelude`]: Convenient re-exports
 
 #![no_std]
 
-pub mod app;
+// API modules
+pub mod builder;
+pub mod context;
+pub mod manager;
+pub mod runtime;
+
+// Utility modules
 pub mod events;
 pub mod prelude;
 
 // Re-export core crate for convenience
 pub use mac_toolbox_core as core;
 
-// Re-export main types at crate root
-pub use app::{
-    Application, ControlFlow, EventContext, MacApp, Ready, WindowsInitialized, WithDialogs,
-    WithFonts, WithMenus, WithNetwork, WithQuickDraw, WithTextEdit, WithWindows,
+// Re-export API at crate root
+pub use builder::AppBuilder;
+pub use context::{AppContext, Dialogs, Menus, Network, Text, Windows};
+pub use manager::{
+    CursorManager, DialogManager, FontManager, HasSubsystem, MenuManager, NetworkManagers,
+    OpenTransport, QuickDraw, StandardManagers, TextEdit, WindowManager,
+};
+pub use runtime::{
+    Application, Command, Event, FromRawMenuSelection, RawMenuSelection, RawMenuSelectionExt,
 };

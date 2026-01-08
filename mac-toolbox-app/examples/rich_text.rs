@@ -6,13 +6,18 @@
 //! 3. Clipboard shortcuts (Cmd+X, Cmd+C, Cmd+V, Cmd+A)
 //! 4. Style toggling and continuous style checking
 //!
-//! Build: just build-example rich_text
-//! Deploy: just release rich_text
+//! Build: just build-app-example rich_text
+//! Deploy: just release-app rich_text
 
 #![no_std]
 #![no_main]
 
 use mac_toolbox_app::prelude::*;
+use mac_toolbox_core::quickdraw::{
+    cursor_id, get_cursor, set_arrow_cursor, set_cursor, CursorHandle, RGBColor,
+};
+use mac_toolbox_core::textedit::{FaceStyle, StyleMode, TextStyle};
+use mac_toolbox_core::windows::Window;
 use mac_toolbox_macros::mac_main;
 use mac_toolbox_rsrc::{menu_bar_rsrc, menu_rsrc, modal_dialog_rsrc, window_rsrc};
 
@@ -134,33 +139,20 @@ struct RichTextApp {
     editor: Option<TextEditHandle>,
     ibeam_cursor: Option<CursorHandle>,
     cursor_is_ibeam: bool,
-    running: bool,
 }
 
 impl RichTextApp {
-    fn new() -> Self {
-        Self {
-            main_window: None,
-            editor: None,
-            ibeam_cursor: None,
-            cursor_is_ibeam: false,
-            running: false,
-        }
-    }
-
     /// Get the editor text bounds (used for both creation and update).
     fn editor_bounds() -> Rect {
-        // Leave space for header text and margin
         Rect::new(60, 10, 280, 450)
     }
 
     /// Create the rich text editor in the main window.
-    fn create_editor(&mut self, window: &WindowHandle, ctx: &mut EventContext) {
+    fn create_editor(&mut self, window: &WindowHandle, ctx: &mut Ctx) {
         let bounds = Self::editor_bounds();
 
         // Create a styled (rich text) TextEdit field
-        // Use m!() macro for compile-time UTF-8 to MacRoman conversion
-        self.editor = ctx.create_rich_text_field(
+        self.editor = ctx.get::<TextEdit>().create_rich_field(
             window,
             &bounds,
             m!("Welcome to the Rich Text Editor!\r\r\
@@ -175,26 +167,22 @@ impl RichTextApp {
 
         // Set initial styling for the welcome text
         if let Some(ref editor) = self.editor {
-            // Make "Welcome" bold - select first 7 characters
-            editor.set_selection(0, 31); // "Welcome to the Rich Text Editor!"
+            editor.set_selection(0, 31);
             editor.toggle_bold();
-
-            // Move cursor to end
             let len = editor.len() as i32;
             editor.set_selection(len, len);
         }
     }
 
-    fn draw_main_window(&self, window: &impl Window, ctx: &mut EventContext) {
-        let pen = ctx.set_port(window);
+    fn draw_main_window(&self, window: &impl Window, ctx: &mut Ctx) {
+        let mut windows = ctx.get::<WindowManager>();
+        let pen = windows.set_port(window);
         let bounds = Rect::new(0, 0, 300, 460);
         pen.erase_rect(&bounds);
 
-        // Draw header
         pen.move_to(10, 20);
         pen.draw_string(p!("Rich Text Editor - Use Format menu or shortcuts"));
 
-        // Draw status line showing current style
         pen.move_to(10, 40);
         if let Some(ref editor) = self.editor {
             let (continuous, style) = editor.get_style();
@@ -217,11 +205,9 @@ impl RichTextApp {
             }
         }
 
-        // Draw frame around text editor
         let frame = Rect::new(59, 9, 281, 451);
         pen.frame_rect(&frame);
 
-        // Update the TextEdit display
         if let Some(ref editor) = self.editor {
             editor.update(&Self::editor_bounds());
         }
@@ -246,20 +232,15 @@ impl RichTextApp {
     }
 
     /// Close the main window and clean up.
-    fn close_main_window(&mut self, ctx: &mut EventContext) {
-        // Dispose TextEdit before closing window
+    fn close_main_window(&mut self, ctx: &mut Ctx) {
         self.editor = None;
-
         if let Some(window) = self.main_window.take() {
-            ctx.close_window(window);
+            ctx.get::<WindowManager>().close(window);
         }
     }
 
     /// Adjust the cursor based on mouse position.
-    ///
-    /// Shows I-beam cursor when over the text editor, arrow cursor elsewhere.
-    fn adjust_cursor(&mut self, ctx: &mut EventContext) {
-        // Only adjust if we have a window and cursor loaded
+    fn adjust_cursor(&mut self, ctx: &mut Ctx) {
         let Some(ref window) = self.main_window else {
             return;
         };
@@ -267,18 +248,15 @@ impl RichTextApp {
             return;
         };
 
-        // Get current mouse position in local coordinates
-        let _port = ctx.set_port(window);
+        let _ = ctx.get::<WindowManager>().set_port(window);
         let mouse_pos = get_mouse();
 
-        // Check if mouse is over the text editor area
         let bounds = Self::editor_bounds();
         let in_editor = mouse_pos.v() >= bounds.top()
             && mouse_pos.v() <= bounds.bottom()
             && mouse_pos.h() >= bounds.left()
             && mouse_pos.h() <= bounds.right();
 
-        // Update cursor only if state changed (avoid flicker)
         if in_editor && !self.cursor_is_ibeam {
             set_cursor(ibeam);
             self.cursor_is_ibeam = true;
@@ -287,87 +265,18 @@ impl RichTextApp {
             self.cursor_is_ibeam = false;
         }
     }
-}
 
-// ============================================================================
-// Application Trait Implementation
-// ============================================================================
-
-impl Application<MenuSelection> for RichTextApp {
-    fn started(&mut self, ctx: &mut EventContext) {
-        // Load the I-beam cursor for text editing
-        self.ibeam_cursor = get_cursor(cursor_id::I_BEAM);
-
-        // Create main window from template
-        if let Some(handle) = ctx.create_window_from_template(AppWindows::Main) {
-            handle.show();
-            self.create_editor(&handle, ctx);
-            self.draw_main_window(&handle, ctx);
-            self.main_window = Some(handle);
-        }
-
-        self.running = true;
-    }
-
-    fn should_quit(&self) -> bool {
-        !self.running
-    }
-
-    fn mouse_down(&mut self, event: MouseEvent, ctx: &mut EventContext) {
-        let part = event.find_window();
-
-        // Check for clicks in the main window's content area
-        if let WindowPart::Content(id) = part {
-            if self.main_window == id {
-                // Set port and convert to local coordinates
-                let _port = ctx.set_port(&id);
-                let local_pt = event.location().to_local();
-
-                // Check if click is in the text editor area
-                let bounds = Self::editor_bounds();
-                let in_editor = local_pt.v() >= bounds.top()
-                    && local_pt.v() <= bounds.bottom()
-                    && local_pt.h() >= bounds.left()
-                    && local_pt.h() <= bounds.right();
-
-                if in_editor {
-                    if let Some(ref editor) = self.editor {
-                        // Handle click with shift for extending selection
-                        let extend = event.modifiers().shift();
-                        editor.click(local_pt, extend);
-
-                        // Redraw to update style status
-                        self.draw_main_window(&id, ctx);
-                        return;
-                    }
-                }
-            }
-        }
-
-        match part.default_behavior(&event, &ctx.drag_bounds()) {
-            DefaultBehaviorResult::CloseRequested(id) => {
-                if self.main_window == id {
-                    self.close_main_window(ctx);
-                    self.running = false;
-                }
-            }
-            DefaultBehaviorResult::None => {}
-        }
-    }
-
-    fn menu_command(&mut self, sel: MenuSelection, ctx: &mut EventContext) {
+    fn handle_menu(&mut self, sel: MenuSelection, ctx: &mut Ctx) -> Command {
         match sel {
             MenuSelection::Apple(item) => match item {
-                AppleMenu::About => match ctx.modal_dialog::<AboutDialog>() {
-                    Some(AboutDialog::Ok) => {}
-                    None => {}
-                },
+                AppleMenu::About => {
+                    let _ = ctx.get::<DialogManager>().modal::<AboutDialog>();
+                }
                 AppleMenu::_DAs => {}
             },
 
             MenuSelection::File(item) => match item {
                 FileMenu::New => {
-                    // Clear the editor and start fresh
                     if let Some(ref editor) = self.editor {
                         editor.set_selection(0, editor.len() as i32);
                         editor.delete();
@@ -378,21 +287,20 @@ impl Application<MenuSelection> for RichTextApp {
                 }
                 FileMenu::Close => {
                     self.close_main_window(ctx);
-                    self.running = false;
+                    return Command::Quit;
                 }
-                FileMenu::Quit => self.running = false,
+                FileMenu::Quit => return Command::Quit,
             },
 
             MenuSelection::Edit(item) => {
                 if let Some(ref editor) = self.editor {
                     match item {
-                        EditMenu::Undo => sys_beep(1), // Not implemented
+                        EditMenu::Undo => sys_beep(1),
                         EditMenu::Cut => editor.cut(),
                         EditMenu::Copy => editor.copy(),
                         EditMenu::Paste => editor.paste(),
                         EditMenu::SelectAll => editor.select_all(),
                     }
-                    // Redraw to show changes
                     if let Some(ref window) = self.main_window {
                         self.draw_main_window(window, ctx);
                     }
@@ -411,74 +319,140 @@ impl Application<MenuSelection> for RichTextApp {
                         FormatMenu::Blue => self.apply_color(RGBColor::BLUE),
                         FormatMenu::Black => self.apply_color(RGBColor::BLACK),
                     }
-                    // Redraw to update style status
                     if let Some(ref window) = self.main_window {
                         self.draw_main_window(window, ctx);
                     }
                 }
             }
         }
+        Command::None
+    }
+}
+
+// ============================================================================
+// Application Trait Implementation
+// ============================================================================
+
+impl Application for RichTextApp {
+    fn new() -> Self {
+        Self {
+            main_window: None,
+            editor: None,
+            ibeam_cursor: None,
+            cursor_is_ibeam: false,
+        }
     }
 
-    fn key_down(&mut self, event: KeyEvent, ctx: &mut EventContext) {
-        // Quit on Escape
-        if event.is_escape() {
-            self.running = false;
-            return;
-        }
+    fn init(&mut self, ctx: &mut Ctx) {
+        ctx.get::<MenuManager>().setup::<MenuSelection>();
 
-        if let Some(ref editor) = self.editor {
-            // Try handling as a formatting/editing shortcut first
-            if editor.handle_shortcut(&event) {
-                // Redraw to update style status after formatting change
-                if let Some(ref window) = self.main_window {
-                    self.draw_main_window(window, ctx);
+        self.ibeam_cursor = get_cursor(cursor_id::I_BEAM);
+
+        if let Some(handle) = ctx.get::<WindowManager>().create_from_template(AppWindows::Main) {
+            handle.show();
+            self.create_editor(&handle, ctx);
+            self.draw_main_window(&handle, ctx);
+            self.main_window = Some(handle);
+        }
+    }
+
+    fn update(&mut self, event: Event, ctx: &mut Ctx) -> Command {
+        match event {
+            Event::Update(id) => {
+                if self.main_window.as_ref().map(|w| w.id()) == Some(id) {
+                    self.draw_main_window(&id, ctx);
                 }
-                return;
+                Command::None
             }
 
-            // Not a shortcut - pass to text editor
-            editor.key(event.char_code());
+            Event::MouseDown(event) => {
+                let part = event.find_window();
 
-            // Redraw to update display
-            if let Some(ref window) = self.main_window {
-                self.draw_main_window(window, ctx);
-            }
-        }
-    }
+                if let WindowPart::Content(id) = part {
+                    if self.main_window.as_ref().map(|w| w.id()) == Some(id) {
+                        let _ = ctx.get::<WindowManager>().set_port(&id);
+                        let local_pt = event.location().to_local();
 
-    fn auto_key(&mut self, event: KeyEvent, ctx: &mut EventContext) {
-        // Handle key repeat for the text editor
-        if let Some(ref editor) = self.editor {
-            // Don't repeat shortcuts
-            if !event.modifiers().command() {
-                editor.key(event.char_code());
+                        let bounds = Self::editor_bounds();
+                        let in_editor = local_pt.v() >= bounds.top()
+                            && local_pt.v() <= bounds.bottom()
+                            && local_pt.h() >= bounds.left()
+                            && local_pt.h() <= bounds.right();
 
-                if let Some(ref window) = self.main_window {
-                    self.draw_main_window(window, ctx);
+                        if in_editor {
+                            if let Some(ref editor) = self.editor {
+                                let extend = event.modifiers().shift();
+                                editor.click(local_pt, extend);
+                                self.draw_main_window(&id, ctx);
+                                return Command::None;
+                            }
+                        }
+                    }
                 }
+
+                match part.default_behavior(&event, &ctx.drag_bounds()) {
+                    DefaultBehaviorResult::CloseRequested(id) => {
+                        if self.main_window.as_ref().map(|w| w.id()) == Some(id) {
+                            self.close_main_window(ctx);
+                            return Command::Quit;
+                        }
+                    }
+                    DefaultBehaviorResult::None => {}
+                }
+                Command::None
             }
+
+            Event::MenuSelect(raw) => {
+                if let Some(sel) = raw.as_menu::<MenuSelection>() {
+                    return self.handle_menu(sel, ctx);
+                }
+                Command::None
+            }
+
+            Event::KeyDown(event) => {
+                if event.is_escape() {
+                    return Command::Quit;
+                }
+
+                if let Some(ref editor) = self.editor {
+                    if editor.handle_shortcut(&event) {
+                        if let Some(ref window) = self.main_window {
+                            self.draw_main_window(window, ctx);
+                        }
+                        return Command::None;
+                    }
+
+                    editor.key(event.char_code());
+
+                    if let Some(ref window) = self.main_window {
+                        self.draw_main_window(window, ctx);
+                    }
+                }
+                Command::None
+            }
+
+            Event::AutoKey(event) => {
+                if let Some(ref editor) = self.editor {
+                    if !event.modifiers().command() {
+                        editor.key(event.char_code());
+
+                        if let Some(ref window) = self.main_window {
+                            self.draw_main_window(window, ctx);
+                        }
+                    }
+                }
+                Command::None
+            }
+
+            _ => Command::None,
         }
     }
 
-    fn update(&mut self, id: WindowId, ctx: &mut EventContext) {
-        if self.main_window == id {
-            self.draw_main_window(&id, ctx);
-        }
-    }
-
-    fn idle(&mut self, ctx: &mut EventContext) {
-        // Call TEIdle for cursor blinking
+    fn idle(&mut self, ctx: &mut Ctx) {
         if let Some(ref editor) = self.editor {
             editor.idle();
         }
-
-        // Adjust cursor based on mouse position
         self.adjust_cursor(ctx);
-    }
-
-    fn sleep_time(&self, _ctx: &EventContext) -> u32 {
-        1
     }
 }
 
@@ -488,12 +462,5 @@ impl Application<MenuSelection> for RichTextApp {
 
 #[mac_main]
 fn main() {
-    MacApp::new()
-        .init_fonts()
-        .init_windows()
-        .init_menus_with::<MenuSelection>()
-        .init_textedit()
-        .init_dialogs()
-        .init_cursor()
-        .run(RichTextApp::new());
+    AppBuilder::new().standard().run::<RichTextApp>();
 }

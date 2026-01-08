@@ -5,8 +5,8 @@
 //! - `p!` - Creates Pascal string literals at compile time
 
 use proc_macro::TokenStream;
-use quote::quote;
-use syn::{parse_macro_input, ItemFn, LitStr, Meta, ReturnType, Type};
+use quote::{format_ident, quote};
+use syn::{parse_macro_input, ItemFn, ItemStruct, LitStr, Meta, ReturnType, Type};
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use std::fs::{create_dir_all, OpenOptions};
@@ -857,6 +857,169 @@ pub fn m(input: TokenStream) -> TokenStream {
                 ::mac_toolbox_core::strings::mstr::from_bytes_unchecked(&__MACROMAN_DATA[..])
             }
         }
+    };
+
+    output.into()
+}
+
+// ============================================================================
+// #[manager] - Custom Manager Support
+// ============================================================================
+
+/// Attribute macro for creating custom Toolbox managers.
+///
+/// This macro reduces boilerplate when creating custom managers. It generates:
+/// - A manager group type alias (e.g., `BeepManagers` from `BeepManager`)
+/// - The `Manager` trait implementation
+/// - A subsystem struct for the `ctx.get::<Manager>()` pattern
+/// - The `HasSubsystem` trait implementation
+/// - `HasManager` implementation for the new manager
+///
+/// # Attributes
+///
+/// - `depends_on`: The base manager group to extend (required)
+/// - `group`: Custom name for the manager group type (optional, defaults to `{Manager}s`)
+///
+/// # Supported Base Groups
+///
+/// - `StandardManagers`: QuickDraw, FontManager, WindowManager, MenuManager, TextEdit, DialogManager, CursorManager
+/// - `NetworkManagers`: OpenTransport + all StandardManagers
+/// - `MinimalManagers`: QuickDraw, FontManager, WindowManager
+///
+/// # Naming Conventions
+///
+/// - Manager struct: as defined by user (e.g., `BeepManager`)
+/// - Group type: `{Manager}s` (e.g., `BeepManagers`) unless `group =` is specified
+/// - Subsystem struct: strip "Manager" suffix (e.g., `Beep`)
+///
+/// # Example
+///
+/// ```rust,ignore
+/// use mac_toolbox_app::prelude::*;
+/// use mac_toolbox_macros::manager;
+///
+/// #[manager(depends_on = StandardManagers)]
+/// pub struct SoundManager;
+///
+/// impl SoundManager {
+///     fn init() {
+///         // Initialize the Sound Manager
+///         unsafe { sys::SndInit() };
+///     }
+/// }
+///
+/// // Add methods to the auto-generated subsystem struct
+/// impl Sound<'_> {
+///     pub fn play(&self, res_id: i16) {
+///         unsafe { sys::SndPlay(res_id) };
+///     }
+/// }
+///
+/// // Use the new manager group (SoundManagers was auto-generated)
+/// impl Application<SoundManagers> for MyApp {
+///     fn new(ctx: &mut AppContext<SoundManagers>) -> Self {
+///         ctx.get::<SoundManager>().play(128);
+///         Self
+///     }
+///
+///     fn update(&mut self, event: Event, ctx: &mut AppContext<SoundManagers>) -> Command {
+///         Command::None
+///     }
+/// }
+/// ```
+#[proc_macro_attribute]
+pub fn manager(attr: TokenStream, input: TokenStream) -> TokenStream {
+    let item_struct = parse_macro_input!(input as ItemStruct);
+    let manager_name = &item_struct.ident;
+    let vis = &item_struct.vis;
+
+    // Parse attributes: #[manager(depends_on = ..., group = ...)]
+    let mut group_name: Option<syn::Ident> = None;
+    let mut depends_on: Option<syn::Ident> = None;
+
+    let attr_parser = syn::meta::parser(|meta| {
+        if meta.path.is_ident("group") {
+            let _: syn::Token![=] = meta.input.parse()?;
+            group_name = Some(meta.input.parse()?);
+        } else if meta.path.is_ident("depends_on") {
+            let _: syn::Token![=] = meta.input.parse()?;
+            depends_on = Some(meta.input.parse()?);
+        }
+        Ok(())
+    });
+
+    parse_macro_input!(attr with attr_parser);
+
+    let depends_on = match depends_on {
+        Some(d) => d,
+        None => {
+            return syn::Error::new_spanned(
+                &item_struct.ident,
+                "Missing `depends_on` attribute. Use #[manager(depends_on = StandardManagers)]",
+            )
+            .to_compile_error()
+            .into();
+        }
+    };
+
+    // Derive group name if not specified: BeepManager -> BeepManagers
+    let manager_str = manager_name.to_string();
+    let group_name = group_name.unwrap_or_else(|| {
+        format_ident!("{}s", manager_name)
+    });
+
+    // Derive subsystem name by stripping "Manager" suffix
+    let subsystem_name = if manager_str.ends_with("Manager") {
+        format_ident!("{}", &manager_str[..manager_str.len() - 7])
+    } else {
+        format_ident!("{}Subsystem", manager_name)
+    };
+
+    // NOTE: We do NOT generate HasManager impls for base managers here.
+    // A blanket impl in mac-toolbox-app/src/manager/set.rs handles transitivity:
+    //   impl<Head, Tail, M> HasManager<M> for (Head, Tail) where Tail: HasManager<M>
+    // This means if StandardManagers has CursorManager, then (BeepManager, StandardManagers)
+    // automatically also has CursorManager.
+
+    let output = quote! {
+        // Original struct definition (pass through)
+        #item_struct
+
+        /// Manager group type alias created by #[manager].
+        #vis type #group_name = (#manager_name, ::mac_toolbox_app::manager::#depends_on);
+
+        impl ::mac_toolbox_app::manager::Manager for #manager_name {
+            type Dependencies = ::mac_toolbox_app::manager::#depends_on;
+
+            fn init() {
+                Self::init()
+            }
+        }
+
+        /// Subsystem struct for ctx.get::<#manager_name>() pattern.
+        #vis struct #subsystem_name<'a> {
+            _ctx: &'a mut ::mac_toolbox_app::manager::AppContextBase,
+        }
+
+        impl<'a> #subsystem_name<'a> {
+            /// Create a new subsystem instance from the context.
+            #[doc(hidden)]
+            pub fn new(ctx: &'a mut ::mac_toolbox_app::manager::AppContextBase) -> Self {
+                Self { _ctx: ctx }
+            }
+        }
+
+        impl ::mac_toolbox_app::manager::HasSubsystem for #manager_name {
+            type Subsystem<'a> = #subsystem_name<'a>;
+
+            fn subsystem(ctx: &mut ::mac_toolbox_app::manager::AppContextBase) -> Self::Subsystem<'_> {
+                #subsystem_name::new(ctx)
+            }
+        }
+
+        // HasManager for the new manager itself
+        // (Base managers are provided by the blanket impl in mac-toolbox-app)
+        impl ::mac_toolbox_app::manager::HasManager<#manager_name> for #group_name {}
     };
 
     output.into()
