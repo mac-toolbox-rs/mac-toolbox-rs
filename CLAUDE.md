@@ -165,7 +165,7 @@ A/UX runs Macintosh applications as UNIX processes, and a UNIX program may call 
 
 A program that also wants Rust's standard library is an ordinary `fn main()` (no `#[mac_main]`, no `#![no_std]`) that depends on `mac-toolbox-core` and calls `processes::enter()` before its first Toolbox call: `../toolchain-macos9/test-programs/rust-aux/rust-toolbox/` is one, and that folder's README has what was learned about A/UX and what was run. Give a string to the Toolbox as a Pascal string (`p!`), never through A/UX's C glue, which rewrites the string in place.
 
-Tested on A/UX 3.1.1 (a Macintosh IIx in Snow): `toolbox_demo`, with its menus, About dialog, keys, a mouse click, the scroll bar and its action procedure (an `extern "pascal"` callback), and Command-Q (`docs/screenshots/toolbox-demo_aux_*.png`); and `resource_check`. The other 16 examples build for A/UX but were not run there; networking was not tried (the Open Transport glue is linked).
+Tested on A/UX 3.1.1 (a Macintosh IIx in Snow): `toolbox_demo`, with its menus, About dialog, keys, a mouse click, the scroll bar and its action procedure (an `extern "pascal"` callback), and Command-Q; and `resource_check`. The other 16 examples build for A/UX but were not run there; networking was not tried (the Open Transport glue is linked).
 
 ## Old 68k systems
 
@@ -222,7 +222,7 @@ python3 tools/run-on-plus.py ../snow-harness/fixtures/private/mac-plus-system3.j
     /Users/kirk/repos/classic-mac target/m68k-unknown-macosclassic/release/examples/toolbox_demo.bin out/
 ```
 
-For Mac OS 9 in QEMU, copy the `.bin` files to an HFS image with `hcopy -m` and attach it as a CD. `docs/screenshots/` has `toolbox_demo` and `resource_check` on Mac OS 9.2 (both CPUs) and on the Plus, `toolbox_demo` on A/UX, and `net_check` on Mac OS 9.2 (both CPUs; 68k code runs there in the system's 68k emulator). QEMU's `system_reset` does not revive a guest that has stopped: quit QEMU and start it again.
+For Mac OS 9 in QEMU, copy the `.bin` files to an HFS image with `hcopy -m` and attach it as a CD. What has been run this way: `toolbox_demo` and `resource_check` on Mac OS 9.2 (both CPUs), on the Plus and on A/UX, and `net_check` on Mac OS 9.2 (both CPUs; 68k code runs there in the system's 68k emulator). Screenshots are not kept in the repository. QEMU's `system_reset` does not revive a guest that has stopped: quit QEMU and start it again.
 
 ## Binary Output Location
 
