@@ -1,232 +1,135 @@
 # mac-toolbox-rs
 
-Rust bindings and utilities for Classic Mac OS (System 7-9) development.
+Safe Rust bindings and an application framework for the classic Macintosh Toolbox. One source builds for three targets:
 
-## Overview
+| Target | Runs on | Output |
+|---|---|---|
+| `powerpc-unknown-macos9` | System 7.1.2 to Mac OS 9, PowerPC | A PEF application |
+| `m68k-unknown-macosclassic` | System 3 and later, 68000 and up | An application with one `CODE` resource |
+| `m68k-unknown-aux` | A/UX 3 | A UNIX program that is also a Toolbox application |
 
-This project provides safe Rust abstractions for Classic Mac OS APIs, including:
+Applications written on the framework need no `unsafe`: every example starts with `#![forbid(unsafe_code)]`.
 
-- **Handle-based memory management** - `Handle<T>`, `HVec<T>`, and `RawHandle` for working with Mac OS relocatable memory blocks
-- **Memory allocator** - A `GlobalAlloc` implementation using Mac OS Memory Manager
-- **FFI bindings** - Low-level bindings to Mac OS Toolbox APIs via `mac-toolbox-sys`
-- **Proc macros** - The `#[mac_main]` attribute for defining CFM application entry points
-
-## Project Structure
+## Crates
 
 ```text
-mac-toolbox-rs/
-├── mac-toolbox/          # Main library with safe Rust abstractions
-│   ├── src/
-│   │   ├── lib.rs
-│   │   ├── alloc.rs      # GlobalAlloc implementation
-│   │   ├── error.rs      # Error types
-│   │   └── handle/       # Handle-based memory types
-│   │       ├── mod.rs
-│   │       ├── raw.rs    # RawHandle
-│   │       ├── typed.rs  # Handle<T>
-│   │       └── vec.rs    # HVec<T> and hvec! macro
-│   └── examples/         # Example applications
-├── mac-toolbox-macros/   # Proc macro crate (#[mac_main])
-├── mac-toolbox-sys/      # FFI bindings to Mac OS Toolbox
-├── .cargo/config.toml    # Cargo configuration for custom toolchain
-└── justfile              # Build recipes
+mac-toolbox-sys          Raw bindings, generated from the clang-retro Mac SDK's API definitions
+mac-toolbox-core         Safe types: handles, strings, windows, events, controls, resources, networking
+mac-toolbox-app          Application framework: managers, the event loop, the Application trait
+mac-toolbox-macros       #[mac_main], p!() and m!()
+mac-toolbox-rsrc         Resource definitions (menus, dialogs, alerts, windows, strings)
+mac-toolbox-rsrc-macros  The macros behind them; they encode each resource at compile time
+macpak                   Host tool: gives a PEF binary made some other way its cfrg, SIZE and vers
+tools/                   mac_link.py (rustc's linker for all three targets) and test helpers
 ```
 
-## Prerequisites
+## What you need
 
-This project requires a custom Rust toolchain with PowerPC Mac OS 9 support. You'll need:
+The compiler is upstream Rust with a small patch, built against clang-retro's LLVM. The build expects these as sibling folders of this repository:
 
-1. **Custom LLVM** with PEF (Portable Executable Format) backend support
-2. **Custom Rust** built with the `powerpc-unknown-macos9` target
-3. **Mac OS SDK headers** for generating FFI bindings
+| Folder | What it is |
+|---|---|
+| `rust-lang-rust` | github.com/kirkbrauer/rust-classic-mac, branch `classic-macos`: upstream Rust plus the three targets and `extern "pascal"` |
+| `clang-retro-llvm` | github.com/clang-retro/llvm, built in `build/`. rustc is built against it; its clang assembles the 68k start code and compiles the 68k glue |
+| `clang-retro-mac-sdk` | github.com/clang-retro/mac-sdk: the API definitions and the PEF and 68k linkers |
+| `libc-classic-mac-aux` | github.com/kirkbrauer/libc-classic-mac-aux, branch `aux` (A/UX only) |
+| `toolchain-classic-mac-aux` | github.com/kirkbrauer/toolchain-classic-mac-aux: the A/UX linker and sysroot (A/UX only) |
 
-### Toolchain Paths
+Build the compiler in `rust-lang-rust` (all parts in one command, or the sysroot loses the ones left out):
 
-The toolchain is expected at these locations (configurable in `.cargo/config.toml`):
+```bash
+LIBRARY_PATH=/opt/homebrew/lib ./x build --stage 1 library src/tools/rustdoc proc-macro-srv-cli
+```
 
-- **Rust**: `/Users/<USER>/repos/toolchain-macos9/rust/build/aarch64-apple-darwin/`
-- **LLVM**: `/Users/<USER>/repos/toolchain-macos9/llvm-project/build/`
+`.cargo/config.toml` is not in git, because it holds absolute paths. Create it with your own:
+
+```toml
+[build]
+rustc = "/path/to/rust-lang-rust/build/host/stage1/bin/rustc"
+rustdoc = "/path/to/rust-lang-rust/build/host/stage1/bin/rustdoc"
+
+[target.powerpc-unknown-macos9]
+linker = "/path/to/mac-toolbox-rs/tools/mac-link-ppc"
+
+[target.m68k-unknown-macosclassic]
+linker = "/path/to/mac-toolbox-rs/tools/mac-link-68k"
+
+[target.m68k-unknown-aux]
+linker = "/path/to/mac-toolbox-rs/tools/mac-link-aux"
+```
+
+The `justfile` and `.vscode/settings.json` also name the sibling folders by absolute path; change `projects` at the top of the `justfile` and the paths in the settings file to match. `MAC_SDK`, `MAC_CLANG` and `AUX_TOOLS` override where `tools/mac_link.py` looks.
 
 ## Building
 
-### Quick Start
+```bash
+just --list                              # every recipe
+just examples                            # the examples
+
+just build-app-example toolbox_demo      # PowerPC
+just build-app-example-68k toolbox_demo  # 68k
+just build-app-example-aux toolbox_demo  # A/UX
+
+just check                               # type-check every crate for all three targets
+just check-resources                     # check the built resource forks with Apple's Rez and DeRez
+```
+
+Plain cargo works too:
 
 ```bash
-# Build all examples
-just build-examples
-
-# Build a specific example
-just build-example beep_test
-
-# Build, add resource fork, and deploy
-just release beep_test
+cargo build -p mac-toolbox-app --example toolbox_demo --release --target m68k-unknown-macosclassic
 ```
 
-### Manual Build
+A build writes `target/<target>/release/examples/<name>` (a Mac file with both forks; copy it with `ditto`) and `<name>.bin` (the same as MacBinary, for `hcopy -m` and emulators). The linker step adds the resource fork; there is no separate step. After rebuilding the compiler, run `cargo clean`.
 
-```bash
-# Build the proc-macro crate (for host)
-cargo build --release -p mac-toolbox-macros
-
-# Build the library and examples (for powerpc-unknown-macos9)
-cargo build --release -p mac-toolbox --target powerpc-unknown-macos9 --examples
-```
-
-### Resource Fork
-
-Mac OS 9 applications require a `cfrg` resource in the resource fork. After building:
-
-```bash
-just prepare <example-name>
-```
-
-### Deploy to Emulator
-
-Copy the binary to a shared directory for SheepShaver or other emulators:
-
-```bash
-just deploy <example-name>
-```
-
-## IDE Setup (VSCode)
-
-This project uses a custom Rust toolchain, which requires special configuration for rust-analyzer.
-
-### 1. Install rust-analyzer-no-server Extension
-
-The standard rust-analyzer extension bundles its own server binary. You need the `no-server` variant:
-
-1. Uninstall the regular rust-analyzer extension
-2. Download `rust-analyzer-no-server.vsix` from [rust-analyzer releases](https://github.com/rust-lang/rust-analyzer/releases)
-3. In VSCode: `Cmd+Shift+P` → "Extensions: Install from VSIX..." → select the downloaded file
-
-### 2. Build Stage 2 Tools
-
-The rust-analyzer and its proc-macro server must be built with the stage 2 compiler to have matching ABI:
-
-```bash
-cd /Users/<USER>/repos/toolchain-macos9/rust
-
-# Build stage 2 rust-analyzer (this takes a while)
-./x.py build --stage 2 rust-analyzer
-```
-
-### 3. Create Library Symlink
-
-The stage2 rust-analyzer needs the rustc_driver library:
-
-```bash
-ln -sf /Users/<USER>/repos/toolchain-macos9/rust/build/aarch64-apple-darwin/stage2/lib/librustc_driver-*.dylib \
-       /Users/<USER>/repos/toolchain-macos9/rust/build/aarch64-apple-darwin/stage1/lib/
-```
-
-### 4. VSCode Settings
-
-The `.vscode/settings.json` should contain:
-
-```json
-{
-    "rust-analyzer.server.path": "/Users/<USER>/repos/toolchain-macos9/rust/build/aarch64-apple-darwin/stage2-tools-bin/rust-analyzer",
-    "rust-analyzer.procMacro.server": "/Users/<USER>/repos/toolchain-macos9/rust/build/aarch64-apple-darwin/stage2-tools-bin/rust-analyzer-proc-macro-srv",
-    "rust-analyzer.cargo.path": "/Users/<USER>/repos/toolchain-macos9/rust/build/aarch64-apple-darwin/stage2-tools-bin/cargo",
-    "rust-analyzer.procMacro.enable": true,
-    "rust-analyzer.cargo.sysroot": "/Users/<USER>/repos/toolchain-macos9/rust/build/aarch64-apple-darwin/stage2",
-    "rust-analyzer.cargo.target": null,
-    "rust-analyzer.check.allTargets": false,
-    "rust-analyzer.check.targets": []
-}
-```
-
-### Why Stage 2?
-
-- **Stage 0**: The bootstrap compiler (downloaded, e.g., rustc 1.90.0)
-- **Stage 1**: Compiler built by stage 0 (your custom rustc 1.91.1-dev)
-- **Stage 2**: Compiler built by stage 1 (also 1.91.1-dev, but tools have matching ABI)
-
-Proc-macro crates are compiled for the host system and loaded as dynamic libraries. The proc-macro server validates that dylibs were built with a compatible rustc version. Stage 1 tools are built *by* stage 0, so they expect stage 0's ABI. Stage 2 tools are built *by* stage 1, so they expect stage 1's ABI - which matches what cargo uses to build proc-macros.
-
-## Usage Examples
-
-### Basic Application
+## An application
 
 ```rust
 #![no_std]
 #![no_main]
+#![forbid(unsafe_code)]
 
-use mac_toolbox::beep;
+use mac_toolbox_app::prelude::*;
 use mac_toolbox_macros::mac_main;
 
+struct Hello {
+    window: Option<WindowHandle>,
+}
+
+impl Application for Hello {
+    fn new() -> Self {
+        Self { window: None }
+    }
+
+    fn init(&mut self, ctx: &mut Ctx) {
+        let bounds = ctx.screen_bounds().inset_by(50, 50);
+        self.window = ctx.get::<WindowManager>().create(&bounds, p!("Hello"), true);
+    }
+
+    fn update(&mut self, event: Event, _ctx: &mut Ctx) -> Command {
+        match event {
+            Event::MouseDown(_) => Command::Quit,
+            _ => Command::None,
+        }
+    }
+}
+
 #[mac_main]
 fn main() {
-    beep(5);  // System beep
+    AppBuilder::new().standard().run::<Hello>();
 }
 ```
 
-### Handle-Based Memory
+`mac-toolbox-app/examples/` has complete programs: `trait_app` (the shape above, in full), `toolbox_demo` (menus, a dialog, a scroll bar, a volume lookup), `all_resources` and `resource_check` (every resource type), and `net_check` (Open Transport and MacTCP).
 
-```rust
-use mac_toolbox::handle::{Handle, HVec};
-use mac_toolbox::hvec;
+## Editor
 
-#[mac_main]
-fn main() {
-    // Single value in a handle
-    let h = Handle::new(42u32);
-    {
-        let guard = h.lock();
-        assert_eq!(*guard, 42);
-    }
+`.vscode/settings.json` sets rust-analyzer up for this compiler, using the server that comes with the VS Code extension. It needs the proc-macro server built by the compiler command above. `CLAUDE.md` explains each setting.
 
-    // Vector using hvec! macro
-    let v = hvec![1i32, 2, 3];
-    {
-        let guard = v.lock();
-        let sum: i32 = guard.iter().sum();
-        assert_eq!(sum, 6);
-    }
+## More
 
-    // Repeated value
-    let zeros = hvec![0u8; 100];
-}
-```
-
-## Regenerating FFI Bindings
-
-If you modify the Mac OS API bindings:
-
-```bash
-just regenerate-bindings
-```
-
-This requires `libclang` from the custom LLVM build.
-
-## Troubleshooting
-
-### rust-analyzer: "proc macro server error: mismatched ABI"
-
-This means the proc-macro server and the compiled proc-macro dylib were built with different rustc versions. Ensure:
-
-1. You're using the `rust-analyzer-no-server` extension
-2. All paths in `.vscode/settings.json` point to stage2 tools
-3. Clean and rebuild: `rm -rf target/debug && cargo build -p mac-toolbox-macros`
-
-### rust-analyzer: "can't find crate for core"
-
-The stage 2 standard library wasn't built. Run:
-
-```bash
-cd /Users/<USER>/repos/toolchain-macos9/rust
-./x.py build library --target aarch64-apple-darwin
-```
-
-### rust-analyzer: "Library not loaded: librustc_driver"
-
-Create the symlink as described in the IDE setup section.
-
-### Build error: "target specification not found"
-
-Ensure `.cargo/config.toml` points to the custom rustc that has the `powerpc-unknown-macos9` target.
+`CLAUDE.md` is the detailed reference: linking, resources, the generated bindings, callbacks, networking, A/UX, old 68k systems, and what has been run on which emulator.
 
 ## License
 
-[Add your license here]
+MIT OR Apache-2.0
