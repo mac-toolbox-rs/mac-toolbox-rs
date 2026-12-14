@@ -36,8 +36,8 @@ Options, each given to rustc as `-C link-arg=...`:
     --mac-size=KB        its memory partition in KiB (default: the SDK linker's)
 
 A/UX. A Toolbox program for A/UX is a UNIX executable (COFF) that A/UX runs in
-its Macintosh environment. `aux-link.py --mac`, from the A/UX test programs in
-toolchain-macos9, links it with A/UX's own start-up code and Toolbox library.
+its Macintosh environment. `aux-link.py --mac`, from the project
+toolchain-classic-mac-aux, links it with A/UX's own start-up code and Toolbox library.
 Its resources are in a second file, `%<name>` beside the program (AppleDouble,
 which is how A/UX keeps a resource fork on a UNIX file system). Copy both to
 A/UX. The --mac-name option does not apply; --mac-size sets the 'SIZE' resource
@@ -48,7 +48,7 @@ Where the tools are (environment variables, with these defaults):
     MAC_SDK     ../clang-retro-mac-sdk             (beside this repository)
     MAC_CLANG   ../clang-retro-llvm/build/bin/clang   (68k only: assembles the
                                                     SDK's start code)
-    AUX_TOOLS   ../toolchain-macos9/test-programs/rust-aux   (A/UX only:
+    AUX_TOOLS   ../toolchain-classic-mac-aux   (A/UX only:
                 aux-link.py, appledouble.py and the A/UX sysroot)
     MAC_LINK_VERBOSE=1   print rustc's arguments and the linker's command line
 """
@@ -66,7 +66,7 @@ CLANG = os.environ.get("MAC_CLANG", os.path.join(
     PROJECTS, "clang-retro-llvm", "build", "bin", "clang"))
 LINK = os.path.join(SDK, "tools", "link")
 AUX_TOOLS = os.environ.get("AUX_TOOLS", os.path.join(
-    PROJECTS, "toolchain-macos9", "test-programs", "rust-aux"))
+    PROJECTS, "toolchain-classic-mac-aux"))
 VERBOSE = bool(os.environ.get("MAC_LINK_VERBOSE"))
 
 CPUS = {
