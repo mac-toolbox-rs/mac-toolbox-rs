@@ -4,7 +4,7 @@
 //! the [`Application`] trait implementation.
 
 use super::{Application, Command, Event, RawMenuSelection};
-use crate::manager::{AppContext, AppContextBase, ManagerSet, OpenTransport};
+use crate::manager::{AppContext, AppContextBase, ManagerSet};
 use mac_toolbox_core::events::{event_mask, wait_next_event, EventRecord, WindowPart};
 use mac_toolbox_core::processes::exit_to_shell;
 use mac_toolbox_core::sys;
@@ -58,8 +58,8 @@ pub fn run_app<M: ManagerSet, A: Application<M>>(mut app: A, mut ctx: AppContext
     // Give the application a chance to clean up (close connections, save state, etc.)
     app.exit(&mut ctx);
 
-    // Shut down OpenTransport if it was initialized
-    OpenTransport::shutdown();
+    // Shut down the managers that need it (Open Transport, if the application uses it)
+    M::shutdown_all();
 
     exit_to_shell()
 }

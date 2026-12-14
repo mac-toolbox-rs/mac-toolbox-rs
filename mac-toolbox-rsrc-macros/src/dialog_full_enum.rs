@@ -11,24 +11,8 @@ use quote::quote;
 use syn::parse::{Parse, ParseStream};
 use syn::{Attribute, Ident, ItemEnum, LitInt, LitStr, Meta, Token};
 
-use crate::registry;
-
-/// Dialog/Alert positioning constants for System 7+.
-/// Mirrors the enum in mac-toolbox-rsrc for use at compile time.
-#[derive(Clone, Copy, PartialEq, Eq, Default)]
-pub enum DialogPosition {
-    /// Use explicit rectangle coordinates from the resource.
-    NoAutoCenter = 0x0000,
-    /// Standard alert position: centered horizontally, 1/5 from top.
-    #[default]
-    AlertPositionMainScreen = 0x300A,
-    /// Center both horizontally and vertically on main screen.
-    CenterMainScreen = 0x280A,
-    /// Position over the frontmost window.
-    AlertPositionParentWindow = 0xB00A,
-    /// Position on whichever screen contains the frontmost window.
-    AlertPositionParentWindowScreen = 0x700A,
-}
+use crate::encode;
+use crate::registry::{self, ResMeta};
 
 /// Arguments to the `#[dialog]` attribute.
 ///
@@ -41,7 +25,8 @@ pub struct DialogFullAttr {
     pub visible: bool,
     pub go_away: bool,
     /// Positioning for System 7+ auto-centering
-    pub position: DialogPosition,
+    pub position: u16,
+    pub meta: ResMeta,
     /// Non-clickable items defined in the attribute
     pub items: Vec<DialogItemDef>,
 }
@@ -52,6 +37,8 @@ pub struct DialogItemDef {
     pub item_type: DialogItemType,
     pub bounds: [i16; 4],
     pub text: String,
+    /// The resource an icon, picture or control item shows.
+    pub id: Option<i16>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -61,6 +48,7 @@ pub enum DialogItemType {
     EditText,
     Icon,
     Picture,
+    Control,
 }
 
 impl Parse for DialogFullAttr {
@@ -71,7 +59,8 @@ impl Parse for DialogFullAttr {
         let mut proc_id = 1i16; // Default: dBoxProc
         let mut visible = true;
         let mut go_away = false;
-        let mut position = DialogPosition::CenterMainScreen;
+        let mut position = encode::position::CENTER_MAIN_SCREEN;
+        let mut meta = ResMeta::default();
         let mut items = Vec::new();
 
         while !input.is_empty() {
@@ -104,34 +93,31 @@ impl Parse for DialogFullAttr {
                 }
                 "position" => {
                     let pos_ident: Ident = input.parse()?;
-                    position = match pos_ident.to_string().as_str() {
-                        "NoAutoCenter" => DialogPosition::NoAutoCenter,
-                        "AlertPositionMainScreen" => DialogPosition::AlertPositionMainScreen,
-                        "CenterMainScreen" => DialogPosition::CenterMainScreen,
-                        "AlertPositionParentWindow" => DialogPosition::AlertPositionParentWindow,
-                        "AlertPositionParentWindowScreen" => {
-                            DialogPosition::AlertPositionParentWindowScreen
-                        }
-                        other => {
-                            return Err(syn::Error::new_spanned(
-                                pos_ident,
-                                format!(
-                                    "Unknown position: {}. Expected NoAutoCenter, AlertPositionMainScreen, \
-                                     CenterMainScreen, AlertPositionParentWindow, or AlertPositionParentWindowScreen",
-                                    other
-                                ),
-                            ));
-                        }
-                    };
+                    position = encode::position::by_name(&pos_ident.to_string()).ok_or_else(|| {
+                        syn::Error::new_spanned(
+                            &pos_ident,
+                            format!(
+                                "Unknown position: {}. Expected NoAutoCenter, CenterMainScreen, AlertPositionMainScreen, \
+                                 StaggerMainScreen, or the same with ParentWindow or ParentWindowScreen",
+                                pos_ident
+                            ),
+                        )
+                    })?;
                 }
                 "items" => {
                     items = parse_items_array(input)?;
                 }
                 other => {
-                    return Err(syn::Error::new_spanned(
-                        ident,
-                        format!("Unknown attribute: {}", other),
-                    ));
+                    if !meta.parse_value(&ident, input)? {
+                        return Err(syn::Error::new_spanned(
+                            ident,
+                            format!(
+                                "Unknown attribute: {}. This macro also takes {}",
+                                other,
+                                ResMeta::KEYS
+                            ),
+                        ));
+                    }
                 }
             }
 
@@ -148,39 +134,14 @@ impl Parse for DialogFullAttr {
             visible,
             go_away,
             position,
+            meta,
             items,
         })
     }
 }
 
-/// Parse bounds array: [top, left, bottom, right]
-fn parse_bounds(input: ParseStream) -> syn::Result<[i16; 4]> {
-    let content;
-    syn::bracketed!(content in input);
-
-    let top: LitInt = content.parse()?;
-    content.parse::<Token![,]>()?;
-    let left: LitInt = content.parse()?;
-    content.parse::<Token![,]>()?;
-    let bottom: LitInt = content.parse()?;
-    content.parse::<Token![,]>()?;
-    let right: LitInt = content.parse()?;
-
-    // Allow trailing comma
-    if content.peek(Token![,]) {
-        content.parse::<Token![,]>()?;
-    }
-
-    Ok([
-        top.base10_parse()?,
-        left.base10_parse()?,
-        bottom.base10_parse()?,
-        right.base10_parse()?,
-    ])
-}
-
 /// Parse the items array in the attribute.
-fn parse_items_array(input: ParseStream) -> syn::Result<Vec<DialogItemDef>> {
+pub(crate) fn parse_items_array(input: ParseStream) -> syn::Result<Vec<DialogItemDef>> {
     let content;
     syn::bracketed!(content in input);
 
@@ -198,65 +159,15 @@ fn parse_items_array(input: ParseStream) -> syn::Result<Vec<DialogItemDef>> {
     Ok(items)
 }
 
-/// Parse a single item definition like `static_text(bounds = [...], "text")`
-fn parse_item_def(input: ParseStream) -> syn::Result<DialogItemDef> {
-    let item_type_ident: Ident = input.parse()?;
-
-    let item_type = match item_type_ident.to_string().as_str() {
-        "static_text" => DialogItemType::StaticText,
-        "user_item" => DialogItemType::UserItem,
-        "edit_text" => DialogItemType::EditText,
-        "icon" => DialogItemType::Icon,
-        "picture" => DialogItemType::Picture,
-        other => {
-            return Err(syn::Error::new_spanned(
-                item_type_ident,
-                format!("Unknown item type: {}. Expected static_text, user_item, edit_text, icon, or picture", other),
-            ));
-        }
-    };
-
-    let content;
-    syn::parenthesized!(content in input);
-
-    let mut bounds = None;
-    let mut text = String::new();
-
-    while !content.is_empty() {
-        if content.peek(Ident) {
-            let ident: Ident = content.parse()?;
-            if ident == "bounds" {
-                content.parse::<Token![=]>()?;
-                bounds = Some(parse_bounds(&content)?);
-            } else {
-                return Err(syn::Error::new_spanned(ident, "Expected 'bounds'"));
-            }
-        } else if content.peek(LitStr) {
-            let lit: LitStr = content.parse()?;
-            text = lit.value();
-        }
-
-        if content.peek(Token![,]) {
-            content.parse::<Token![,]>()?;
-        }
-    }
-
-    Ok(DialogItemDef {
-        item_type,
-        bounds: bounds.ok_or_else(|| input.error("Missing 'bounds' for item"))?,
-        text,
-    })
-}
-
 /// A parsed button variant from the enum.
-struct ParsedButton {
-    variant_ident: Ident,
-    bounds: [i16; 4],
-    text: String,
+pub(crate) struct ParsedButton {
+    pub variant_ident: Ident,
+    pub bounds: [i16; 4],
+    pub text: String,
 }
 
 /// Parse the `#[button(bounds = [...], text = "...")]` attribute.
-fn parse_button_attr(attr: &Attribute) -> syn::Result<([i16; 4], String)> {
+pub(crate) fn parse_button_attr(attr: &Attribute) -> syn::Result<([i16; 4], String)> {
     let mut bounds = None;
     let mut text = String::new();
 
@@ -299,115 +210,6 @@ fn parse_button_attr(attr: &Attribute) -> syn::Result<([i16; 4], String)> {
     Ok((bounds, text))
 }
 
-/// Generate DITL binary data.
-fn generate_ditl_binary(buttons: &[ParsedButton], extra_items: &[DialogItemDef]) -> Vec<u8> {
-    let mut data = Vec::new();
-
-    // Count total items: buttons come first, then extra items
-    let total_items = buttons.len() + extra_items.len();
-    data.extend_from_slice(&(total_items as i16 - 1).to_be_bytes()); // Item count is 0-based
-
-    // Emit buttons first (they become items 1, 2, 3, ...)
-    for button in buttons {
-        // Placeholder for handle (4 bytes)
-        data.extend_from_slice(&[0, 0, 0, 0]);
-        // Bounds
-        data.extend_from_slice(&button.bounds[0].to_be_bytes()); // top
-        data.extend_from_slice(&button.bounds[1].to_be_bytes()); // left
-        data.extend_from_slice(&button.bounds[2].to_be_bytes()); // bottom
-        data.extend_from_slice(&button.bounds[3].to_be_bytes()); // right
-        // Item type: button = 4
-        data.push(4);
-        // Text (Pascal string)
-        let text_bytes = button.text.as_bytes();
-        data.push(text_bytes.len() as u8);
-        data.extend_from_slice(text_bytes);
-        // DITL items require word alignment after the item data.
-        // If the string length (not including length byte) is odd, add padding.
-        if text_bytes.len() % 2 == 1 {
-            data.push(0);
-        }
-    }
-
-    // Emit extra items
-    for item in extra_items {
-        // Placeholder for handle (4 bytes)
-        data.extend_from_slice(&[0, 0, 0, 0]);
-        // Bounds
-        data.extend_from_slice(&item.bounds[0].to_be_bytes()); // top
-        data.extend_from_slice(&item.bounds[1].to_be_bytes()); // left
-        data.extend_from_slice(&item.bounds[2].to_be_bytes()); // bottom
-        data.extend_from_slice(&item.bounds[3].to_be_bytes()); // right
-        // Item type (non-clickable items are disabled with +128)
-        let item_type_byte = match item.item_type {
-            DialogItemType::StaticText => 8 + 128,  // statText (disabled)
-            DialogItemType::UserItem => 0 + 128,    // userItem (disabled)
-            DialogItemType::EditText => 16,         // editText (enabled for input)
-            DialogItemType::Icon => 32 + 128,       // iconItem (disabled)
-            DialogItemType::Picture => 64 + 128,    // picItem (disabled)
-        };
-        data.push(item_type_byte);
-        // Text (Pascal string)
-        let text_bytes = item.text.as_bytes();
-        data.push(text_bytes.len() as u8);
-        data.extend_from_slice(text_bytes);
-        // DITL items require word alignment after the item data.
-        // If the string length (not including length byte) is odd, add padding.
-        if text_bytes.len() % 2 == 1 {
-            data.push(0);
-        }
-    }
-
-    data
-}
-
-/// Generate DLOG binary data (extended format with positioning).
-///
-/// Extended DLOG resource format:
-/// - Bounds rectangle (8 bytes)
-/// - procID (2 bytes)
-/// - visible (2 bytes)
-/// - goAwayFlag (2 bytes)
-/// - refCon (4 bytes)
-/// - DITL ID (2 bytes)
-/// - Title (Pascal string)
-/// - Position code (2 bytes): System 7+ auto-positioning (extended format)
-fn generate_dlog_binary(attr: &DialogFullAttr) -> Vec<u8> {
-    let mut data = Vec::new();
-
-    // Bounds (8 bytes)
-    data.extend_from_slice(&attr.bounds[0].to_be_bytes()); // top
-    data.extend_from_slice(&attr.bounds[1].to_be_bytes()); // left
-    data.extend_from_slice(&attr.bounds[2].to_be_bytes()); // bottom
-    data.extend_from_slice(&attr.bounds[3].to_be_bytes()); // right
-
-    // procID (2 bytes)
-    data.extend_from_slice(&attr.proc_id.to_be_bytes());
-
-    // visible (2 bytes) - 0xFF00 for visible, 0 for hidden
-    data.extend_from_slice(&(if attr.visible { 0xFF00u16 } else { 0u16 }).to_be_bytes());
-
-    // goAwayFlag (2 bytes) - 0x0100 for go-away, 0 for none
-    data.extend_from_slice(&(if attr.go_away { 0x0100u16 } else { 0u16 }).to_be_bytes());
-
-    // refCon (4 bytes)
-    data.extend_from_slice(&[0, 0, 0, 0]);
-
-    // DITL resource ID (2 bytes) - same as DLOG ID
-    data.extend_from_slice(&attr.id.to_be_bytes());
-
-    // Title (Pascal string)
-    let title_bytes = attr.title.as_bytes();
-    data.push(title_bytes.len() as u8);
-    data.extend_from_slice(title_bytes);
-
-    // Extended DLOG: positioning code (System 7+)
-    // Appended after title for extended format
-    data.extend_from_slice(&(attr.position as u16).to_be_bytes());
-
-    data
-}
-
 /// Process the `#[dialog]` attribute macro.
 pub fn process_dialog_full_enum(attr: DialogFullAttr, item: ItemEnum) -> syn::Result<TokenStream> {
     let enum_name = &item.ident;
@@ -433,31 +235,25 @@ pub fn process_dialog_full_enum(attr: DialogFullAttr, item: ItemEnum) -> syn::Re
         }
     }
 
-    // Generate DITL binary
-    let ditl_binary = generate_ditl_binary(&buttons, &attr.items);
-
-    // Register DITL resource
-    if let Err(e) = registry::register_resource_binary(
-        "DITL",
-        dialog_id,
-        &format!("{}_DITL", enum_name),
-        &ditl_binary,
-    ) {
-        eprintln!("Warning: Failed to register DITL resource: {}", e);
-    }
-
-    // Generate DLOG binary
-    let dlog_binary = generate_dlog_binary(&attr);
-
-    // Register DLOG resource
-    if let Err(e) = registry::register_resource_binary(
-        "DLOG",
-        dialog_id,
-        &format!("{}_DLOG", enum_name),
-        &dlog_binary,
-    ) {
-        eprintln!("Warning: Failed to register DLOG resource: {}", e);
-    }
+    // The DITL and DLOG resources. The name is the dialog's.
+    let item_meta = ResMeta { name: None, attrs: attr.meta.attrs };
+    ditl_items(&buttons, &attr.items)
+        .and_then(|items| encode::ditl(&items))
+        .and_then(|data| registry::define("DITL", dialog_id, &item_meta, &data, Vec::new()))
+        .map_err(|e| syn::Error::new_spanned(enum_name, e))?;
+    let dialog = encode::Dialog {
+        bounds: attr.bounds,
+        proc_id: attr.proc_id,
+        visible: attr.visible,
+        go_away: attr.go_away,
+        ref_con: 0,
+        ditl_id: dialog_id,
+        title: attr.title.clone(),
+        position: attr.position,
+    };
+    encode::dlog(&dialog)
+        .and_then(|data| registry::define("DLOG", dialog_id, &attr.meta, &data, Vec::new()))
+        .map_err(|e| syn::Error::new_spanned(enum_name, e))?;
 
     // Generate from_item match arms (buttons are items 1, 2, 3, ...)
     let from_arms: Vec<_> = buttons
@@ -525,4 +321,136 @@ pub fn process_dialog_full_enum(attr: DialogFullAttr, item: ItemEnum) -> syn::Re
             }
         }
     })
+}
+
+/// One number of a rectangle, which may be negative.
+fn parse_i16(input: ParseStream) -> syn::Result<i16> {
+    let negative = input.parse::<Option<Token![-]>>()?.is_some();
+    let lit: LitInt = input.parse()?;
+    let value: i32 = lit.base10_parse()?;
+    i16::try_from(if negative { -value } else { value })
+        .map_err(|_| syn::Error::new_spanned(lit, "does not fit in 16 bits"))
+}
+
+/// Parse bounds array: [top, left, bottom, right]
+pub(crate) fn parse_bounds(input: ParseStream) -> syn::Result<[i16; 4]> {
+    let content;
+    syn::bracketed!(content in input);
+    let mut values = [0i16; 4];
+    for (n, value) in values.iter_mut().enumerate() {
+        if n > 0 {
+            content.parse::<Token![,]>()?;
+        }
+        *value = parse_i16(&content)?;
+    }
+    content.parse::<Option<Token![,]>>()?;
+    if !content.is_empty() {
+        return Err(content.error("bounds are 4 numbers: [top, left, bottom, right]"));
+    }
+    Ok(values)
+}
+
+/// Parse a single item definition: `static_text(bounds = [...], "text")`,
+/// `edit_text(bounds = [...], "initial text")`, `user_item(bounds = [...])`,
+/// or `icon`, `picture` or `control` with `(bounds = [...], id = 128)`.
+pub(crate) fn parse_item_def(input: ParseStream) -> syn::Result<DialogItemDef> {
+    let item_type_ident: Ident = input.parse()?;
+
+    let item_type = match item_type_ident.to_string().as_str() {
+        "static_text" => DialogItemType::StaticText,
+        "user_item" => DialogItemType::UserItem,
+        "edit_text" => DialogItemType::EditText,
+        "icon" => DialogItemType::Icon,
+        "picture" => DialogItemType::Picture,
+        "control" => DialogItemType::Control,
+        other => {
+            return Err(syn::Error::new_spanned(
+                item_type_ident,
+                format!(
+                    "Unknown item type: {}. Expected static_text, user_item, edit_text, icon, picture, or control",
+                    other
+                ),
+            ));
+        }
+    };
+
+    let content;
+    syn::parenthesized!(content in input);
+
+    let mut bounds = None;
+    let mut text = String::new();
+    let mut id = None;
+
+    while !content.is_empty() {
+        if content.peek(Ident) {
+            let ident: Ident = content.parse()?;
+            content.parse::<Token![=]>()?;
+            if ident == "bounds" {
+                bounds = Some(parse_bounds(&content)?);
+            } else if ident == "id" {
+                id = Some(parse_i16(&content)?);
+            } else {
+                return Err(syn::Error::new_spanned(ident, "Expected 'bounds' or 'id'"));
+            }
+        } else if content.peek(LitStr) {
+            let lit: LitStr = content.parse()?;
+            text = lit.value();
+        } else {
+            return Err(content.error("Expected 'bounds = [...]', 'id = ...' or a string"));
+        }
+
+        if content.peek(Token![,]) {
+            content.parse::<Token![,]>()?;
+        }
+    }
+
+    let needs_id = matches!(
+        item_type,
+        DialogItemType::Icon | DialogItemType::Picture | DialogItemType::Control
+    );
+    if needs_id && id.is_none() {
+        return Err(syn::Error::new_spanned(
+            item_type_ident,
+            "this item shows a resource: give its ID, as in (bounds = [...], id = 128)",
+        ));
+    }
+    if !needs_id && id.is_some() {
+        return Err(syn::Error::new_spanned(item_type_ident, "this item takes no 'id'"));
+    }
+
+    Ok(DialogItemDef {
+        item_type,
+        bounds: bounds.ok_or_else(|| input.error("Missing 'bounds' for item"))?,
+        text,
+        id,
+    })
+}
+
+/// The items of a dialog or alert: the buttons first (items 1, 2, 3, ...),
+/// then the others. Only buttons, edit text and controls report clicks.
+pub(crate) fn ditl_items(
+    buttons: &[ParsedButton],
+    extra_items: &[DialogItemDef],
+) -> Result<Vec<encode::DialogItem>, String> {
+    let mut items = Vec::new();
+    for button in buttons {
+        items.push(encode::DialogItem {
+            bounds: button.bounds,
+            kind: encode::ItemKind::Button(button.text.clone()),
+            enabled: true,
+        });
+    }
+    for item in extra_items {
+        let id = item.id.unwrap_or(0);
+        let (kind, enabled) = match item.item_type {
+            DialogItemType::StaticText => (encode::ItemKind::StaticText(item.text.clone()), false),
+            DialogItemType::UserItem => (encode::ItemKind::UserItem, false),
+            DialogItemType::EditText => (encode::ItemKind::EditText(item.text.clone()), true),
+            DialogItemType::Icon => (encode::ItemKind::Icon(id), false),
+            DialogItemType::Picture => (encode::ItemKind::Picture(id), false),
+            DialogItemType::Control => (encode::ItemKind::Control(id), true),
+        };
+        items.push(encode::DialogItem { bounds: item.bounds, kind, enabled });
+    }
+    Ok(items)
 }

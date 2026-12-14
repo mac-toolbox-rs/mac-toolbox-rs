@@ -238,7 +238,7 @@ impl EventRecord {
     /// Compare against constants in `event_kind` module.
     #[inline]
     pub const fn what(&self) -> u16 {
-        self.0.what
+        self.0.what as u16
     }
 
     /// Get the event message.
@@ -250,13 +250,13 @@ impl EventRecord {
     /// - Disk events: drive number (high word), result code (low word)
     #[inline]
     pub const fn message(&self) -> u32 {
-        self.0.message
+        self.0.message as u32
     }
 
     /// Get the event timestamp in ticks (1/60th second).
     #[inline]
     pub const fn when(&self) -> u32 {
-        self.0.when
+        self.0.when as u32
     }
 
     /// Get the mouse location in global coordinates.
@@ -270,19 +270,19 @@ impl EventRecord {
     /// For a more convenient interface, use `modifiers()`.
     #[inline]
     pub const fn modifiers_raw(&self) -> u16 {
-        self.0.modifiers
+        self.0.modifiers as u16
     }
 
     /// Get the modifier key state.
     #[inline]
     pub const fn modifiers(&self) -> Modifiers {
-        Modifiers(self.0.modifiers)
+        Modifiers(self.0.modifiers as u16)
     }
 
     /// Check if this is a null (no event) event.
     #[inline]
     pub const fn is_null(&self) -> bool {
-        self.0.what == event_kind::NULL_EVENT
+        self.0.what as u16 == event_kind::NULL_EVENT
     }
 
     /// Extract character code and key code from a key event.
@@ -312,7 +312,7 @@ impl EventRecord {
     /// Only meaningful for activate events.
     #[inline]
     pub const fn is_activating(&self) -> bool {
-        self.0.modifiers & modifier_bits::ACTIVE_FLAG != 0
+        self.0.modifiers as u16 & modifier_bits::ACTIVE_FLAG != 0
     }
 
     /// Get a pointer to the underlying sys::EventRecord for FFI calls.
@@ -389,7 +389,7 @@ impl core::fmt::Debug for EventRecord {
 /// ```
 #[inline]
 pub fn get_next_event(mask: u16, event: &mut EventRecord) -> bool {
-    unsafe { sys::GetNextEvent(mask, event.as_mut_ptr()) != 0 }
+    unsafe { sys::GetNextEvent(mask as i16, event.as_mut_ptr()) != 0 }
 }
 
 /// Wait for the next event with optional sleep.
@@ -425,7 +425,7 @@ pub fn get_next_event(mask: u16, event: &mut EventRecord) -> bool {
 /// ```
 #[inline]
 pub fn wait_next_event(mask: u16, event: &mut EventRecord, sleep: u32) -> bool {
-    unsafe { sys::WaitNextEvent(mask, event.as_mut_ptr(), sleep, ptr::null_mut()) != 0 }
+    unsafe { wait_next_event_raw(mask, event, sleep, ptr::null_mut()) }
 }
 
 /// Wait for the next event with cursor region tracking.
@@ -454,7 +454,7 @@ pub unsafe fn wait_next_event_rgn(
     sleep: u32,
     mouse_rgn: sys::RgnHandle,
 ) -> bool {
-    sys::WaitNextEvent(mask, event.as_mut_ptr(), sleep, mouse_rgn) != 0
+    wait_next_event_raw(mask, event, sleep, mouse_rgn)
 }
 
 /// Check if an event is available without removing it.
@@ -471,7 +471,7 @@ pub unsafe fn wait_next_event_rgn(
 /// `true` if a matching event is available, `false` otherwise.
 #[inline]
 pub fn event_avail(mask: u16, event: &mut EventRecord) -> bool {
-    unsafe { sys::EventAvail(mask, event.as_mut_ptr()) != 0 }
+    unsafe { sys::EventAvail(mask as i16, event.as_mut_ptr()) != 0 }
 }
 
 /// Remove events from the event queue.
@@ -482,7 +482,7 @@ pub fn event_avail(mask: u16, event: &mut EventRecord) -> bool {
 /// * `stop_mask` - Event types to stop flushing at (0 to flush all matching).
 #[inline]
 pub fn flush_events(which_mask: u16, stop_mask: u16) {
-    unsafe { sys::FlushEvents(which_mask, stop_mask) }
+    unsafe { sys::FlushEvents(which_mask as i16, stop_mask as i16) }
 }
 
 // ============================================================================
@@ -494,7 +494,7 @@ pub fn flush_events(which_mask: u16, stop_mask: u16) {
 /// Two clicks within this interval are considered a double-click.
 #[inline]
 pub fn get_double_click_time() -> u32 {
-    unsafe { sys::GetDblTime() }
+    unsafe { sys::GetDblTime() as u32 }
 }
 
 /// Get the caret blink time in ticks.
@@ -502,7 +502,7 @@ pub fn get_double_click_time() -> u32 {
 /// Use this as the sleep time when editing text to ensure proper cursor blinking.
 #[inline]
 pub fn get_caret_time() -> u32 {
-    unsafe { sys::GetCaretTime() }
+    unsafe { sys::GetCaretTime() as u32 }
 }
 
 // ============================================================================
@@ -1286,5 +1286,22 @@ pub fn find_window(point: Point) -> WindowPart {
         window_part_code::IN_ZOOM_IN => WindowPart::ZoomIn(WindowId::from_ptr(window_ref)),
         window_part_code::IN_ZOOM_OUT => WindowPart::ZoomOut(WindowId::from_ptr(window_ref)),
         _ => WindowPart::Desktop, // Unknown part code, treat as desktop
+    }
+}
+
+/// `WaitNextEvent`, or on a system without it (see [`crate::compat`]) what
+/// programs did before: `SystemTask` and `GetNextEvent`.
+#[inline]
+unsafe fn wait_next_event_raw(
+    mask: u16,
+    event: &mut EventRecord,
+    sleep: u32,
+    mouse_rgn: sys::RgnHandle,
+) -> bool {
+    if crate::compat::has_wait_next_event() {
+        sys::WaitNextEvent(mask as i16, event.as_mut_ptr(), sleep as i32, mouse_rgn) != 0
+    } else {
+        sys::SystemTask();
+        sys::GetNextEvent(mask as i16, event.as_mut_ptr()) != 0
     }
 }

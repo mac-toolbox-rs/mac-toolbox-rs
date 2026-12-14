@@ -13,13 +13,14 @@
 
 #![no_std]
 #![no_main]
+#![forbid(unsafe_code)]
 
 use mac_toolbox_app::prelude::*;
 use mac_toolbox_core::controls::{ControlHandle, ControlId};
 use mac_toolbox_core::events::{event_mask, flush_events};
 use mac_toolbox_core::quickdraw::Rect;
 use mac_toolbox_core::textedit::TextEditHandle;
-use mac_toolbox_core::windows::{Window, WindowId, WindowTemplate};
+use mac_toolbox_core::windows::{Window, WindowId};
 use mac_toolbox_macros::mac_main;
 use mac_toolbox_rsrc::*;
 
@@ -291,12 +292,10 @@ impl ResourceApp {
         let scroll_bounds = Rect::new(260, 300, 280, 460);
         self.volume_scroll = windows.create_scroll_bar(window, &scroll_bounds, 50, 0, 100);
 
-        // Create a popup menu for color selection from CNTL resource.
-        unsafe {
-            let menu_handle = mac_toolbox_core::sys::GetMenu(200);
-            if !menu_handle.is_null() {
-                mac_toolbox_core::sys::InsertMenu(menu_handle, -1);
-            }
+        // Create a popup menu for color selection from CNTL resource. The
+        // menu it shows must be in the menu list first, outside the menu bar.
+        if let Some(colors) = mac_toolbox_core::menus::Menu::from_resource(ResourceId::new(200)) {
+            colors.insert_as_popup();
         }
         // Now create the control from the CNTL resource
         self.color_popup = windows.create_control_from_resource(COLOR_POPUP_CNTL, window);

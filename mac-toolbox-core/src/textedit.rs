@@ -383,6 +383,7 @@ impl TextStyle {
             tsFace: self.face.to_raw(),
             tsSize: self.size,
             tsColor: self.color.to_sys(),
+            filler: 0,
         }
     }
 
@@ -527,7 +528,7 @@ impl TextEditId {
         let bytes = text.as_bytes();
         unsafe {
             sys::TESetText(
-                bytes.as_ptr() as *const core::ffi::c_void,
+                bytes.as_ptr() as sys::Ptr,
                 bytes.len() as i32,
                 self.0,
             )
@@ -810,7 +811,7 @@ impl TextEditId {
         unsafe {
             sys::TESetStyle(
                 mode.to_raw(),
-                &sys_style,
+                &sys_style as *const sys::TextStyle as *mut sys::TextStyle,
                 if redraw { 1 } else { 0 },
                 self.0,
             )

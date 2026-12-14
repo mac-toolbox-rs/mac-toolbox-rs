@@ -44,6 +44,16 @@ pub trait Manager: Sized + 'static {
     /// This is called once at startup by [`AppBuilder::add_manager`](crate::AppBuilder::add_manager).
     /// The implementation should call the appropriate Toolbox initialization function.
     fn init();
+
+    /// Shut the subsystem down, when the event loop has ended and before the
+    /// application quits. Most managers have nothing to do.
+    ///
+    /// The framework calls this only for the managers in the application's
+    /// set, so a program links only the code of the managers it uses (an
+    /// application without [`OpenTransport`](crate::manager::OpenTransport)
+    /// imports nothing from the Open Transport libraries).
+    #[inline]
+    fn shutdown() {}
 }
 
 /// A compile-time collection of managers.
@@ -61,6 +71,9 @@ pub trait ManagerSet: Sized + 'static {
     ///
     /// This recursively initializes dependencies first, then each manager.
     fn init_all();
+
+    /// Shut down all managers in this set, the last one initialized first.
+    fn shutdown_all();
 
     /// Check if this set contains a specific manager type.
     ///

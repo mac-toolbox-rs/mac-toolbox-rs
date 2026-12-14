@@ -125,8 +125,8 @@ pub fn get_date_time() -> u32 {
 /// ```
 #[inline(always)]
 pub fn delay(ticks: u32) -> u32 {
-    let mut final_ticks: mac_toolbox_sys::c_ulong = 0;
-    unsafe { mac_toolbox_sys::Delay(ticks as mac_toolbox_sys::c_ulong, &mut final_ticks) }
+    let mut final_ticks: i32 = 0;
+    unsafe { mac_toolbox_sys::Delay(ticks as i32, &mut final_ticks) }
     final_ticks as u32
 }
 

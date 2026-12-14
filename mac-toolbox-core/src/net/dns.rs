@@ -8,22 +8,10 @@ use super::types::Ipv4Addr;
 use crate::collections::{HVec, StringHandle};
 use crate::sys;
 
-// Manual extern declaration for OTOpenInternetServicesPriv.
-// The Classic Mac OS headers declare OTOpenInternetServices, but the
-// OpenTptInternetLib library exports OTOpenInternetServicesPriv instead.
-// This is Apple's internal naming convention - the public API macros in
-// the headers call the Priv version internally.
-extern "C" {
-    fn OTOpenInternetServicesPriv(
-        cfig: sys::OTConfigurationRef,
-        oflag: sys::OTOpenFlags,
-        err: *mut sys::OSStatus,
-    ) -> sys::InetSvcRef;
-}
-
-/// The default path for Internet Services.
-/// This is "tcp" which opens the TCP/IP provider.
-const INET_SERVICES_PATH: &[u8] = b"tcp\0";
+/// `kDefaultInternetServicesPath`: the configuration that stands for the
+/// Internet services provider. (A configuration made from "tcp" opens, but
+/// its name lookups fail with `kOTBadNameErr`.)
+const DEFAULT_INTERNET_SERVICES: isize = -3;
 
 /// DNS resolver for hostname lookups.
 ///
@@ -60,20 +48,12 @@ impl DnsResolver {
     /// - `OTError::NotInitialized` - Open Transport not initialized
     /// - `OTError::OutOfMemory` - Insufficient memory
     pub fn new() -> OTResult<Self> {
-        // Create a configuration for TCP/IP services
-        let config = unsafe {
-            sys::OTCreateConfiguration(INET_SERVICES_PATH.as_ptr() as *const i8)
-        };
-
-        if config.is_null() {
-            return Err(OTError::BadName);
-        }
+        let config = DEFAULT_INTERNET_SERVICES as sys::OTConfigurationRef;
 
         let mut err: sys::OSStatus = 0;
 
-        // Use OTOpenInternetServicesPriv - the actual symbol exported by the library
         let svc = unsafe {
-            OTOpenInternetServicesPriv(
+            sys::OTOpenInternetServices(
                 config,
                 0, // flags
                 &mut err,

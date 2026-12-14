@@ -1,12 +1,34 @@
 {
-    "rust-analyzer.server.path": "/Users/kirk/repos/toolchain-macos9/rust/build/aarch64-apple-darwin/stage2-tools-bin/rust-analyzer",
-    "rust-analyzer.procMacro.server": "/Users/kirk/repos/toolchain-macos9/rust/build/aarch64-apple-darwin/stage2-tools-bin/rust-analyzer-proc-macro-srv",
-    "rust-analyzer.cargo.path": "/Users/kirk/repos/toolchain-macos9/rust/build/aarch64-apple-darwin/stage2-tools-bin/cargo",
-    "rust-analyzer.procMacro.enable": true,
-    "rust-analyzer.cargo.sysroot": "/Users/kirk/repos/toolchain-macos9/rust/build/aarch64-apple-darwin/stage2",
-    "rust-analyzer.cargo.target": null,
-    "rust-analyzer.check.allTargets": false,
-    "rust-analyzer.check.targets": [],
+    // The compiler is the one .cargo/config.toml names: upstream Rust with the
+    // classic Mac OS targets, in ../rust-lang-rust. rust-analyzer takes its
+    // standard library sources and its proc-macro server
+    // (libexec/rust-analyzer-proc-macro-srv) from the same build, so macros are
+    // expanded by the compiler that built them. The server itself is the one
+    // that comes with the VS Code extension.
+    "rust-analyzer.cargo.sysroot": "/Users/kirk/repos/classic-mac/projects/rust-lang-rust/build/host/stage1",
+    // cargo is the one that compiler was built with (stage0). Without this,
+    // rust-analyzer asks rustup for the cargo of the folder above, which has
+    // none, and rustup falls back to whichever nightly is installed. RUSTC
+    // keeps every cargo run on the compiler that knows the Mac targets, also
+    // the one in the library sources, where .cargo/config.toml does not apply.
+    "rust-analyzer.cargo.extraEnv": {
+        "RUSTUP_TOOLCHAIN": "/Users/kirk/repos/classic-mac/projects/rust-lang-rust/build/host/stage0",
+        "RUSTC": "/Users/kirk/repos/classic-mac/projects/rust-lang-rust/build/host/stage1/bin/rustc"
+    },
+    // Analyse the code as built for PowerPC. For the 68k or A/UX view, put
+    // "m68k-unknown-macosclassic" or "m68k-unknown-aux" here and in the check
+    // command below, then restart the server.
+    "rust-analyzer.cargo.target": "powerpc-unknown-macos9",
     "rust-analyzer.cargo.features": ["panic_alert", "utf8", "alloc"],
+    "rust-analyzer.procMacro.enable": true,
+    // Check on save: the Mac crates and their examples. (macpak and the macro
+    // crates are host programs; `just check` covers everything.)
+    "rust-analyzer.check.overrideCommand": [
+        "cargo", "check", "--message-format=json",
+        "--target", "powerpc-unknown-macos9",
+        "-p", "mac-toolbox-core", "-p", "mac-toolbox-app",
+        "--lib", "--examples",
+        "--features", "mac-toolbox-core/panic_alert,mac-toolbox-core/utf8,mac-toolbox-core/alloc"
+    ],
     "cSpell.words": ["OT"]
 }

@@ -8,6 +8,7 @@
 
 #![no_std]
 #![no_main]
+#![forbid(unsafe_code)]
 
 use mac_toolbox_core::collections::{hvec, HVec};
 use mac_toolbox_core::handle::Handle;

@@ -8,10 +8,6 @@ use proc_macro::TokenStream;
 use quote::{format_ident, quote};
 use syn::{parse_macro_input, ItemFn, ItemStruct, LitStr, Meta, ReturnType, Type};
 
-use base64::{engine::general_purpose::STANDARD, Engine};
-use std::fs::{create_dir_all, OpenOptions};
-use std::io::Write;
-use std::path::PathBuf;
 
 // ============================================================================
 // Panic Alert Resources
@@ -74,78 +70,35 @@ fn generate_panic_ditl_binary() -> Vec<u8> {
     data
 }
 
-/// Register a resource in the registry file.
-fn register_resource_binary(
-    type_code: &str,
-    id: i16,
-    name: &str,
-    data: &[u8],
-) -> Result<(), String> {
-    let path = match resource_registry_path() {
-        Some(p) => p,
-        None => return Ok(()), // Not in build context
-    };
-
-    if let Some(parent) = path.parent() {
-        let _ = create_dir_all(parent);
+/// A static that holds a resource, in the object file section `.mac_rsrc`.
+/// The link step (`tools/mac_link.py`) collects these into the application's
+/// resource fork. The record's layout is described in
+/// `mac-toolbox-rsrc-macros/src/registry.rs`.
+fn embed_resource(type_code: &[u8; 4], id: i16, data: &[u8]) -> proc_macro2::TokenStream {
+    let mut bytes = Vec::with_capacity(20 + data.len());
+    bytes.extend_from_slice(b"MacRsrc\x02");
+    bytes.extend_from_slice(type_code);
+    bytes.extend_from_slice(&id.to_be_bytes());
+    bytes.extend_from_slice(&[0, 0]); // no attributes, no name
+    bytes.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    bytes.extend_from_slice(data);
+    let len = proc_macro2::Literal::usize_unsuffixed(bytes.len());
+    let lit = proc_macro2::Literal::byte_string(&bytes);
+    quote! {
+        const _: () = {
+            #[cfg(any(target_arch = "m68k", target_arch = "powerpc"))]
+            #[used]
+            #[link_section = ".mac_rsrc"]
+            static MAC_RESOURCE: [u8; #len] = *#lit;
+        };
     }
-
-    let base64_data = STANDARD.encode(data);
-    let entry = format!("{}|{}|{}|{}\n", type_code, id, name, base64_data);
-
-    let mut file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)
-        .map_err(|e| format!("Failed to open registry file: {}", e))?;
-
-    file.write_all(entry.as_bytes())
-        .map_err(|e| format!("Failed to write to registry: {}", e))?;
-
-    Ok(())
 }
 
-/// Get the resource registry file path.
-fn resource_registry_path() -> Option<PathBuf> {
-    if let Ok(manifest_dir) = std::env::var("CARGO_MANIFEST_DIR") {
-        let mut path = PathBuf::from(&manifest_dir);
-
-        // Walk up to find workspace root
-        loop {
-            let cargo_toml = path.join("Cargo.toml");
-            if cargo_toml.exists() {
-                if let Ok(content) = std::fs::read_to_string(&cargo_toml) {
-                    if content.contains("[workspace]") {
-                        break;
-                    }
-                }
-            }
-            if !path.pop() {
-                path = PathBuf::from(&manifest_dir);
-                break;
-            }
-        }
-
-        let resources_dir = path.join("target").join("resources");
-        let _ = create_dir_all(&resources_dir);
-        return Some(resources_dir.join("mac-toolbox.registry"));
-    }
-    None
-}
-
-/// Register the panic alert resources (called during macro expansion).
-fn register_panic_resources() {
-    // Generate and register ALRT resource
-    let alrt_data = generate_panic_alrt_binary();
-    if let Err(e) = register_resource_binary("ALRT", PANIC_ALERT_ID, "PANIC_ALRT", &alrt_data) {
-        eprintln!("Warning: Failed to register panic ALRT: {}", e);
-    }
-
-    // Generate and register DITL resource
-    let ditl_data = generate_panic_ditl_binary();
-    if let Err(e) = register_resource_binary("DITL", PANIC_ALERT_ID, "PANIC_DITL", &ditl_data) {
-        eprintln!("Warning: Failed to register panic DITL: {}", e);
-    }
+/// The panic alert's resources (ALRT and DITL), as statics for the output.
+fn panic_resources() -> proc_macro2::TokenStream {
+    let alrt = embed_resource(b"ALRT", PANIC_ALERT_ID, &generate_panic_alrt_binary());
+    let ditl = embed_resource(b"DITL", PANIC_ALERT_ID, &generate_panic_ditl_binary());
+    quote!(#alrt #ditl)
 }
 
 /// Check if a return type is a Result type.
@@ -303,14 +256,18 @@ pub fn mac_main(attr: TokenStream, input: TokenStream) -> TokenStream {
             // ====================================================================
 
             mod __mac_alloc {
-                // Import Memory Manager functions
-                extern "C" {
-                    pub fn NewPtr(byteCount: i32) -> *mut u8;
-                    pub fn NewPtrClear(byteCount: i32) -> *mut u8;
-                    pub fn DisposePtr(p: *mut u8);
-                    pub fn SetPtrSize(p: *mut u8, newSize: i32);
-                    pub fn MemError() -> i16;
-                }
+                // The Memory Manager's calls, as plain byte-pointer functions.
+                use ::mac_toolbox_core::sys;
+                #[inline(always)]
+                unsafe fn NewPtr(size: i32) -> *mut u8 { sys::NewPtr(size) as *mut u8 }
+                #[inline(always)]
+                unsafe fn NewPtrClear(size: i32) -> *mut u8 { sys::NewPtrClear(size) as *mut u8 }
+                #[inline(always)]
+                unsafe fn DisposePtr(p: *mut u8) { sys::DisposePtr(p as sys::Ptr) }
+                #[inline(always)]
+                unsafe fn SetPtrSize(p: *mut u8, size: i32) { sys::SetPtrSize(p as sys::Ptr, size) }
+                #[inline(always)]
+                unsafe fn MemError() -> i16 { sys::MemError() }
 
                 /// Global allocator using Mac OS Memory Manager.
                 ///
@@ -448,9 +405,9 @@ pub fn mac_main(attr: TokenStream, input: TokenStream) -> TokenStream {
         }
     };
 
-    // Always register panic alert resources - they're small and only used
-    // if the panic_alert feature is enabled at the user crate level.
-    register_panic_resources();
+    // The panic alert's resources are always in the program: they are small,
+    // and only used if the panic_alert feature is enabled at the user crate level.
+    let panic_resources = panic_resources();
 
     // Generate panic handler - feature check happens in the GENERATED code,
     // not at proc-macro compile time. This allows the user's crate features
@@ -484,24 +441,29 @@ pub fn mac_main(attr: TokenStream, input: TokenStream) -> TokenStream {
         #[cfg(not(feature = "panic_alert"))]
         #[panic_handler]
         fn _panic(_: &::core::panic::PanicInfo) -> ! {
-            unsafe { ExitToShell() }
+            ::mac_toolbox_core::processes::exit_to_shell()
         }
     };
 
+    // The program's entry point is `main`, as in C:
+    // - PowerPC: the Code Fragment Manager calls it (peflink's default entry).
+    // - 68k: the SDK's start code (start.S, the first bytes of CODE 1) calls it
+    //   after relocating the program.
+    // - A/UX: its start-up code (maccrt0.o) calls it after `InitMac`, with
+    //   argc, argv and envp, which are not looked at here.
     let output = quote! {
-        extern "C" {
-            fn ExitToShell() -> !;
-        }
-
         #[no_mangle]
-        pub extern "C" fn __start() -> ! {
+        pub extern "C" fn main() -> ! {
+            ::mac_toolbox_core::processes::enter();
             #main_call
-            unsafe { ExitToShell() }
+            ::mac_toolbox_core::processes::exit_to_shell()
         }
 
         #panic_handler
 
         #allocator_code
+
+        #panic_resources
     };
 
     TokenStream::from(output)

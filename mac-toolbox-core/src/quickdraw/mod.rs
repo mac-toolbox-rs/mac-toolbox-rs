@@ -45,6 +45,7 @@ pub mod port;
 mod types;
 
 use crate::sys;
+#[cfg(not(target_os = "aux"))]
 use core::ptr;
 
 // ============================================================================
@@ -54,7 +55,19 @@ use core::ptr;
 /// Global storage for QuickDraw globals.
 /// Classic Mac OS requires this to be at a stable memory address for the
 /// program's lifetime - it cannot be on the stack.
+#[cfg(not(target_os = "aux"))]
 pub(crate) static mut QD_GLOBALS: globals::QDGlobals = globals::QDGlobals::new();
+
+// A/UX: the globals are the ones its Toolbox library keeps for every program
+// (`qd` in A/UX's C headers is `*__tb_qdVars`). They must not be in the
+// program's own data. When a program ends, A/UX's Macintosh environment closes
+// its windows from another UNIX process, with A5 still the dead program's, and
+// QuickDraw follows (A5) to the globals: the library's are at the same address
+// in every process, the program's own data is not there any more.
+#[cfg(target_os = "aux")]
+unsafe extern "C" {
+    static __tb_qdVars: *mut globals::QDGlobals;
+}
 
 /// Get a mutable pointer to QD_GLOBALS for initialization.
 ///
@@ -62,13 +75,16 @@ pub(crate) static mut QD_GLOBALS: globals::QDGlobals = globals::QDGlobals::new()
 /// crate's internal QDGlobals storage.
 #[inline]
 pub fn qd_globals_mut_ptr() -> *mut globals::QDGlobals {
-    ptr::addr_of_mut!(QD_GLOBALS)
+    #[cfg(not(target_os = "aux"))]
+    return ptr::addr_of_mut!(QD_GLOBALS);
+    #[cfg(target_os = "aux")]
+    return unsafe { __tb_qdVars };
 }
 
 /// Get a const pointer to QD_GLOBALS for reading.
 #[inline]
 fn qd_globals_ptr() -> *const globals::QDGlobals {
-    ptr::addr_of!(QD_GLOBALS)
+    qd_globals_mut_ptr()
 }
 
 pub use drawing::{
@@ -216,7 +232,7 @@ pub fn set_arrow_cursor() {
         let qd = qd_globals_ptr();
         // Get the arrow cursor from QDGlobals and set it
         let arrow = (*qd).arrow();
-        sys::SetCursor(&arrow);
+        sys::SetCursor(&arrow as *const sys::Cursor as *mut sys::Cursor);
     }
 }
 

@@ -317,13 +317,29 @@ macro_rules! impl_common_port_ops {
             }
 
             // ================================================================
+            // Icons
+            // ================================================================
+
+            /// Draw an icon (`ICON` resource) in a rectangle. Returns `false`
+            /// when there is no icon with this ID.
+            #[inline]
+            pub fn plot_icon(&self, r: &Rect, icon_id: i16) -> bool {
+                let icon = unsafe { sys::GetIcon(icon_id) };
+                if icon.is_null() {
+                    return false;
+                }
+                unsafe { sys::PlotIcon(r.as_ptr(), icon) };
+                true
+            }
+
+            // ================================================================
             // Clipping
             // ================================================================
 
             /// Set the clipping rectangle.
             #[inline]
             pub fn clip_rect(&self, r: &Rect) {
-                unsafe { sys::ClipRect(r.as_ptr()) }
+                unsafe { sys::ClipRect(r.as_ptr() as *mut sys::Rect) }
             }
         }
     };
@@ -343,7 +359,7 @@ impl<'a> GraphicsPen<'a> {
     /// This is only available on color graphics ports (from [`Window`](crate::windows::Window)).
     #[inline]
     pub fn rgb_fore_color(&self, color: &RGBColor) {
-        unsafe { sys::RGBForeColor(color.as_ptr()) }
+        unsafe { sys::RGBForeColor(color.as_ptr() as *mut sys::RGBColor) }
     }
 
     /// Set the background color.
@@ -351,7 +367,7 @@ impl<'a> GraphicsPen<'a> {
     /// This is only available on color graphics ports (from [`Window`](crate::windows::Window)).
     #[inline]
     pub fn rgb_back_color(&self, color: &RGBColor) {
-        unsafe { sys::RGBBackColor(color.as_ptr()) }
+        unsafe { sys::RGBBackColor(color.as_ptr() as *mut sys::RGBColor) }
     }
 }
 

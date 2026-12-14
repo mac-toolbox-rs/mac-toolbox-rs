@@ -14,7 +14,7 @@ use core::fmt::Write;
 
 use crate::strings::Pstr255;
 use mac_toolbox_sys::{
-    ExitToShell, InitDialogs, InitFonts, InitGraf, InitMenus, InitWindows, ParamText, StopAlert,
+    InitDialogs, InitFonts, InitGraf, InitMenus, InitWindows, ParamText, StopAlert,
     TEInit,
 };
 
@@ -41,18 +41,19 @@ pub fn show_panic_alert_with_line(line: u32) -> ! {
 
     unsafe {
         // Initialize Toolbox managers needed for alerts
-        static mut QD_GLOBALS: [u8; 206] = [0; 206];
+        // The program's own globals, again: InitGraf takes the address of
+        // `thePort`, their last field (4 bytes), and fills in what lies below.
         InitGraf(
-            core::ptr::addr_of_mut!(QD_GLOBALS)
+            crate::quickdraw::qd_globals_mut_ptr()
                 .cast::<u8>()
-                .add(206)
+                .add(202)
                 .cast(),
         );
         InitFonts();
         InitWindows();
         InitMenus();
         TEInit();
-        InitDialogs(core::ptr::null_mut());
+        InitDialogs(None);
 
         // Get raw pointer to buffer - avoid all slice operations
         let buf = core::ptr::addr_of_mut!(PSTR_BUF).cast::<u8>();
@@ -108,9 +109,8 @@ pub fn show_panic_alert_with_line(line: u32) -> ! {
         // Show stop alert with the stop icon
         StopAlert(PANIC_ALERT_ID, core::ptr::null_mut());
 
-        // Exit
-        ExitToShell();
-        core::hint::unreachable_unchecked()
+        // Exit, through the exit hooks (open network streams are released)
+        crate::processes::exit_to_shell()
     }
 }
 
@@ -144,18 +144,19 @@ pub fn show_panic_alert_with_location(
 
     unsafe {
         // Initialize Toolbox managers needed for alerts
-        static mut QD_GLOBALS: [u8; 206] = [0; 206];
+        // The program's own globals, again: InitGraf takes the address of
+        // `thePort`, their last field (4 bytes), and fills in what lies below.
         InitGraf(
-            core::ptr::addr_of_mut!(QD_GLOBALS)
+            crate::quickdraw::qd_globals_mut_ptr()
                 .cast::<u8>()
-                .add(206)
+                .add(202)
                 .cast(),
         );
         InitFonts();
         InitWindows();
         InitMenus();
         TEInit();
-        InitDialogs(core::ptr::null_mut());
+        InitDialogs(None);
 
         // Get raw pointer to buffer - avoid all slice operations
         let buf = core::ptr::addr_of_mut!(PSTR_BUF).cast::<u8>();
@@ -247,9 +248,8 @@ pub fn show_panic_alert_with_location(
         // Show stop alert with the stop icon
         StopAlert(PANIC_ALERT_ID, core::ptr::null_mut());
 
-        // Exit
-        ExitToShell();
-        core::hint::unreachable_unchecked()
+        // Exit, through the exit hooks (open network streams are released)
+        crate::processes::exit_to_shell()
     }
 }
 
@@ -290,18 +290,19 @@ pub fn show_panic_alert_with_message(
 
     unsafe {
         // Initialize Toolbox managers needed for alerts
-        static mut QD_GLOBALS: [u8; 206] = [0; 206];
+        // The program's own globals, again: InitGraf takes the address of
+        // `thePort`, their last field (4 bytes), and fills in what lies below.
         InitGraf(
-            core::ptr::addr_of_mut!(QD_GLOBALS)
+            crate::quickdraw::qd_globals_mut_ptr()
                 .cast::<u8>()
-                .add(206)
+                .add(202)
                 .cast(),
         );
         InitFonts();
         InitWindows();
         InitMenus();
         TEInit();
-        InitDialogs(core::ptr::null_mut());
+        InitDialogs(None);
 
         // Calculate space needed for location line:
         // newline (1) + file + ":" (1) + line_digits + ":" (1) + col_digits
@@ -319,7 +320,7 @@ pub fn show_panic_alert_with_message(
 
         // Truncate message if it's too long to leave room for location
         if buf.len() > message_capacity {
-            buf.as_bytes_mut()[0] = message_capacity as u8;
+            buf.as_raw_buffer_mut()[0] = message_capacity as u8;
         }
 
         // Append newline (carriage return on Classic Mac)
@@ -340,8 +341,7 @@ pub fn show_panic_alert_with_message(
         // Show stop alert with the stop icon
         StopAlert(PANIC_ALERT_ID, core::ptr::null_mut());
 
-        // Exit
-        ExitToShell();
-        core::hint::unreachable_unchecked()
+        // Exit, through the exit hooks (open network streams are released)
+        crate::processes::exit_to_shell()
     }
 }

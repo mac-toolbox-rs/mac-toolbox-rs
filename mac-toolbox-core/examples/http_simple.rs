@@ -7,6 +7,7 @@
 
 #![no_std]
 #![no_main]
+#![forbid(unsafe_code)]
 
 use mac_toolbox_core::net::{Ipv4Addr, OTResult, OpenTransport, SocketAddrV4, TcpStream};
 use mac_toolbox_core::sound::sys_beep;

@@ -27,6 +27,13 @@ pub fn write_resource_fork(binary: &Path, data: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
+/// The size of a file's resource fork: 0 if it has none.
+pub fn resource_fork_size(binary: &Path) -> u64 {
+    std::fs::metadata(format!("{}/..namedfork/rsrc", binary.display()))
+        .map(|m| m.len())
+        .unwrap_or(0)
+}
+
 /// Set Finder info to mark the file as an application.
 ///
 /// Sets type code to 'APPL' and creator to '????'.
@@ -98,5 +105,7 @@ mod tests {
         let rsrc_path = format!("{}/..namedfork/rsrc", path.display());
         let read_data = fs::read(&rsrc_path).unwrap();
         assert_eq!(read_data, test_data);
+        assert_eq!(resource_fork_size(path), 8);
+        assert_eq!(resource_fork_size(NamedTempFile::new().unwrap().path()), 0);
     }
 }

@@ -1,3 +1,4 @@
 target/
-bindings.rs
 .cargo
+__pycache__/
+.DS_Store

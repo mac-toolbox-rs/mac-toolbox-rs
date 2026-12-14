@@ -108,3 +108,39 @@ pub fn check_mem_error() -> MemResult<()> {
         Err(err)
     }
 }
+
+// ============================================================================
+// Operating system errors in general
+// ============================================================================
+
+/// An error code from a Toolbox or operating system call (an `OSErr`), for the
+/// calls that have no error type of their own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OsError(pub i16);
+
+impl OsError {
+    /// `Ok(())` for `noErr` (0), the error otherwise.
+    #[inline]
+    pub fn check(code: i16) -> OsResult<()> {
+        if code == 0 {
+            Ok(())
+        } else {
+            Err(OsError(code))
+        }
+    }
+
+    /// The error code.
+    #[inline]
+    pub fn code(self) -> i16 {
+        self.0
+    }
+}
+
+impl fmt::Display for OsError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "OS error {}", self.0)
+    }
+}
+
+/// The result of a call that can fail with an [`OsError`].
+pub type OsResult<T> = Result<T, OsError>;

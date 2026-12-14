@@ -998,7 +998,7 @@ pub trait WindowTemplate: Sized + Copy {
     #[inline]
     fn create(self) -> Option<WindowHandle> {
         let ptr = unsafe {
-            sys::GetNewCWindow(self.resource_id(), ptr::null_mut(), -1i32 as sys::WindowRef)
+            crate::compat::get_new_cwindow(self.resource_id(), ptr::null_mut(), -1i32 as sys::WindowRef)
         };
         if ptr.is_null() {
             None
@@ -1039,7 +1039,7 @@ pub trait WindowTemplate: Sized + Copy {
 /// ```
 pub fn new_color_window(bounds: &Rect, title: &pstr, go_away: bool) -> Option<WindowHandle> {
     let ptr = unsafe {
-        sys::NewCWindow(
+        crate::compat::new_cwindow(
             ptr::null_mut(),
             &bounds.0,
             title.as_ptr(),
@@ -1071,4 +1071,14 @@ pub fn new_color_window(bounds: &Rect, title: &pstr, go_away: bool) -> Option<Wi
 /// ```
 pub fn close_window(handle: WindowHandle) {
     unsafe { sys::DisposeWindow(handle.as_ptr()) }
+}
+
+/// A `WIND` resource's ID is a template too, so a window can be made from
+/// one resource without an enum of templates:
+/// `windows.create_from_template(MAIN_WINDOW)`.
+impl WindowTemplate for mac_toolbox_rsrc::id::ResourceId<mac_toolbox_rsrc::id::Window> {
+    #[inline]
+    fn resource_id(self) -> i16 {
+        self.get()
+    }
 }

@@ -19,10 +19,11 @@
 
 #![no_std]
 #![no_main]
+#![forbid(unsafe_code)]
 
 use mac_toolbox_app::prelude::*;
 use mac_toolbox_core::net::{Ipv4Addr, SocketAddrV4, TcpStream};
-use mac_toolbox_core::strings::pstr;
+use mac_toolbox_core::strings::{pstr, Pstr255};
 use mac_toolbox_macros::mac_main;
 
 const MAX_MESSAGES: usize = 12;
@@ -33,7 +34,7 @@ const RECV_BUF_SIZE: usize = 1024;
 struct TcpChatApp {
     window: Option<WindowHandle>,
     stream: Option<TcpStream>,
-    messages: [Option<&'static pstr>; MAX_MESSAGES],
+    messages: [Option<Pstr255>; MAX_MESSAGES],
     message_count: usize,
     input_buffer: [u8; MAX_INPUT_LEN],
     input_len: usize,
@@ -43,7 +44,7 @@ struct TcpChatApp {
 }
 
 impl TcpChatApp {
-    fn add_message(&mut self, msg: &'static pstr) {
+    fn add_message(&mut self, msg: Pstr255) {
         // Scroll messages if full
         if self.message_count >= MAX_MESSAGES {
             for i in 0..(MAX_MESSAGES - 1) {
@@ -259,7 +260,7 @@ impl Application<NetworkManagers> for TcpChatApp {
 
                 // Draw input buffer as Pascal string
                 let input_str = make_pstr_from_slice(&self.input_buffer[..self.input_len]);
-                port.draw_string(input_str);
+                port.draw_string(&input_str);
 
                 // Draw cursor (simple underscore)
                 port.draw_string(p!("_"));
@@ -330,51 +331,17 @@ impl Application<NetworkManagers> for TcpChatApp {
     }
 }
 
-// Helper to create Pascal string from slice with prefix
-fn bytes_to_pstr(bytes: &[u8], prefix: &pstr) -> &'static pstr {
-    static mut MESSAGE_BUF: [u8; MAX_MESSAGE_LEN + 20] = [0; MAX_MESSAGE_LEN + 20];
-
-    unsafe {
-        let mut pos = 1; // Start after length byte
-
-        // Copy prefix
-        let prefix_bytes = prefix.as_bytes();
-        for &b in prefix_bytes {
-            MESSAGE_BUF[pos] = b;
-            pos += 1;
-        }
-
-        // Copy message bytes
-        let msg_len = bytes.len().min(MAX_MESSAGE_LEN);
-        for i in 0..msg_len {
-            MESSAGE_BUF[pos] = bytes[i];
-            pos += 1;
-        }
-
-        // Set length
-        MESSAGE_BUF[0] = (pos - 1) as u8;
-
-        pstr::from_bytes_unchecked(&MESSAGE_BUF)
-    }
+/// A line for the message list: the prefix, then the bytes as they are
+/// (MacRoman), up to MAX_MESSAGE_LEN of them.
+fn bytes_to_pstr(bytes: &[u8], prefix: &pstr) -> Pstr255 {
+    let mut text = Pstr255::from(prefix);
+    text.push_bytes(&bytes[..bytes.len().min(MAX_MESSAGE_LEN)]);
+    text
 }
 
-// Helper to create Pascal string from slice (no prefix)
-fn make_pstr_from_slice(bytes: &[u8]) -> &'static pstr {
-    static mut INPUT_BUF: [u8; MAX_INPUT_LEN + 1] = [0; MAX_INPUT_LEN + 1];
-
-    unsafe {
-        let len = bytes.len().min(MAX_INPUT_LEN).min(255);
-
-        // Set length byte
-        INPUT_BUF[0] = len as u8;
-
-        // Copy data
-        for i in 0..len {
-            INPUT_BUF[i + 1] = bytes[i];
-        }
-
-        pstr::from_bytes_unchecked(&INPUT_BUF)
-    }
+/// What has been typed so far, as a Pascal string to draw.
+fn make_pstr_from_slice(bytes: &[u8]) -> Pstr255 {
+    Pstr255::from_content(&bytes[..bytes.len().min(MAX_INPUT_LEN)])
 }
 
 #[mac_main]

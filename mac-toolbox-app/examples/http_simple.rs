@@ -14,12 +14,13 @@
 
 #![no_std]
 #![no_main]
+#![forbid(unsafe_code)]
 
 use mac_toolbox_app::prelude::*;
 use mac_toolbox_core::controls::ControlHandle;
 use mac_toolbox_core::net::{Ipv4Addr, SocketAddrV4};
 use mac_toolbox_core::quickdraw::Rect;
-use mac_toolbox_core::strings::pstr;
+use mac_toolbox_core::strings::{pstr, Pstr255};
 use mac_toolbox_macros::mac_main;
 
 const MAX_RESPONSE_LEN: usize = 2048;
@@ -29,9 +30,9 @@ struct HttpApp {
     window: Option<WindowHandle>,
     download_button: Option<ControlHandle>,
     status_msg: &'static pstr,
-    http_status: Option<&'static pstr>,
-    content_length: Option<&'static pstr>,
-    body_preview: Option<&'static pstr>,
+    http_status: Option<Pstr255>,
+    content_length: Option<Pstr255>,
+    body_preview: Option<Pstr255>,
 }
 
 impl HttpApp {
@@ -48,7 +49,7 @@ impl HttpApp {
 
             let mut y = 100;
 
-            if let Some(status) = self.http_status {
+            if let Some(ref status) = self.http_status {
                 port.move_to(10, y);
                 port.draw_string(p!("Status:"));
                 y += 15;
@@ -57,7 +58,7 @@ impl HttpApp {
                 y += 20;
             }
 
-            if let Some(len) = self.content_length {
+            if let Some(ref len) = self.content_length {
                 port.move_to(10, y);
                 port.draw_string(p!("Content-Length:"));
                 y += 15;
@@ -67,7 +68,7 @@ impl HttpApp {
             }
 
             // Draw body preview
-            if let Some(preview) = self.body_preview {
+            if let Some(ref preview) = self.body_preview {
                 port.move_to(10, y);
                 port.draw_string(p!("Body Preview:"));
                 y += 15;
@@ -198,7 +199,7 @@ impl HttpApp {
         }
 
         if header_end == 0 {
-            self.http_status = Some(p!("ERROR: Invalid HTTP response"));
+            self.http_status = Some(p!("ERROR: Invalid HTTP response").into());
             return;
         }
 
@@ -220,7 +221,7 @@ impl HttpApp {
         }
 
         if line_end > 0 {
-            self.http_status = Some(status_to_pstr(&headers[..line_end]));
+            self.http_status = Some(Pstr255::from_content(&headers[..line_end]));
         }
 
         // Parse Content-Length header
@@ -238,7 +239,7 @@ impl HttpApp {
                 end += 1;
             }
             if end > start {
-                self.content_length = Some(content_length_to_pstr(&headers[start..end]));
+                self.content_length = Some(Pstr255::from_content(&headers[start..end]));
             }
         }
 
@@ -314,7 +315,7 @@ impl Application<NetworkManagers> for HttpApp {
                 let mut y = 100;
 
                 // Draw HTTP status
-                if let Some(status) = self.http_status {
+                if let Some(ref status) = self.http_status {
                     port.move_to(10, y);
                     port.draw_string(p!("Status:"));
                     y += 15;
@@ -324,7 +325,7 @@ impl Application<NetworkManagers> for HttpApp {
                 }
 
                 // Draw Content-Length
-                if let Some(len) = self.content_length {
+                if let Some(ref len) = self.content_length {
                     port.move_to(10, y);
                     port.draw_string(p!("Content-Length:"));
                     y += 15;
@@ -334,7 +335,7 @@ impl Application<NetworkManagers> for HttpApp {
                 }
 
                 // Draw body preview
-                if let Some(preview) = self.body_preview {
+                if let Some(ref preview) = self.body_preview {
                     port.move_to(10, y);
                     port.draw_string(p!("Body Preview:"));
                     y += 15;
@@ -403,48 +404,17 @@ impl Application<NetworkManagers> for HttpApp {
     }
 }
 
-// Helper functions to convert bytes to MacRoman Pascal strings.
-// Each field needs its own static buffer since they're all displayed simultaneously.
-
-fn status_to_pstr(bytes: &[u8]) -> &'static pstr {
-    static mut STATUS_BUF: [u8; 128] = [0; 128];
-    unsafe {
-        let len = bytes.len().min(127);
-        STATUS_BUF[0] = len as u8;
-        for i in 0..len {
-            STATUS_BUF[i + 1] = bytes[i];
+/// The start of the body as a Pascal string for display: the bytes as they
+/// came (MacRoman), with control characters (including \r and \n) as spaces,
+/// since DrawString shows those as boxes.
+fn body_to_pstr(bytes: &[u8]) -> Pstr255 {
+    let mut text = Pstr255::new();
+    for &b in bytes.iter().take(MAX_PREVIEW_LEN) {
+        if !text.push(if b < 0x20 { b' ' } else { b }) {
+            break;
         }
-        pstr::from_bytes_unchecked(&STATUS_BUF)
     }
-}
-
-fn content_length_to_pstr(bytes: &[u8]) -> &'static pstr {
-    static mut LENGTH_BUF: [u8; 64] = [0; 64];
-    unsafe {
-        let len = bytes.len().min(63);
-        LENGTH_BUF[0] = len as u8;
-        for i in 0..len {
-            LENGTH_BUF[i + 1] = bytes[i];
-        }
-        pstr::from_bytes_unchecked(&LENGTH_BUF)
-    }
-}
-
-/// Convert body bytes to a Pascal string for display.
-/// Replaces control characters (including \r and \n) with spaces
-/// since DrawString renders them as boxes.
-fn body_to_pstr(bytes: &[u8]) -> &'static pstr {
-    static mut BODY_BUF: [u8; MAX_PREVIEW_LEN + 1] = [0; MAX_PREVIEW_LEN + 1];
-    unsafe {
-        let len = bytes.len().min(MAX_PREVIEW_LEN).min(255);
-        BODY_BUF[0] = len as u8; // Pascal string length byte
-        for i in 0..len {
-            let b = bytes[i];
-            // Replace control characters with spaces for clean display
-            BODY_BUF[i + 1] = if b < 0x20 { b' ' } else { b };
-        }
-        pstr::from_bytes_unchecked(&BODY_BUF)
-    }
+    text
 }
 
 // Helper function to find a subsequence in a byte slice

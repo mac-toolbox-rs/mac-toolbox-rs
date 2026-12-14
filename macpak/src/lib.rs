@@ -3,11 +3,17 @@
 //! This crate provides tools for generating and writing Classic Mac OS
 //! resource forks for PowerPC (PEF) applications.
 //!
+//! A `mac-toolbox-rs` build does not need it: there the linker step
+//! (`tools/mac_link.py`) writes the whole resource fork, with the resources
+//! the `mac-toolbox-rsrc` macros defined. This tool is for a PEF binary made
+//! some other way. It leaves a file that already has a resource fork alone
+//! unless told to replace it, since it would write only the system resources
+//! below.
+//!
 //! # Features
 //!
 //! - Generate resource fork binary data without external tools
 //! - Support for system resources (cfrg, SIZE, vers)
-//! - Parse binary registry files from proc macro output
 //! - Write to macOS extended attributes
 //!
 //! # Example
@@ -33,7 +39,6 @@
 
 pub mod fork;
 pub mod format;
-pub mod registry;
 pub mod resource;
 pub mod system_resources;
 pub mod writer;

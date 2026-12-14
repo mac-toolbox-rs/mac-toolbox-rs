@@ -1,1474 +1,913 @@
-//! Binary resource data generation.
+//! The older way to define a resource: an attribute on a constant.
 //!
-//! This module converts Rust resource definitions directly to binary data
-//! for use with macpak.
+//! ```rust,ignore
+//! #[resource(WIND, id = 128)]
+//! const MAIN_WINDOW: WindowResource = window! { bounds: [50, 20, 350, 500], ... };
+//! ```
+//!
+//! The `resource` macro replaces the constant's value with the resource's
+//! ID, so rustc never sees the expression: this module reads it. It takes
+//! the forms the `mac-toolbox-rsrc` macros document (`window! { ... }`) and
+//! the matching struct literal (`WindowResource { ... }`), and it reports
+//! what it cannot read rather than guess: a field it does not know, or a
+//! value that is not a literal.
+//!
+//! The layouts are in `crate::encode`.
 
-use syn::Expr;
+use std::cell::RefCell;
+
+use proc_macro2::{Delimiter, Spacing, TokenStream, TokenTree};
+use quote::quote;
+use syn::{BinOp, Expr, Lit, UnOp};
+
+use crate::encode::{self, position, AlertStage, ItemKind};
+use crate::registry::Patch;
+
+/// A resource's data, and the IDs in it that rustc fills in.
+pub struct Encoded {
+    pub data: Vec<u8>,
+    pub patches: Vec<Patch>,
+}
+
+impl From<Vec<u8>> for Encoded {
+    fn from(data: Vec<u8>) -> Self {
+        Encoded { data, patches: Vec::new() }
+    }
+}
 
 /// Generate binary resource data for a resource.
-pub fn generate_binary(type_code: &str, id: i16, expr: &Expr) -> Result<Vec<u8>, String> {
+pub fn generate_binary(type_code: &str, id: i16, expr: &Expr) -> Result<Encoded, String> {
     match type_code {
-        "MENU" => generate_menu_binary(id, expr),
-        "MBAR" => generate_mbar_binary(expr),
-        "DITL" => generate_ditl_binary(expr),
-        "DLOG" => generate_dlog_binary(expr),
-        "ALRT" => generate_alrt_binary(expr),
-        "WIND" => generate_wind_binary(expr),
-        "STR#" => generate_strn_binary(expr),
-        "vers" => generate_vers_binary(expr),
-        "ICON" => generate_icon_binary(),
-        "ICN#" => generate_icn_mask_binary(),
-        "icl8" => generate_icl8_binary(),
-        "ics#" => generate_ics_binary(),
-        "CNTL" => generate_cntl_binary(expr),
+        "MENU" => menu(id, expr),
+        "MBAR" => mbar(expr),
+        "DITL" => ditl(expr),
+        "DLOG" => dlog(expr),
+        "ALRT" => alrt(expr),
+        "WIND" => wind(expr),
+        "STR#" => strn(expr),
+        "vers" => vers(expr),
+        "ICON" => icon(expr, &[("data", 32, 4)]),
+        "ICN#" => icon(expr, &[("icon", 32, 4), ("mask", 32, 4)]),
+        "icl8" => icon(expr, &[("data", 32 * 32, 1)]),
+        "ics#" => icon(expr, &[("icon", 16, 2), ("mask", 16, 2)]),
+        "CNTL" => cntl(expr),
         _ => Err(format!("Unsupported resource type: {}", type_code)),
     }
 }
 
 // ============================================================================
-// String and parsing utilities
+// Reading the expression
 // ============================================================================
 
-/// Extract a string field from a macro body.
-fn extract_string_field(expr: &Expr, field_name: &str) -> Result<String, String> {
-    if let Expr::Struct(s) = expr {
-        for field in &s.fields {
-            if let syn::Member::Named(ident) = &field.member {
-                if ident == field_name {
-                    if let Expr::Lit(lit) = &field.expr {
-                        if let syn::Lit::Str(s) = &lit.lit {
-                            return Ok(s.value());
-                        }
+/// The arguments of a macro call, or the fields of a struct literal:
+/// `name: value` pairs and values without a name, in order.
+struct Fields {
+    named: Vec<(String, TokenStream)>,
+    positional: Vec<TokenStream>,
+    /// The names that were asked for, to find the ones that were not.
+    seen: RefCell<Vec<String>>,
+}
+
+impl Fields {
+    fn of(expr: &Expr) -> Result<Fields, String> {
+        match expr {
+            Expr::Macro(m) => Ok(Fields::of_tokens(&m.mac.tokens)),
+            Expr::Struct(s) => {
+                let mut named = Vec::new();
+                for field in &s.fields {
+                    if let syn::Member::Named(ident) = &field.member {
+                        let value = &field.expr;
+                        named.push((ident.to_string(), quote!(#value)));
                     }
                 }
+                Ok(Fields { named, positional: Vec::new(), seen: RefCell::new(Vec::new()) })
             }
+            Expr::Reference(r) => Fields::of(&r.expr),
+            Expr::Paren(p) => Fields::of(&p.expr),
+            Expr::Group(g) => Fields::of(&g.expr),
+            _ => Err("expected a resource macro (such as window! { ... }) or a struct literal".to_string()),
         }
     }
 
-    if let Expr::Macro(m) = expr {
-        return extract_string_from_macro_body(&m.mac.tokens, field_name);
+    /// Split at the commas. A part that starts `name:` is a named value.
+    fn of_tokens(tokens: &TokenStream) -> Fields {
+        let mut named = Vec::new();
+        let mut positional = Vec::new();
+        let mut part: Vec<TokenTree> = Vec::new();
+        let mut flush = |part: &mut Vec<TokenTree>| {
+            if part.is_empty() {
+                return;
+            }
+            let is_named = matches!(
+                (&part[0], part.get(1)),
+                (TokenTree::Ident(_), Some(TokenTree::Punct(p)))
+                    if p.as_char() == ':' && p.spacing() == Spacing::Alone
+            );
+            if is_named {
+                named.push((part[0].to_string(), part[2..].iter().cloned().collect()));
+            } else {
+                positional.push(part.iter().cloned().collect());
+            }
+            part.clear();
+        };
+        for token in tokens.clone() {
+            match &token {
+                TokenTree::Punct(p) if p.as_char() == ',' => flush(&mut part),
+                _ => part.push(token),
+            }
+        }
+        flush(&mut part);
+        Fields { named, positional, seen: RefCell::new(Vec::new()) }
     }
 
-    Err(format!("Could not extract '{}' field", field_name))
-}
+    fn tokens(&self, name: &str) -> Option<&TokenStream> {
+        self.seen.borrow_mut().push(name.to_string());
+        self.named.iter().find(|(n, _)| n == name).map(|(_, t)| t)
+    }
 
-fn extract_string_from_macro_body(
-    tokens: &proc_macro2::TokenStream,
-    field_name: &str,
-) -> Result<String, String> {
-    let mut iter = tokens.clone().into_iter().peekable();
-
-    while let Some(token) = iter.next() {
-        if let proc_macro2::TokenTree::Ident(ident) = &token {
-            if ident.to_string() == field_name {
-                if let Some(proc_macro2::TokenTree::Punct(p)) = iter.next() {
-                    if p.as_char() == ':' {
-                        if let Some(proc_macro2::TokenTree::Literal(lit)) = iter.next() {
-                            let lit_str = lit.to_string();
-                            if lit_str.starts_with('"') && lit_str.ends_with('"') {
-                                let inner = &lit_str[1..lit_str.len() - 1];
-                                return Ok(unescape_string(inner));
-                            }
-                        }
-                    }
+    /// The first of these names that is given.
+    fn any(&self, names: &[&str]) -> Option<(String, Expr)> {
+        let mut found = None;
+        for name in names {
+            if let Some(tokens) = self.tokens(name) {
+                if found.is_none() {
+                    found = syn::parse2::<Expr>(tokens.clone()).ok().map(|e| (name.to_string(), e));
                 }
             }
         }
+        found
     }
 
-    Err(format!("Could not extract '{}' field", field_name))
-}
-
-fn unescape_string(s: &str) -> String {
-    let mut result = String::new();
-    let mut chars = s.chars().peekable();
-
-    while let Some(c) = chars.next() {
-        if c == '\\' {
-            match chars.next() {
-                Some('n') => result.push('\n'),
-                Some('r') => result.push('\r'),
-                Some('t') => result.push('\t'),
-                Some('\\') => result.push('\\'),
-                Some('"') => result.push('"'),
-                Some('x') => {
-                    let mut hex = String::new();
-                    if let Some(h1) = chars.next() {
-                        hex.push(h1);
-                    }
-                    if let Some(h2) = chars.next() {
-                        hex.push(h2);
-                    }
-                    if let Ok(byte) = u8::from_str_radix(&hex, 16) {
-                        result.push(byte as char);
-                    }
-                }
-                Some(other) => {
-                    result.push('\\');
-                    result.push(other);
-                }
-                None => result.push('\\'),
-            }
-        } else {
-            result.push(c);
+    fn expr(&self, name: &str) -> Result<Option<Expr>, String> {
+        match self.tokens(name) {
+            None => Ok(None),
+            Some(tokens) => syn::parse2::<Expr>(tokens.clone())
+                .map(Some)
+                .map_err(|e| format!("cannot read '{}': {}", name, e)),
         }
     }
 
-    result
-}
+    fn required(&self, name: &str) -> Result<Expr, String> {
+        self.expr(name)?.ok_or_else(|| format!("missing '{}'", name))
+    }
 
-fn extract_int_field(expr: &Expr, field_name: &str) -> Result<i64, String> {
-    use crate::registry::lookup_resource_by_name;
+    fn string(&self, name: &str) -> Result<String, String> {
+        eval_str(&self.required(name)?).map_err(|e| format!("'{}': {}", name, e))
+    }
 
-    // Handle struct expressions
-    if let Expr::Struct(s) = expr {
-        for field in &s.fields {
-            if let syn::Member::Named(ident) = &field.member {
-                if ident == field_name {
-                    match &field.expr {
-                        Expr::Lit(lit) => {
-                            if let syn::Lit::Int(i) = &lit.lit {
-                                return i.base10_parse().map_err(|e| e.to_string());
-                            }
-                        }
-                        Expr::Path(path) => {
-                            // Handle const reference like `ABOUT_ITEMS`
-                            if let Some(ident) = path.path.get_ident() {
-                                let name = ident.to_string();
-                                if let Some(id) = lookup_resource_by_name(&name) {
-                                    return Ok(id as i64);
-                                }
-                                return Err(format!(
-                                    "Resource '{}' not found in registry. Make sure it is defined before this resource.",
-                                    name
-                                ));
-                            }
-                        }
-                        Expr::MethodCall(call) => {
-                            // Handle `ABOUT_ITEMS.get()` - extract the receiver
-                            if call.method == "get" {
-                                if let Expr::Path(path) = call.receiver.as_ref() {
-                                    if let Some(ident) = path.path.get_ident() {
-                                        let name = ident.to_string();
-                                        if let Some(id) = lookup_resource_by_name(&name) {
-                                            return Ok(id as i64);
-                                        }
-                                        return Err(format!(
-                                            "Resource '{}' not found in registry. Make sure it is defined before this resource.",
-                                            name
-                                        ));
-                                    }
-                                }
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            }
+    fn opt_string(&self, name: &str) -> Result<Option<String>, String> {
+        match self.expr(name)? {
+            None => Ok(None),
+            Some(e) => eval_str(&e).map(Some).map_err(|e| format!("'{}': {}", name, e)),
         }
     }
 
-    // Handle macro expressions
-    if let Expr::Macro(m) = expr {
-        return extract_int_from_macro_body(&m.mac.tokens, field_name);
-    }
-
-    Err(format!("Could not extract '{}' field", field_name))
-}
-
-/// Extract an integer field from macro body tokens (e.g., ditl_id: 128 or ditl: ABOUT_ITEMS).
-fn extract_int_from_macro_body(
-    tokens: &proc_macro2::TokenStream,
-    field_name: &str,
-) -> Result<i64, String> {
-    use crate::registry::lookup_resource_by_name;
-
-    let mut iter = tokens.clone().into_iter().peekable();
-
-    while let Some(token) = iter.next() {
-        if let proc_macro2::TokenTree::Ident(ident) = &token {
-            if ident.to_string() == field_name {
-                // Skip the colon
-                if let Some(proc_macro2::TokenTree::Punct(p)) = iter.next() {
-                    if p.as_char() == ':' {
-                        // Check what follows - could be a literal or an identifier
-                        if let Some(next_token) = iter.next() {
-                            match next_token {
-                                proc_macro2::TokenTree::Literal(lit) => {
-                                    let lit_str = lit.to_string();
-                                    // Handle hex literals (0x...) and regular integers
-                                    if let Some(hex_val) = lit_str.strip_prefix("0x") {
-                                        if let Ok(val) = i64::from_str_radix(hex_val, 16) {
-                                            return Ok(val);
-                                        }
-                                    } else if let Some(hex_val) = lit_str.strip_prefix("0X") {
-                                        if let Ok(val) = i64::from_str_radix(hex_val, 16) {
-                                            return Ok(val);
-                                        }
-                                    } else if let Ok(val) = lit_str.parse::<i64>() {
-                                        return Ok(val);
-                                    }
-                                }
-                                proc_macro2::TokenTree::Ident(const_name) => {
-                                    // Look up the const name in the registry
-                                    let name = const_name.to_string();
-                                    if let Some(id) = lookup_resource_by_name(&name) {
-                                        return Ok(id as i64);
-                                    }
-                                    return Err(format!(
-                                        "Resource '{}' not found in registry. Make sure it is defined before this resource.",
-                                        name
-                                    ));
-                                }
-                                _ => {}
-                            }
-                        }
-                    }
-                }
-            }
+    fn int(&self, name: &str, default: Option<i64>) -> Result<i64, String> {
+        match (self.expr(name)?, default) {
+            (Some(e), _) => eval_int(&e).map_err(|e| format!("'{}': {}", name, e)),
+            (None, Some(d)) => Ok(d),
+            (None, None) => Err(format!("missing '{}'", name)),
         }
     }
 
-    Err(format!(
-        "Could not extract '{}' int field from macro",
-        field_name
-    ))
-}
-
-fn extract_array_field<'a>(expr: &'a Expr, field_name: &str) -> Result<Vec<&'a Expr>, String> {
-    if let Expr::Struct(s) = expr {
-        for field in &s.fields {
-            if let syn::Member::Named(ident) = &field.member {
-                if ident == field_name {
-                    if let Expr::Reference(r) = &field.expr {
-                        if let Expr::Array(arr) = r.expr.as_ref() {
-                            return Ok(arr.elems.iter().collect());
-                        }
-                    }
-                }
-            }
-        }
+    fn i16(&self, name: &str, default: Option<i16>) -> Result<i16, String> {
+        to_i16(self.int(name, default.map(i64::from))?, name)
     }
-    Err(format!("Could not extract '{}' array field", field_name))
-}
 
-fn extract_rect_field(expr: &Expr, field_name: &str) -> Result<(i16, i16, i16, i16), String> {
-    // Handle struct expressions
-    if let Expr::Struct(s) = expr {
-        for field in &s.fields {
-            if let syn::Member::Named(ident) = &field.member {
-                if ident == field_name {
-                    if let Expr::Call(call) = &field.expr {
-                        let args: Vec<i16> = call
-                            .args
-                            .iter()
-                            .filter_map(|arg| {
-                                if let Expr::Lit(lit) = arg {
-                                    if let syn::Lit::Int(i) = &lit.lit {
-                                        return i.base10_parse().ok();
-                                    }
-                                }
-                                None
-                            })
-                            .collect();
-                        if args.len() == 4 {
-                            return Ok((args[0], args[1], args[2], args[3]));
-                        }
-                    }
-                }
-            }
+    /// A 32-bit value given as a signed or an unsigned number.
+    fn u32(&self, name: &str, default: u32) -> Result<u32, String> {
+        let value = self.int(name, Some(default as i64))?;
+        if !(-(1i64 << 31)..(1i64 << 32)).contains(&value) {
+            return Err(format!("'{}': {} does not fit in 32 bits", name, value));
+        }
+        Ok(value as u32)
+    }
+
+    fn boolean(&self, name: &str, default: bool) -> Result<bool, String> {
+        match self.expr(name)? {
+            None => Ok(default),
+            Some(Expr::Lit(syn::ExprLit { lit: Lit::Bool(b), .. })) => Ok(b.value),
+            Some(_) => Err(format!("'{}' is true or false", name)),
         }
     }
 
-    // Handle macro expressions (e.g., alert! { bounds: [...], ... })
-    if let Expr::Macro(m) = expr {
-        return extract_rect_from_macro_body(&m.mac.tokens, field_name);
+    fn rect(&self, name: &str) -> Result<encode::Rect, String> {
+        eval_rect(&self.required(name)?).map_err(|e| format!("'{}': {}", name, e))
     }
 
-    Err(format!("Could not extract '{}' rect field", field_name))
-}
+    /// A value from a list of names (`position: CenterMainScreen`), or a number.
+    fn named_value<T: TryFrom<i64>>(
+        &self,
+        name: &str,
+        default: T,
+        by_name: impl Fn(&str) -> Option<T>,
+    ) -> Result<T, String> {
+        let expr = match self.expr(name)? {
+            None => return Ok(default),
+            Some(e) => e,
+        };
+        if let Some(found) = last_segment(&expr).and_then(|n| by_name(&n)) {
+            return Ok(found);
+        }
+        let value = eval_int(&expr).map_err(|_| format!("'{}': unknown value `{}`", name, quote!(#expr)))?;
+        T::try_from(value).map_err(|_| format!("'{}': {} is out of range", name, value))
+    }
 
-/// Extract a rect field from macro body tokens (e.g., bounds: [10, 20, 30, 40]).
-fn extract_rect_from_macro_body(
-    tokens: &proc_macro2::TokenStream,
-    field_name: &str,
-) -> Result<(i16, i16, i16, i16), String> {
-    let mut iter = tokens.clone().into_iter().peekable();
-
-    while let Some(token) = iter.next() {
-        if let proc_macro2::TokenTree::Ident(ident) = &token {
-            if ident.to_string() == field_name {
-                // Skip the colon
-                if let Some(proc_macro2::TokenTree::Punct(p)) = iter.next() {
-                    if p.as_char() == ':' {
-                        // Expect a bracketed group [t, l, b, r]
-                        if let Some(proc_macro2::TokenTree::Group(group)) = iter.next() {
-                            if group.delimiter() == proc_macro2::Delimiter::Bracket {
-                                let values = parse_int_list(&group.stream())?;
-                                if values.len() == 4 {
-                                    return Ok((values[0], values[1], values[2], values[3]));
-                                }
-                            }
-                        }
-                    }
-                }
+    /// An error for a named value that nothing asked for.
+    fn finish(&self, what: &str) -> Result<(), String> {
+        let seen = self.seen.borrow();
+        for (name, _) in &self.named {
+            if !seen.contains(name) {
+                return Err(format!("{} has no '{}'", what, name));
             }
         }
+        Ok(())
     }
-
-    Err(format!(
-        "Could not extract '{}' rect field from macro",
-        field_name
-    ))
 }
 
-/// Parse a comma-separated list of integers from a token stream.
-fn parse_int_list(tokens: &proc_macro2::TokenStream) -> Result<Vec<i16>, String> {
-    let mut values = Vec::new();
+fn to_i16(value: i64, what: &str) -> Result<i16, String> {
+    i16::try_from(value).map_err(|_| format!("'{}': {} does not fit in 16 bits", what, value))
+}
 
-    for token in tokens.clone().into_iter() {
-        if let proc_macro2::TokenTree::Literal(lit) = token {
-            let lit_str = lit.to_string();
-            if let Ok(val) = lit_str.parse::<i16>() {
-                values.push(val);
+/// The value of an integer expression made of literals.
+fn eval_int(expr: &Expr) -> Result<i64, String> {
+    match expr {
+        Expr::Lit(syn::ExprLit { lit: Lit::Int(i), .. }) => i.base10_parse::<i64>().map_err(|e| e.to_string()),
+        Expr::Paren(p) => eval_int(&p.expr),
+        Expr::Group(g) => eval_int(&g.expr),
+        Expr::Cast(c) => eval_int(&c.expr),
+        Expr::Unary(u) => {
+            let value = eval_int(&u.expr)?;
+            match u.op {
+                UnOp::Neg(_) => Ok(-value),
+                UnOp::Not(_) => Ok(!value),
+                _ => Err("not a number".to_string()),
             }
         }
-    }
-
-    Ok(values)
-}
-
-fn extract_bool_field(expr: &Expr, field_name: &str) -> Option<bool> {
-    if let Expr::Struct(s) = expr {
-        for field in &s.fields {
-            if let syn::Member::Named(ident) = &field.member {
-                if ident == field_name {
-                    if let Expr::Lit(lit) = &field.expr {
-                        if let syn::Lit::Bool(b) = &lit.lit {
-                            return Some(b.value());
-                        }
-                    }
-                }
+        Expr::Binary(b) => {
+            let (l, r) = (eval_int(&b.left)?, eval_int(&b.right)?);
+            match b.op {
+                BinOp::Add(_) => Ok(l + r),
+                BinOp::Sub(_) => Ok(l - r),
+                BinOp::Mul(_) => Ok(l * r),
+                BinOp::Div(_) if r != 0 => Ok(l / r),
+                BinOp::Shl(_) if (0..63).contains(&r) => Ok(l << r),
+                BinOp::Shr(_) if (0..63).contains(&r) => Ok(l >> r),
+                BinOp::BitOr(_) => Ok(l | r),
+                BinOp::BitAnd(_) => Ok(l & r),
+                BinOp::BitXor(_) => Ok(l ^ r),
+                _ => Err("not a number".to_string()),
             }
         }
+        _ => Err(format!("`{}` is not a number", quote!(#expr))),
     }
-    None
 }
 
-/// Extract a dialog position field, returning the u16 position code.
-///
-/// Supports both ident (e.g., `AlertPositionMainScreen`) and path syntax
-/// (e.g., `DialogPosition::AlertPositionMainScreen`).
-fn extract_position_field(expr: &Expr, field_name: &str) -> Option<u16> {
-    if let Expr::Struct(s) = expr {
-        for field in &s.fields {
-            if let syn::Member::Named(ident) = &field.member {
-                if ident == field_name {
-                    // Handle path expressions like `DialogPosition::AlertPositionMainScreen`
-                    if let Expr::Path(path) = &field.expr {
-                        // Get the last segment (the actual position name)
-                        if let Some(seg) = path.path.segments.last() {
-                            return position_name_to_code(&seg.ident.to_string());
-                        }
-                    }
-                }
-            }
+fn eval_str(expr: &Expr) -> Result<String, String> {
+    match expr {
+        Expr::Lit(syn::ExprLit { lit: Lit::Str(s), .. }) => Ok(s.value()),
+        Expr::Paren(p) => eval_str(&p.expr),
+        Expr::Group(g) => eval_str(&g.expr),
+        _ => Err(format!("`{}` is not a string literal", quote!(#expr))),
+    }
+}
+
+fn eval_char(expr: &Expr) -> Result<char, String> {
+    match expr {
+        Expr::Lit(syn::ExprLit { lit: Lit::Char(c), .. }) => Ok(c.value()),
+        Expr::Lit(syn::ExprLit { lit: Lit::Str(s), .. }) if s.value().chars().count() == 1 => {
+            Ok(s.value().chars().next().unwrap())
         }
+        _ => Err(format!("`{}` is not a character", quote!(#expr))),
     }
-    None
 }
 
-/// Convert a position constant name to its u16 code.
-fn position_name_to_code(name: &str) -> Option<u16> {
-    match name {
-        "NoAutoCenter" => Some(0x0000),
-        "AlertPositionMainScreen" => Some(0x300A),
-        "CenterMainScreen" => Some(0x280A),
-        "AlertPositionParentWindow" => Some(0xB00A),
-        "AlertPositionParentWindowScreen" => Some(0x700A),
+/// The elements of `[a, b]`, `&[a, b]` or `[a; n]`.
+fn elements(expr: &Expr) -> Result<Vec<Expr>, String> {
+    match expr {
+        Expr::Array(a) => Ok(a.elems.iter().cloned().collect()),
+        Expr::Reference(r) => elements(&r.expr),
+        Expr::Paren(p) => elements(&p.expr),
+        Expr::Group(g) => elements(&g.expr),
+        Expr::Repeat(r) => {
+            let count = eval_int(&r.len)?;
+            if !(0..=65536).contains(&count) {
+                return Err("too many elements".to_string());
+            }
+            Ok(vec![(*r.expr).clone(); count as usize])
+        }
+        _ => Err(format!("`{}` is not a list", quote!(#expr))),
+    }
+}
+
+/// `[top, left, bottom, right]`, `Rect::new(...)` or `Rect::from_array([...])`.
+fn eval_rect(expr: &Expr) -> Result<encode::Rect, String> {
+    let values = match expr {
+        Expr::Call(call) if call.args.len() == 1 => elements(&call.args[0])?,
+        Expr::Call(call) => call.args.iter().cloned().collect(),
+        other => elements(other)?,
+    };
+    if values.len() != 4 {
+        return Err("a rectangle is 4 numbers: [top, left, bottom, right]".to_string());
+    }
+    let mut rect = [0i16; 4];
+    for (n, value) in values.iter().enumerate() {
+        rect[n] = to_i16(eval_int(value)?, "a rectangle")?;
+    }
+    Ok(rect)
+}
+
+/// The last name of a path: `Document` of `WindowProc::Document`.
+fn last_segment(expr: &Expr) -> Option<String> {
+    match expr {
+        Expr::Path(p) => p.path.segments.last().map(|s| s.ident.to_string()),
+        Expr::Paren(p) => last_segment(&p.expr),
+        Expr::Group(g) => last_segment(&g.expr),
         _ => None,
     }
 }
 
-/// Convert a Unicode character to MacRoman encoding.
-fn char_to_macroman(c: char) -> Option<u8> {
-    let code = c as u32;
-    if code < 0x80 {
-        return Some(code as u8);
-    }
-
-    const UNICODE_TO_MACROMAN: &[(char, u8)] = &[
-        ('\u{00A0}', 0xCA),
-        ('¡', 0xC1),
-        ('¢', 0xA2),
-        ('£', 0xA3),
-        ('¥', 0xB4),
-        ('§', 0xA4),
-        ('¨', 0xAC),
-        ('©', 0xA9),
-        ('ª', 0xBB),
-        ('«', 0xC7),
-        ('¬', 0xC2),
-        ('®', 0xA8),
-        ('°', 0xA1),
-        ('±', 0xB1),
-        ('µ', 0xB5),
-        ('¶', 0xA6),
-        ('»', 0xC8),
-        ('¿', 0xC0),
-        ('Ä', 0x80),
-        ('Å', 0x81),
-        ('Æ', 0xAE),
-        ('Ç', 0x82),
-        ('É', 0x83),
-        ('Ñ', 0x84),
-        ('Ö', 0x85),
-        ('Ü', 0x86),
-        ('ß', 0xA7),
-        ('à', 0x88),
-        ('á', 0x87),
-        ('â', 0x89),
-        ('ã', 0x8B),
-        ('ä', 0x8A),
-        ('å', 0x8C),
-        ('æ', 0xBE),
-        ('ç', 0x8D),
-        ('è', 0x8F),
-        ('é', 0x8E),
-        ('ê', 0x90),
-        ('ë', 0x91),
-        ('ì', 0x93),
-        ('í', 0x92),
-        ('î', 0x94),
-        ('ï', 0x95),
-        ('ñ', 0x96),
-        ('ò', 0x98),
-        ('ó', 0x97),
-        ('ô', 0x99),
-        ('õ', 0x9B),
-        ('ö', 0x9A),
-        ('ù', 0x9D),
-        ('ú', 0x9C),
-        ('û', 0x9E),
-        ('ü', 0x9F),
-        ('†', 0xA0),
-        ('•', 0xA5),
-        ('™', 0xAA),
-        ('…', 0xC9),
-        ('–', 0xD0),
-        ('—', 0xD1),
-        ('"', 0xD2),
-        ('"', 0xD3),
-        ('\u{2018}', 0xD4),
-        ('\u{2019}', 0xD5),
-        ('\u{F8FF}', 0xF0), // Apple logo
-    ];
-
-    for &(ch, byte) in UNICODE_TO_MACROMAN {
-        if ch == c {
-            return Some(byte);
+/// A 16-bit number in a resource that may be any constant expression: its
+/// value if it is made of literals, and otherwise 0 and a patch that has
+/// rustc write the value at `offset`.
+fn number_or_patch(expr: &Expr, offset: usize, what: &str, patches: &mut Vec<Patch>) -> Result<i16, String> {
+    match eval_int(expr) {
+        Ok(value) => to_i16(value, what),
+        Err(_) => {
+            patches.push(Patch { offset, expr: format!("({}) as i16", quote!(#expr)) });
+            Ok(0)
         }
     }
-    None
 }
 
-/// Convert a string to MacRoman bytes.
-fn string_to_macroman(s: &str) -> Vec<u8> {
-    s.chars()
-        .map(|c| char_to_macroman(c).unwrap_or(b'?'))
-        .collect()
+/// The item list of a dialog or alert: `ditl: ABOUT_ITEMS`, the constant of
+/// a `DITL` resource, or `ditl_id: 128`.
+fn ditl_reference(fields: &Fields, offset: usize, patches: &mut Vec<Patch>) -> Result<i16, String> {
+    let ditl = fields.expr("ditl")?;
+    let ditl_id = fields.expr("ditl_id")?;
+    match (ditl, ditl_id) {
+        (Some(_), Some(_)) => Err("give 'ditl' or 'ditl_id', not both".to_string()),
+        (None, None) => Err("missing 'ditl' (a DITL resource's constant) or 'ditl_id'".to_string()),
+        (None, Some(expr)) => number_or_patch(&expr, offset, "ditl_id", patches),
+        (Some(expr), None) => {
+            // `ABOUT_ITEMS` or `ABOUT_ITEMS.get()`
+            let target = match &expr {
+                Expr::MethodCall(call) if call.method == "get" && call.args.is_empty() => (*call.receiver).clone(),
+                other => other.clone(),
+            };
+            if let Ok(value) = eval_int(&target) {
+                return to_i16(value, "ditl");
+            }
+            patches.push(Patch::resource_id(offset, &quote!(#target).to_string(), "DialogItems"));
+            Ok(0)
+        }
+    }
 }
 
 // ============================================================================
-// Menu item parsing
+// Menus
 // ============================================================================
 
 /// A parsed menu item with optional enum variant association.
 pub struct MenuItem {
-    pub text: String,
-    pub cmd_key: Option<char>,
+    pub item: encode::MenuItem,
     /// The enum variant path (e.g., "FileItem::New") if specified with `=> Variant`.
     pub enum_variant: Option<String>,
 }
 
-/// Extract menu items from a menu! macro expression.
-///
-/// This is used by the proc macro to generate `MenuItemLookup` implementations.
+/// The items of a `menu_def! { title: ..., items: [...] }` expression.
 pub fn extract_menu_items_from_macro(expr: &Expr) -> Result<Vec<MenuItem>, String> {
-    if let Expr::Macro(m) = expr {
-        return parse_menu_items_from_tokens(&m.mac.tokens);
-    }
-    Err("Expected macro expression for menu items".to_string())
+    let fields = match expr {
+        Expr::Macro(m) => Fields::of_tokens(&m.mac.tokens),
+        _ => return Err("a menu is defined with menu_def! { title: ..., items: [...] }".to_string()),
+    };
+    menu_items(&fields)
 }
 
-fn parse_menu_items_from_tokens(
-    tokens: &proc_macro2::TokenStream,
-) -> Result<Vec<MenuItem>, String> {
-    let mut iter = tokens.clone().into_iter().peekable();
+fn menu_items(fields: &Fields) -> Result<Vec<MenuItem>, String> {
+    let list = match fields.tokens("items") {
+        None => return Ok(Vec::new()),
+        Some(tokens) => tokens.clone(),
+    };
+    let mut trees = list.into_iter();
+    let group = match (trees.next(), trees.next()) {
+        (Some(TokenTree::Group(g)), None) if g.delimiter() == Delimiter::Bracket => g,
+        _ => return Err("'items' is a list: [item!(...), separator!(), ...]".to_string()),
+    };
 
-    while let Some(token) = iter.next() {
-        if let proc_macro2::TokenTree::Ident(ident) = &token {
-            if ident.to_string() == "items" {
-                if let Some(proc_macro2::TokenTree::Punct(p)) = iter.next() {
-                    if p.as_char() == ':' {
-                        if let Some(proc_macro2::TokenTree::Group(group)) = iter.next() {
-                            if group.delimiter() == proc_macro2::Delimiter::Bracket {
-                                return parse_item_array(&group.stream());
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    Ok(Vec::new())
-}
-
-fn parse_item_array(tokens: &proc_macro2::TokenStream) -> Result<Vec<MenuItem>, String> {
+    // Each part is `item!(...)`, `item!(...) => Enum::Variant` or `separator!()`.
     let mut items = Vec::new();
-    let mut iter = tokens.clone().into_iter().peekable();
-
-    while let Some(token) = iter.next() {
+    let mut part: Vec<TokenTree> = Vec::new();
+    let mut parts: Vec<Vec<TokenTree>> = Vec::new();
+    for token in group.stream() {
         match &token {
-            proc_macro2::TokenTree::Ident(ident) => {
-                let name = ident.to_string();
-
-                if let Some(proc_macro2::TokenTree::Punct(p)) = iter.peek() {
-                    if p.as_char() == '!' {
-                        iter.next();
-
-                        match name.as_str() {
-                            "item" => {
-                                if let Some(proc_macro2::TokenTree::Group(group)) = iter.next() {
-                                    let mut item = parse_item_macro(&group.stream())?;
-                                    // Check for `=> Variant` after the item macro
-                                    item.enum_variant = parse_enum_variant(&mut iter);
-                                    items.push(item);
-                                }
-                            }
-                            "separator" => {
-                                if let Some(proc_macro2::TokenTree::Group(_)) = iter.peek() {
-                                    iter.next();
-                                }
-                                // Separators don't have enum variants - skip any `=> ...` that follows
-                                // (though it would be an error to put one there)
-                                items.push(MenuItem {
-                                    text: "-".to_string(),
-                                    cmd_key: None,
-                                    enum_variant: None,
-                                });
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-            }
-            proc_macro2::TokenTree::Punct(_) => {}
-            _ => {}
+            TokenTree::Punct(p) if p.as_char() == ',' => parts.push(std::mem::take(&mut part)),
+            _ => part.push(token),
         }
     }
-
+    parts.push(part);
+    for part in parts.into_iter().filter(|p| !p.is_empty()) {
+        let text: String = part.iter().map(|t| t.to_string()).collect::<Vec<_>>().join(" ");
+        let (name, body) = match (&part[0], part.get(1), part.get(2)) {
+            (TokenTree::Ident(name), Some(TokenTree::Punct(bang)), Some(TokenTree::Group(body)))
+                if bang.as_char() == '!' =>
+            {
+                (name.to_string(), body.stream())
+            }
+            _ => return Err(format!("`{}` is not a menu item: use item!(...) or separator!()", text)),
+        };
+        let enum_variant = match part.get(3..) {
+            None | Some([]) => None,
+            Some([TokenTree::Punct(a), TokenTree::Punct(b), path @ ..])
+                if a.as_char() == '=' && b.as_char() == '>' && !path.is_empty() =>
+            {
+                Some(path.iter().map(|t| t.to_string()).collect::<String>())
+            }
+            Some(_) => return Err(format!("`{}`: after the item comes `=> Enum::Variant` or nothing", text)),
+        };
+        let item = match name.as_str() {
+            "separator" => encode::MenuItem::separator(),
+            "item" => menu_item(&body)?,
+            other => return Err(format!("`{}!` is not a menu item: use item!(...) or separator!()", other)),
+        };
+        items.push(MenuItem { item, enum_variant });
+    }
     Ok(items)
 }
 
-/// Parse an optional `=> Variant::Path` after a menu item.
-fn parse_enum_variant<I>(iter: &mut std::iter::Peekable<I>) -> Option<String>
-where
-    I: Iterator<Item = proc_macro2::TokenTree>,
-{
-    // Look for `=>` (two Punct tokens: '=' and '>')
-    if let Some(proc_macro2::TokenTree::Punct(p)) = iter.peek() {
-        if p.as_char() == '=' {
-            iter.next(); // consume '='
-            if let Some(proc_macro2::TokenTree::Punct(p2)) = iter.peek() {
-                if p2.as_char() == '>' {
-                    iter.next(); // consume '>'
-
-                    // Now collect the path tokens (e.g., FileItem::New)
-                    let mut path_parts = Vec::new();
-                    while let Some(token) = iter.peek() {
-                        match token {
-                            proc_macro2::TokenTree::Ident(ident) => {
-                                path_parts.push(ident.to_string());
-                                iter.next();
-                            }
-                            proc_macro2::TokenTree::Punct(p) => {
-                                let ch = p.as_char();
-                                if ch == ':' {
-                                    path_parts.push(":".to_string());
-                                    iter.next();
-                                } else if ch == ',' {
-                                    // End of this item, but don't consume the comma
-                                    break;
-                                } else {
-                                    break;
-                                }
-                            }
-                            _ => break,
-                        }
-                    }
-
-                    if !path_parts.is_empty() {
-                        return Some(path_parts.join(""));
-                    }
-                }
-            }
-        }
+/// `item!("Text", cmd: 'N', style: TextStyle::BOLD, submenu: 200, icon: 1, mark: '\x12')`
+fn menu_item(body: &TokenStream) -> Result<encode::MenuItem, String> {
+    let fields = Fields::of_tokens(body);
+    let text = match fields.positional.as_slice() {
+        [text] => syn::parse2::<Expr>(text.clone()).map_err(|e| e.to_string()).and_then(|e| eval_str(&e))?,
+        _ => return Err("a menu item starts with its text: item!(\"Open...\", cmd: 'O')".to_string()),
+    };
+    let mut item = encode::MenuItem::text(&text);
+    if let Some(e) = fields.expr("cmd")? {
+        item.key = Some(eval_char(&e).map_err(|e| format!("'cmd': {}", e))?);
     }
-    None
+    if let Some(e) = fields.expr("mark")? {
+        item.mark = Some(eval_char(&e).map_err(|e| format!("'mark': {}", e))?);
+    }
+    if let Some(e) = fields.expr("style")? {
+        item.style = text_style(&e)?;
+    }
+    item.icon = u8::try_from(fields.int("icon", Some(0))?).map_err(|_| "'icon' is 0 to 255".to_string())?;
+    item.submenu = fields.i16("submenu", Some(0))?;
+    item.disabled = !fields.boolean("enabled", true)?;
+    fields.finish("a menu item")?;
+    Ok(item)
 }
 
-fn parse_item_macro(tokens: &proc_macro2::TokenStream) -> Result<MenuItem, String> {
-    let mut iter = tokens.clone().into_iter().peekable();
-    let mut text = String::new();
-    let mut cmd_key = None;
-
-    if let Some(proc_macro2::TokenTree::Literal(lit)) = iter.next() {
-        let lit_str = lit.to_string();
-        if lit_str.starts_with('"') && lit_str.ends_with('"') {
-            text = unescape_string(&lit_str[1..lit_str.len() - 1]);
+/// `TextStyle::BOLD`, `TextStyle::BOLD.combine(TextStyle::ITALIC)` or a number.
+fn text_style(expr: &Expr) -> Result<u8, String> {
+    if let Expr::MethodCall(call) = expr {
+        if call.method == "combine" && call.args.len() == 1 {
+            return Ok(text_style(&call.receiver)? | text_style(&call.args[0])?);
         }
     }
+    let by_name = match last_segment(expr).as_deref() {
+        Some("PLAIN") => Some(0),
+        Some("BOLD") => Some(1),
+        Some("ITALIC") => Some(2),
+        Some("UNDERLINE") => Some(4),
+        Some("OUTLINE") => Some(8),
+        Some("SHADOW") => Some(16),
+        Some("CONDENSE") => Some(32),
+        Some("EXTEND") => Some(64),
+        _ => None,
+    };
+    match by_name {
+        Some(bits) => Ok(bits),
+        None => eval_int(expr)
+            .ok()
+            .and_then(|v| u8::try_from(v).ok())
+            .filter(|v| *v < 0x80)
+            .ok_or_else(|| format!("'style': `{}` is not a text style", quote!(#expr))),
+    }
+}
 
-    while let Some(token) = iter.next() {
-        if let proc_macro2::TokenTree::Ident(ident) = &token {
-            if ident.to_string() == "cmd" {
-                if let Some(proc_macro2::TokenTree::Punct(p)) = iter.next() {
-                    if p.as_char() == ':' {
-                        if let Some(proc_macro2::TokenTree::Literal(lit)) = iter.next() {
-                            let lit_str = lit.to_string();
-                            if lit_str.starts_with('\'')
-                                && lit_str.ends_with('\'')
-                                && lit_str.len() == 3
-                            {
-                                cmd_key = Some(lit_str.chars().nth(1).unwrap());
-                            }
-                        }
-                    }
-                }
-            }
+fn menu(id: i16, expr: &Expr) -> Result<Encoded, String> {
+    let fields = match expr {
+        Expr::Macro(m) => Fields::of_tokens(&m.mac.tokens),
+        _ => return Err("a menu is defined with menu_def! { title: ..., items: [...] }".to_string()),
+    };
+    let title = fields.string("title")?;
+    let mut items: Vec<encode::MenuItem> = menu_items(&fields)?.into_iter().map(|i| i.item).collect();
+    // `enabled` is the flags word: bit 0 for the menu, bit n for item n.
+    let mask = fields.u32("enabled", 0xFFFF_FFFF)?;
+    for (n, item) in items.iter_mut().enumerate().take(31) {
+        if mask & (1 << (n + 1)) == 0 {
+            item.disabled = true;
         }
     }
+    fields.finish("a menu")?;
+    let mut data = encode::menu(id, &title, &items)?;
+    if mask & 1 == 0 {
+        data[13] &= !1; // the whole menu is disabled
+    }
+    Ok(data.into())
+}
 
-    Ok(MenuItem {
-        text,
-        cmd_key,
-        enum_variant: None, // Will be filled in by parse_item_array
-    })
+fn mbar(expr: &Expr) -> Result<Encoded, String> {
+    let fields = Fields::of(expr)?;
+    let menus: Vec<Expr> = match fields.expr("menus")? {
+        Some(list) => elements(&list)?,
+        None => fields
+            .positional
+            .iter()
+            .map(|t| syn::parse2::<Expr>(t.clone()).map_err(|e| e.to_string()))
+            .collect::<Result<_, _>>()?,
+    };
+    fields.finish("a menu bar")?;
+    let mut patches = Vec::new();
+    let mut ids = Vec::new();
+    for (n, menu) in menus.iter().enumerate() {
+        ids.push(number_or_patch(menu, 2 + 2 * n, "a menu ID", &mut patches)?);
+    }
+    Ok(Encoded { data: encode::mbar(&ids), patches })
 }
 
 // ============================================================================
-// Resource generators
+// Dialogs, alerts, windows
 // ============================================================================
 
-fn generate_menu_binary(id: i16, expr: &Expr) -> Result<Vec<u8>, String> {
-    let title = extract_string_field(expr, "title")?;
-    let items = extract_menu_items_from_macro(expr)?;
+fn ditl(expr: &Expr) -> Result<Encoded, String> {
+    let fields = Fields::of(expr)?;
+    let list = elements(&fields.required("items")?)?;
+    fields.finish("a dialog item list")?;
 
-    let mut data = Vec::new();
-
-    // Menu header
-    data.extend_from_slice(&id.to_be_bytes()); // Menu ID
-    data.extend_from_slice(&[0, 0, 0, 0]); // Width, Height (calculated by system)
-    data.extend_from_slice(&[0, 0]); // defProc
-    data.extend_from_slice(&[0, 0]); // reserved
-    data.extend_from_slice(&0x7FFF_FFFFu32.to_be_bytes()); // enableFlags (all enabled)
-
-    // Title (Pascal string)
-    let title_bytes = string_to_macroman(&title);
-    data.push(title_bytes.len() as u8);
-    data.extend_from_slice(&title_bytes);
-
-    // Items
-    for item in &items {
-        let text_bytes = string_to_macroman(&item.text);
-        data.push(text_bytes.len() as u8);
-        data.extend_from_slice(&text_bytes);
-
-        data.push(0); // Icon
-        data.push(item.cmd_key.map(|c| c as u8).unwrap_or(0)); // Command key
-        data.push(0); // Mark
-        data.push(0); // Style
-    }
-
-    // End of items marker
-    data.push(0);
-
-    Ok(data)
-}
-
-fn generate_mbar_binary(expr: &Expr) -> Result<Vec<u8>, String> {
-    let menus = extract_array_field(expr, "menus")?;
-
-    let mut data = Vec::new();
-
-    // Number of menus
-    data.extend_from_slice(&(menus.len() as i16).to_be_bytes());
-
-    // Menu IDs
-    for menu_expr in menus {
-        if let Expr::Lit(lit) = menu_expr {
-            if let syn::Lit::Int(i) = &lit.lit {
-                let menu_id: i16 = i.base10_parse().map_err(|e| e.to_string())?;
-                data.extend_from_slice(&menu_id.to_be_bytes());
-            }
-        }
-    }
-
-    Ok(data)
-}
-
-fn generate_ditl_binary(expr: &Expr) -> Result<Vec<u8>, String> {
-    // Handle macro expressions (dialog! { items: [...] })
-    if let Expr::Macro(m) = expr {
-        return generate_ditl_from_macro(&m.mac.tokens);
-    }
-
-    // Handle struct expressions (fallback)
-    let items = extract_array_field(expr, "items")?;
-    generate_ditl_from_items(items.into_iter())
-}
-
-fn generate_ditl_from_macro(tokens: &proc_macro2::TokenStream) -> Result<Vec<u8>, String> {
-    let mut iter = tokens.clone().into_iter().peekable();
-
-    while let Some(token) = iter.next() {
-        if let proc_macro2::TokenTree::Ident(ident) = &token {
-            if ident.to_string() == "items" {
-                // Skip the colon
-                if let Some(proc_macro2::TokenTree::Punct(p)) = iter.next() {
-                    if p.as_char() == ':' {
-                        // Expect a bracketed group [item!(...), item!(...)]
-                        if let Some(proc_macro2::TokenTree::Group(group)) = iter.next() {
-                            if group.delimiter() == proc_macro2::Delimiter::Bracket {
-                                return parse_ditl_items_from_tokens(&group.stream());
-                            }
-                        }
-                    }
+    let mut items = Vec::new();
+    let mut patches = Vec::new();
+    for item_expr in &list {
+        let (name, f) = match item_expr {
+            Expr::Macro(m) => (m.mac.path.segments.last().map(|s| s.ident.to_string()), Fields::of_tokens(&m.mac.tokens)),
+            Expr::Struct(s) => (s.path.segments.last().map(|s| s.ident.to_string()), Fields::of(item_expr)?),
+            other => return Err(format!("`{}` is not a dialog item", quote!(#other))),
+        };
+        let name = name.unwrap_or_default();
+        let bounds = f.rect("bounds")?;
+        // The text is the value without a name, or `title` or `text`.
+        let text = || -> Result<String, String> {
+            match (f.positional.first(), f.any(&["title", "text"])) {
+                (Some(tokens), _) => {
+                    syn::parse2::<Expr>(tokens.clone()).map_err(|e| e.to_string()).and_then(|e| eval_str(&e))
                 }
+                (None, Some((_, e))) => eval_str(&e),
+                (None, None) => Ok(String::new()),
             }
-        }
+        };
+        // Where this item starts, and in it where a resource ID is.
+        let start = encode::ditl(&items)?.len();
+        let id = |patches: &mut Vec<Patch>| -> Result<i16, String> {
+            let (_, e) = f
+                .any(&["id", "icon_id", "pict_id", "cntl_id"])
+                .ok_or_else(|| format!("{} needs the resource it shows: id: 128", name))?;
+            number_or_patch(&e, start + 14, "id", patches)
+        };
+        let (kind, enabled) = match name.as_str() {
+            "button" | "Button" => (ItemKind::Button(text()?), true),
+            "checkbox" | "CheckBox" => (ItemKind::CheckBox(text()?), true),
+            "radio" | "RadioButton" => (ItemKind::RadioButton(text()?), true),
+            "static_text" | "StaticText" => (ItemKind::StaticText(text()?), false),
+            "edit_text" | "EditText" => (ItemKind::EditText(text()?), true),
+            "icon" | "Icon" => (ItemKind::Icon(id(&mut patches)?), false),
+            "picture" | "Picture" => (ItemKind::Picture(id(&mut patches)?), false),
+            "control" | "Control" => (ItemKind::Control(id(&mut patches)?), true),
+            "user_item" | "UserItem" => (ItemKind::UserItem, false),
+            other => return Err(format!("Unknown dialog item: {}", other)),
+        };
+        let enabled = f.boolean("enabled", enabled)?;
+        // `default: true` on a button is accepted: item 1 is the default.
+        f.boolean("default", false)?;
+        f.finish(&format!("the item {}", name))?;
+        items.push(encode::DialogItem { bounds, kind, enabled });
     }
-
-    Err("Could not extract 'items' from dialog macro".to_string())
+    Ok(Encoded { data: encode::ditl(&items)?, patches })
 }
 
-fn parse_ditl_items_from_tokens(tokens: &proc_macro2::TokenStream) -> Result<Vec<u8>, String> {
-    let mut items: Vec<DitlItem> = Vec::new();
-    let mut iter = tokens.clone().into_iter().peekable();
+fn proc_id(fields: &Fields, default: i16) -> Result<i16, String> {
+    fields.named_value("proc_id", default, encode::window_proc_by_name)
+}
 
-    while let Some(token) = iter.next() {
-        if let proc_macro2::TokenTree::Ident(ident) = &token {
-            let name = ident.to_string();
+fn dlog(expr: &Expr) -> Result<Encoded, String> {
+    let fields = Fields::of(expr)?;
+    let mut patches = Vec::new();
+    let dialog = encode::Dialog {
+        bounds: fields.rect("bounds")?,
+        proc_id: proc_id(&fields, 1)?,
+        visible: fields.boolean("visible", true)?,
+        go_away: fields.boolean("go_away", false)?,
+        ref_con: fields.u32("ref_con", 0)?,
+        ditl_id: ditl_reference(&fields, encode::DLOG_DITL_OFFSET, &mut patches)?,
+        title: fields.opt_string("title")?.unwrap_or_default(),
+        position: fields.named_value("position", position::CENTER_MAIN_SCREEN, position::by_name)?,
+    };
+    fields.finish("a dialog")?;
+    Ok(Encoded { data: encode::dlog(&dialog)?, patches })
+}
 
-            // Check for macro invocation (name!)
-            if let Some(proc_macro2::TokenTree::Punct(p)) = iter.peek() {
-                if p.as_char() == '!' {
-                    iter.next(); // consume the '!'
+fn alrt(expr: &Expr) -> Result<Encoded, String> {
+    let fields = Fields::of(expr)?;
+    let mut patches = Vec::new();
+    let bounds = fields.rect("bounds")?;
+    let ditl_id = ditl_reference(&fields, encode::ALRT_DITL_OFFSET, &mut patches)?;
+    // `stages` is the word of the resource (0x4444: the alert is drawn, item
+    // 1 is the default, no beep), or AlertStages::DEFAULT for that.
+    let stages = match fields.expr("stages")? {
+        None => 0x4444,
+        Some(e) if last_segment(&e).as_deref() == Some("DEFAULT") => 0x4444,
+        Some(e) => u16::try_from(eval_int(&e).map_err(|_| {
+            "'stages' is AlertStages::DEFAULT or the 16-bit word (0x5555 beeps at every stage)".to_string()
+        })?)
+        .map_err(|_| "'stages' is 16 bits".to_string())?,
+    };
+    let stage = |n: u16| AlertStage {
+        bold_is_item_2: stages >> (4 * n) & 8 != 0,
+        visible: stages >> (4 * n) & 4 != 0,
+        sound: (stages >> (4 * n) & 3) as u8,
+    };
+    let position = fields.named_value("position", position::ALERT_POSITION_MAIN_SCREEN, position::by_name)?;
+    fields.finish("an alert")?;
+    let data = encode::alrt(bounds, ditl_id, [stage(0), stage(1), stage(2), stage(3)], position);
+    Ok(Encoded { data, patches })
+}
 
-                    // Get the macro body
-                    if let Some(proc_macro2::TokenTree::Group(group)) = iter.next() {
-                        let item = parse_ditl_item_macro(&name, &group.stream())?;
-                        items.push(item);
-                    }
-                }
-            }
+fn wind(expr: &Expr) -> Result<Encoded, String> {
+    let fields = Fields::of(expr)?;
+    let window = encode::Window {
+        bounds: fields.rect("bounds")?,
+        proc_id: proc_id(&fields, 0)?,
+        visible: fields.boolean("visible", true)?,
+        go_away: fields.boolean("go_away", true)?,
+        ref_con: fields.u32("ref_con", 0)?,
+        title: fields.opt_string("title")?.unwrap_or_default(),
+        position: fields.named_value("position", position::NO_AUTO_CENTER, position::by_name)?,
+    };
+    fields.finish("a window")?;
+    Ok(encode::wind(&window)?.into())
+}
+
+// ============================================================================
+// Strings, versions, icons, controls
+// ============================================================================
+
+fn strn(expr: &Expr) -> Result<Encoded, String> {
+    let fields = Fields::of(expr)?;
+    let list: Vec<Expr> = match fields.expr("strings")? {
+        Some(list) => elements(&list)?,
+        None => fields
+            .positional
+            .iter()
+            .map(|t| syn::parse2::<Expr>(t.clone()).map_err(|e| e.to_string()))
+            .collect::<Result<_, _>>()?,
+    };
+    fields.finish("a string list")?;
+    let strings = list.iter().map(eval_str).collect::<Result<Vec<_>, _>>()?;
+    Ok(encode::strn(&strings)?.into())
+}
+
+fn vers(expr: &Expr) -> Result<Encoded, String> {
+    let fields = Fields::of(expr)?;
+    let byte = |name: &str, default: Option<i64>| -> Result<u8, String> {
+        u8::try_from(fields.int(name, default)?).map_err(|_| format!("'{}' is 0 to 255", name))
+    };
+    let string = |names: [&str; 2]| -> Result<String, String> {
+        match fields.any(&names) {
+            Some((name, e)) => eval_str(&e).map_err(|e| format!("'{}': {}", name, e)),
+            None => Err(format!("missing '{}'", names[0])),
         }
-    }
+    };
+    let version = encode::Version {
+        major: byte("major", None)?,
+        minor: byte("minor", None)?,
+        patch: byte("patch", Some(0))?,
+        stage: fields.named_value("stage", 0x80u8, |name| match name {
+            "Development" => Some(0x20),
+            "Alpha" => Some(0x40),
+            "Beta" => Some(0x60),
+            "Release" | "Final" => Some(0x80),
+            _ => None,
+        })?,
+        non_release: byte("non_release", Some(0))?,
+        region: fields.i16("region", Some(0))?,
+        short: string(["short", "short_string"])?,
+        long: string(["long", "long_string"])?,
+    };
+    fields.finish("a version")?;
+    Ok(encode::vers(&version)?.into())
+}
 
-    // Build binary data
+/// An icon: for each part, the field's name, how many numbers it holds and
+/// the size of each in bytes. `ICON` is 32 rows of 32 bits; `ICN#` and
+/// `ics#` are an icon and its mask; `icl8` is 32 rows of 32 pixels, a byte
+/// each, given as 32 lists or as one list.
+fn icon(expr: &Expr, parts: &[(&str, usize, usize)]) -> Result<Encoded, String> {
+    let fields = Fields::of(expr)?;
     let mut data = Vec::new();
-
-    // Item count minus 1
-    data.extend_from_slice(&((items.len() as i16) - 1).to_be_bytes());
-
-    for item in items {
-        // Handle placeholder (4 bytes of 0)
-        data.extend_from_slice(&[0, 0, 0, 0]);
-
-        // Bounds rect (8 bytes)
-        data.extend_from_slice(&item.bounds.0.to_be_bytes());
-        data.extend_from_slice(&item.bounds.1.to_be_bytes());
-        data.extend_from_slice(&item.bounds.2.to_be_bytes());
-        data.extend_from_slice(&item.bounds.3.to_be_bytes());
-
-        // Item type (1 byte)
-        data.push(item.item_type);
-
-        // Item data (pascal string: length byte + string bytes)
-        data.extend_from_slice(&item.item_data);
-
-        // DITL items require word alignment after the item data.
-        // The data field is: 1 length byte + N data bytes.
-        // According to the DITL format, if N (the data length, not including
-        // the length byte itself) is odd, add a padding byte.
-        // item_data[0] contains the length byte value N.
-        let string_len = item.item_data.first().copied().unwrap_or(0) as usize;
-        if string_len % 2 == 1 {
-            data.push(0);
+    for &(name, count, size) in parts {
+        let mut values = Vec::new();
+        for element in elements(&fields.required(name)?)? {
+            match elements(&element) {
+                Ok(row) => values.extend(row),
+                Err(_) => values.push(element),
+            }
+        }
+        if values.len() != count {
+            return Err(format!("'{}' holds {} numbers, not {}", name, count, values.len()));
+        }
+        for value in &values {
+            let value = eval_int(value).map_err(|e| format!("'{}': {}", name, e))?;
+            if !(0..1i64 << (8 * size)).contains(&value) {
+                return Err(format!("'{}': {:#x} does not fit in {} bits", name, value, 8 * size));
+            }
+            data.extend_from_slice(&value.to_be_bytes()[8 - size..]);
         }
     }
-
-    Ok(data)
+    fields.finish("an icon")?;
+    Ok(data.into())
 }
 
-struct DitlItem {
-    bounds: (i16, i16, i16, i16),
-    item_type: u8,
-    item_data: Vec<u8>,
+fn cntl(expr: &Expr) -> Result<Encoded, String> {
+    let fields = Fields::of(expr)?;
+    let mut patches = Vec::new();
+    let mut number = |name: &str, offset: usize, default: Option<i16>| -> Result<i16, String> {
+        match (fields.expr(name)?, default) {
+            (Some(e), _) => number_or_patch(&e, offset, name, &mut patches),
+            (None, Some(d)) => Ok(d),
+            (None, None) => Err(format!("missing '{}'", name)),
+        }
+    };
+    let control = encode::Control {
+        bounds: fields.rect("bounds")?,
+        value: number("value", 8, Some(0))?,
+        visible: fields.boolean("visible", true)?,
+        max: number("max", 12, Some(0))?,
+        min: number("min", 14, Some(0))?,
+        proc_id: number("proc_id", 16, None)?,
+        ref_con: fields.u32("ref_con", 0)?,
+        title: fields.opt_string("title")?.unwrap_or_default(),
+    };
+    fields.finish("a control")?;
+    Ok(Encoded { data: encode::cntl(&control)?, patches })
 }
 
-fn parse_ditl_item_macro(
-    macro_name: &str,
-    tokens: &proc_macro2::TokenStream,
-) -> Result<DitlItem, String> {
-    // Parse bounds: [t, l, b, r]
-    let bounds = extract_bounds_from_item_tokens(tokens)?;
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    match macro_name {
-        "button" => {
-            let title = extract_title_from_item_tokens(tokens)?;
-            let enabled = extract_enabled_from_item_tokens(tokens).unwrap_or(true);
-            let item_type = if enabled { 4 } else { 4 + 128 };
-            let title_bytes = string_to_macroman(&title);
-            let mut item_data = vec![title_bytes.len() as u8];
-            item_data.extend_from_slice(&title_bytes);
-            Ok(DitlItem {
-                bounds,
-                item_type,
-                item_data,
-            })
-        }
-        "static_text" => {
-            let text = extract_text_from_item_tokens(tokens)?;
-            let item_type = 8 + 128; // disabled static text
-            let text_bytes = string_to_macroman(&text);
-            let mut item_data = vec![text_bytes.len() as u8];
-            item_data.extend_from_slice(&text_bytes);
-            Ok(DitlItem {
-                bounds,
-                item_type,
-                item_data,
-            })
-        }
-        "edit_text" => {
-            let text = extract_text_from_item_tokens(tokens).unwrap_or_default();
-            let item_type = 16; // enabled edit text
-            let text_bytes = string_to_macroman(&text);
-            let mut item_data = vec![text_bytes.len() as u8];
-            item_data.extend_from_slice(&text_bytes);
-            Ok(DitlItem {
-                bounds,
-                item_type,
-                item_data,
-            })
-        }
-        "checkbox" => {
-            let title = extract_title_from_item_tokens(tokens)?;
-            let enabled = extract_enabled_from_item_tokens(tokens).unwrap_or(true);
-            let item_type = if enabled { 5 } else { 5 + 128 };
-            let title_bytes = string_to_macroman(&title);
-            let mut item_data = vec![title_bytes.len() as u8];
-            item_data.extend_from_slice(&title_bytes);
-            Ok(DitlItem {
-                bounds,
-                item_type,
-                item_data,
-            })
-        }
-        "radio" => {
-            let title = extract_title_from_item_tokens(tokens)?;
-            let enabled = extract_enabled_from_item_tokens(tokens).unwrap_or(true);
-            let item_type = if enabled { 6 } else { 6 + 128 };
-            let title_bytes = string_to_macroman(&title);
-            let mut item_data = vec![title_bytes.len() as u8];
-            item_data.extend_from_slice(&title_bytes);
-            Ok(DitlItem {
-                bounds,
-                item_type,
-                item_data,
-            })
-        }
-        "icon" => {
-            let icon_id = extract_id_from_item_tokens(tokens)?;
-            let enabled = extract_enabled_from_item_tokens(tokens).unwrap_or(false);
-            let item_type = if enabled { 32 } else { 32 + 128 };
-            // Icon data is 2 bytes: resource ID
-            let mut item_data = vec![0; 3]; // length byte + 2 bytes for ID
-            item_data[0] = 2;
-            item_data[1] = (icon_id >> 8) as u8;
-            item_data[2] = icon_id as u8;
-            Ok(DitlItem {
-                bounds,
-                item_type,
-                item_data,
-            })
-        }
-        "picture" => {
-            let pict_id = extract_id_from_item_tokens(tokens)?;
-            let enabled = extract_enabled_from_item_tokens(tokens).unwrap_or(false);
-            let item_type = if enabled { 64 } else { 64 + 128 };
-            // Picture data is 2 bytes: resource ID
-            let mut item_data = vec![0; 3]; // length byte + 2 bytes for ID
-            item_data[0] = 2;
-            item_data[1] = (pict_id >> 8) as u8;
-            item_data[2] = pict_id as u8;
-            Ok(DitlItem {
-                bounds,
-                item_type,
-                item_data,
-            })
-        }
-        "user_item" => {
-            let enabled = extract_enabled_from_item_tokens(tokens).unwrap_or(false);
-            let item_type = if enabled { 0 } else { 0 + 128 };
-            // User item has no data, just length byte of 0
-            let item_data = vec![0];
-            Ok(DitlItem {
-                bounds,
-                item_type,
-                item_data,
-            })
-        }
-        _ => Err(format!("Unknown dialog item macro: {}", macro_name)),
-    }
-}
-
-fn extract_bounds_from_item_tokens(
-    tokens: &proc_macro2::TokenStream,
-) -> Result<(i16, i16, i16, i16), String> {
-    let mut iter = tokens.clone().into_iter().peekable();
-
-    while let Some(token) = iter.next() {
-        if let proc_macro2::TokenTree::Ident(ident) = &token {
-            if ident.to_string() == "bounds" {
-                // Skip the colon
-                if let Some(proc_macro2::TokenTree::Punct(p)) = iter.next() {
-                    if p.as_char() == ':' {
-                        // Expect a bracketed group [t, l, b, r]
-                        if let Some(proc_macro2::TokenTree::Group(group)) = iter.next() {
-                            if group.delimiter() == proc_macro2::Delimiter::Bracket {
-                                let values = parse_int_list(&group.stream())?;
-                                if values.len() == 4 {
-                                    return Ok((values[0], values[1], values[2], values[3]));
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|b| format!("{:02x}", b)).collect()
     }
 
-    Err("Could not extract bounds from dialog item".to_string())
-}
-
-fn extract_title_from_item_tokens(tokens: &proc_macro2::TokenStream) -> Result<String, String> {
-    // Title comes after the bounds: button!(bounds: [...], "Title")
-    let mut iter = tokens.clone().into_iter().peekable();
-    let mut found_bounds = false;
-
-    while let Some(token) = iter.next() {
-        if let proc_macro2::TokenTree::Ident(ident) = &token {
-            if ident.to_string() == "bounds" {
-                found_bounds = true;
-            }
-        }
-        // After bounds, look for a string literal
-        if found_bounds {
-            if let proc_macro2::TokenTree::Literal(lit) = &token {
-                let lit_str = lit.to_string();
-                if lit_str.starts_with('"') && lit_str.ends_with('"') {
-                    return Ok(unescape_string(&lit_str[1..lit_str.len() - 1]));
-                }
-            }
-        }
+    fn encode(type_code: &str, source: &str) -> Result<Encoded, String> {
+        generate_binary(type_code, 128, &syn::parse_str::<Expr>(source).unwrap())
     }
 
-    Err("Could not extract title from dialog item".to_string())
-}
-
-fn extract_text_from_item_tokens(tokens: &proc_macro2::TokenStream) -> Result<String, String> {
-    // Same as title for static_text
-    extract_title_from_item_tokens(tokens)
-}
-
-fn extract_enabled_from_item_tokens(tokens: &proc_macro2::TokenStream) -> Option<bool> {
-    let mut iter = tokens.clone().into_iter().peekable();
-
-    while let Some(token) = iter.next() {
-        if let proc_macro2::TokenTree::Ident(ident) = &token {
-            if ident.to_string() == "enabled" {
-                // Skip the colon
-                if let Some(proc_macro2::TokenTree::Punct(p)) = iter.next() {
-                    if p.as_char() == ':' {
-                        if let Some(proc_macro2::TokenTree::Ident(val)) = iter.next() {
-                            return Some(val.to_string() == "true");
-                        }
-                    }
-                }
-            }
-        }
+    // The expected bytes are those of `encode`'s tests, which are Apple's.
+    #[test]
+    fn menu_macro() {
+        let e = encode(
+            "MENU",
+            r#"menu_def! { title: "\x14", items: [item!("About Demo...") => AppleItem::About, separator!(), item!("")] }"#,
+        )
+        .unwrap();
+        assert_eq!(
+            hex(&e.data),
+            "00800000000000000000fffffffb01140d41626f75742044656d6f2e2e2e00000000012d0000000000"
+        );
+        let source = r#"menu_def! { title: "File", items: [
+            item!("New", cmd: 'N') => FileItem::New, item!("Open...", cmd: 'O'), separator!(),
+            item!("Recent", submenu: 200),
+            item!("Bold", cmd: 'B', icon: 3, mark: '\x12', style: TextStyle::BOLD) ] }"#;
+        let expr = syn::parse_str::<Expr>(source).unwrap();
+        assert_eq!(
+            hex(&generate_binary("MENU", 129, &expr).unwrap().data),
+            "00810000000000000000fffffff70446696c65034e6577004e0000074f70656e2e2e2e004f0000012d0000000006526563656e74001bc80004426f6c640342120100"
+        );
+        let items = extract_menu_items_from_macro(&expr).unwrap();
+        assert_eq!(items.len(), 5);
+        assert_eq!(items[0].enum_variant.as_deref(), Some("FileItem::New"));
+        assert!(items[1].enum_variant.is_none());
+        assert!(encode("MENU", r#"menu_def! { title: "X", items: [item!("A", key: 'N')] }"#).is_err());
     }
 
-    None
-}
-
-fn extract_id_from_item_tokens(tokens: &proc_macro2::TokenStream) -> Result<i16, String> {
-    let mut iter = tokens.clone().into_iter().peekable();
-
-    while let Some(token) = iter.next() {
-        if let proc_macro2::TokenTree::Ident(ident) = &token {
-            if ident.to_string() == "id" {
-                // Skip the colon
-                if let Some(proc_macro2::TokenTree::Punct(p)) = iter.next() {
-                    if p.as_char() == ':' {
-                        if let Some(proc_macro2::TokenTree::Literal(lit)) = iter.next() {
-                            let lit_str = lit.to_string();
-                            if let Ok(val) = lit_str.parse::<i16>() {
-                                return Ok(val);
-                            }
-                        }
-                    }
-                }
-            }
-        }
+    #[test]
+    fn window_macro_and_struct() {
+        let expected = "fff60014015e01f400050000000012345678044576656e00280a";
+        let e = encode(
+            "WIND",
+            r#"window! { bounds: [-10, 20, 350, 500], title: "Even", proc_id: WindowProc::MovableDBox,
+                visible: false, go_away: false, ref_con: 0x12345678, position: CenterMainScreen }"#,
+        )
+        .unwrap();
+        assert_eq!(hex(&e.data), expected);
+        let e = encode(
+            "WIND",
+            r#"WindowResource { bounds: Rect::new(-10, 20, 350, 500), title: "Even", proc_id: WindowProc::MovableDBox,
+                visible: false, go_away: false, ref_con: 0x12345678, position: DialogPosition::CenterMainScreen }"#,
+        )
+        .unwrap();
+        assert_eq!(hex(&e.data), expected);
+        assert!(encode("WIND", r#"window! { bounds: [0, 0, 1, 1], title: "X", proc_id: 0, colour: 1 }"#).is_err());
+        assert!(encode("WIND", r#"window! { bounds: [0, 0, 1], title: "X", proc_id: 0 }"#).is_err());
     }
 
-    Err("Could not extract id from dialog item".to_string())
-}
-
-fn generate_ditl_from_items<'a>(items: impl Iterator<Item = &'a Expr>) -> Result<Vec<u8>, String> {
-    let items: Vec<_> = items.collect();
-    let mut data = Vec::new();
-
-    // Item count minus 1
-    data.extend_from_slice(&((items.len() as i16) - 1).to_be_bytes());
-
-    for item_expr in items {
-        // Handle placeholder (4 bytes of 0)
-        data.extend_from_slice(&[0, 0, 0, 0]);
-
-        // Extract bounds and type
-        let (bounds, item_type, item_data) = parse_dialog_item(item_expr)?;
-
-        // Bounds rect (8 bytes)
-        data.extend_from_slice(&bounds.0.to_be_bytes());
-        data.extend_from_slice(&bounds.1.to_be_bytes());
-        data.extend_from_slice(&bounds.2.to_be_bytes());
-        data.extend_from_slice(&bounds.3.to_be_bytes());
-
-        // Item type (1 byte)
-        data.push(item_type);
-
-        // Item data (pascal string: length byte + string bytes)
-        data.extend_from_slice(&item_data);
-
-        // DITL items require word alignment after the item data.
-        // If the data length (not including the length byte) is odd, add padding.
-        let string_len = item_data.first().copied().unwrap_or(0) as usize;
-        if string_len % 2 == 1 {
-            data.push(0);
-        }
+    #[test]
+    fn dialog_reference() {
+        let e = encode(
+            "DLOG",
+            r#"dlog! { bounds: [80, 140, 260, 500], title: "Odd", proc_id: 0, visible: false, go_away: true,
+                ditl_id: 300, position: AlertPositionMainScreen }"#,
+        )
+        .unwrap();
+        assert_eq!(hex(&e.data), "0050008c010401f400000000010000000000012c034f6464300a");
+        assert!(e.patches.is_empty());
+        // A constant: rustc fills the ID in.
+        let e = encode(
+            "DLOG",
+            r#"dlog! { bounds: [80, 140, 260, 500], title: "Odd", proc_id: 0, visible: false, go_away: true,
+                ditl: other_crate::ABOUT_ITEMS, position: AlertPositionMainScreen }"#,
+        )
+        .unwrap();
+        assert_eq!(hex(&e.data), "0050008c010401f400000000010000000000 0000 034f6464300a".replace(' ', ""));
+        assert_eq!(e.patches.len(), 1);
+        assert_eq!(e.patches[0].offset, 18);
+        assert!(e.patches[0].expr.contains("DialogItems"));
+        assert!(e.patches[0].expr.contains("other_crate :: ABOUT_ITEMS"));
+        let e = encode("ALRT", r#"alert! { bounds: [0, 0, 120, 360], ditl: ITEMS.get(), stages: 0x5555, position: CenterMainScreen }"#).unwrap();
+        assert_eq!(hex(&e.data), "000000000078016800005555280a");
+        assert_eq!(e.patches[0].offset, 8);
+        let e = encode("ALRT", r#"alert! { bounds: [0, 0, 120, 360], ditl_id: 129 }"#).unwrap();
+        assert_eq!(hex(&e.data), "000000000078016800814444300a");
     }
 
-    Ok(data)
-}
-
-fn parse_dialog_item(expr: &Expr) -> Result<((i16, i16, i16, i16), u8, Vec<u8>), String> {
-    if let Expr::Struct(s) = expr {
-        let path_str = s
-            .path
-            .segments
-            .last()
-            .map(|seg| seg.ident.to_string())
-            .unwrap_or_default();
-
-        let bounds = extract_rect_field(expr, "bounds")?;
-
-        match path_str.as_str() {
-            "Button" => {
-                let title = extract_string_field(expr, "title")?;
-                let enabled = extract_bool_field(expr, "enabled").unwrap_or(true);
-                let item_type = if enabled { 4 } else { 4 + 128 };
-                let title_bytes = string_to_macroman(&title);
-                let mut item_data = vec![title_bytes.len() as u8];
-                item_data.extend_from_slice(&title_bytes);
-                Ok((bounds, item_type, item_data))
-            }
-            "CheckBox" => {
-                let title = extract_string_field(expr, "title")?;
-                let enabled = extract_bool_field(expr, "enabled").unwrap_or(true);
-                let item_type = if enabled { 5 } else { 5 + 128 };
-                let title_bytes = string_to_macroman(&title);
-                let mut item_data = vec![title_bytes.len() as u8];
-                item_data.extend_from_slice(&title_bytes);
-                Ok((bounds, item_type, item_data))
-            }
-            "RadioButton" => {
-                let title = extract_string_field(expr, "title")?;
-                let enabled = extract_bool_field(expr, "enabled").unwrap_or(true);
-                let item_type = if enabled { 6 } else { 6 + 128 };
-                let title_bytes = string_to_macroman(&title);
-                let mut item_data = vec![title_bytes.len() as u8];
-                item_data.extend_from_slice(&title_bytes);
-                Ok((bounds, item_type, item_data))
-            }
-            "StaticText" => {
-                let text = extract_string_field(expr, "text")?;
-                let item_type = 8 + 128;
-                let text_bytes = string_to_macroman(&text);
-                let mut item_data = vec![text_bytes.len() as u8];
-                item_data.extend_from_slice(&text_bytes);
-                Ok((bounds, item_type, item_data))
-            }
-            "EditText" => {
-                let text = extract_string_field(expr, "text")?;
-                let item_type = 16;
-                let text_bytes = string_to_macroman(&text);
-                let mut item_data = vec![text_bytes.len() as u8];
-                item_data.extend_from_slice(&text_bytes);
-                Ok((bounds, item_type, item_data))
-            }
-            "Icon" => {
-                let icon_id = extract_int_field(expr, "icon_id")? as i16;
-                let enabled = extract_bool_field(expr, "enabled").unwrap_or(false);
-                let item_type = if enabled { 32 } else { 32 + 128 };
-                let mut item_data = Vec::new();
-                item_data.extend_from_slice(&icon_id.to_be_bytes());
-                Ok((bounds, item_type, item_data))
-            }
-            "Picture" => {
-                let pict_id = extract_int_field(expr, "pict_id")? as i16;
-                let enabled = extract_bool_field(expr, "enabled").unwrap_or(false);
-                let item_type = if enabled { 64 } else { 64 + 128 };
-                let mut item_data = Vec::new();
-                item_data.extend_from_slice(&pict_id.to_be_bytes());
-                Ok((bounds, item_type, item_data))
-            }
-            "UserItem" => {
-                let enabled = extract_bool_field(expr, "enabled").unwrap_or(false);
-                let item_type = if enabled { 0 } else { 128 };
-                Ok((bounds, item_type, vec![0]))
-            }
-            _ => Err(format!("Unknown dialog item type: {}", path_str)),
-        }
-    } else {
-        Err("Expected struct expression for dialog item".to_string())
-    }
-}
-
-fn generate_dlog_binary(expr: &Expr) -> Result<Vec<u8>, String> {
-    let bounds = extract_rect_field(expr, "bounds")?;
-    let title = extract_string_field(expr, "title")?;
-    let proc_id = extract_int_field(expr, "proc_id")? as i16;
-    let visible = extract_bool_field(expr, "visible").unwrap_or(true);
-    let go_away = extract_bool_field(expr, "go_away").unwrap_or(false);
-    // Try "ditl" first (type-safe const reference), then "ditl_id" (raw i16)
-    // If "ditl" returns a registry error, propagate it; only fall back to "ditl_id" if field not found
-    let ditl_id = match extract_int_field(expr, "ditl") {
-        Ok(id) => id,
-        Err(e) if e.contains("not found in registry") => return Err(e),
-        Err(_) => extract_int_field(expr, "ditl_id")?,
-    } as i16;
-    // Optional position field for System 7+ auto-positioning
-    // Default: CenterMainScreen (0x280A)
-    let position = extract_position_field(expr, "position").unwrap_or(0x280A);
-
-    let mut data = Vec::new();
-
-    // Bounds
-    data.extend_from_slice(&bounds.0.to_be_bytes());
-    data.extend_from_slice(&bounds.1.to_be_bytes());
-    data.extend_from_slice(&bounds.2.to_be_bytes());
-    data.extend_from_slice(&bounds.3.to_be_bytes());
-
-    // procID
-    data.extend_from_slice(&proc_id.to_be_bytes());
-
-    // visible
-    data.extend_from_slice(&(if visible { 0xFF00u16 } else { 0u16 }).to_be_bytes());
-
-    // goAwayFlag
-    data.extend_from_slice(&(if go_away { 0x0100u16 } else { 0u16 }).to_be_bytes());
-
-    // refCon
-    data.extend_from_slice(&0i32.to_be_bytes());
-
-    // DITL ID
-    data.extend_from_slice(&ditl_id.to_be_bytes());
-
-    // Title (Pascal string)
-    let title_bytes = string_to_macroman(&title);
-    data.push(title_bytes.len() as u8);
-    data.extend_from_slice(&title_bytes);
-
-    // Extended DLOG: positioning code (System 7+)
-    data.extend_from_slice(&position.to_be_bytes());
-
-    Ok(data)
-}
-
-fn generate_alrt_binary(expr: &Expr) -> Result<Vec<u8>, String> {
-    let bounds = extract_rect_field(expr, "bounds")?;
-    // Try "ditl" first (type-safe const reference), then "ditl_id" (raw i16)
-    // If "ditl" returns a registry error, propagate it; only fall back to "ditl_id" if field not found
-    let ditl_id = match extract_int_field(expr, "ditl") {
-        Ok(id) => id,
-        Err(e) if e.contains("not found in registry") => return Err(e),
-        Err(_) => extract_int_field(expr, "ditl_id")?,
-    } as i16;
-    // Optional position field for System 7+ auto-positioning
-    // Default: AlertPositionMainScreen (0x300A)
-    let position = extract_position_field(expr, "position").unwrap_or(0x300A);
-
-    let mut data = Vec::with_capacity(14);
-
-    // Bounds
-    data.extend_from_slice(&bounds.0.to_be_bytes());
-    data.extend_from_slice(&bounds.1.to_be_bytes());
-    data.extend_from_slice(&bounds.2.to_be_bytes());
-    data.extend_from_slice(&bounds.3.to_be_bytes());
-
-    // DITL ID
-    data.extend_from_slice(&ditl_id.to_be_bytes());
-
-    // Stages (default: 0x5555 - beep on all stages)
-    data.extend_from_slice(&0x5555u16.to_be_bytes());
-
-    // Extended ALRT: positioning code (System 7+)
-    data.extend_from_slice(&position.to_be_bytes());
-
-    Ok(data)
-}
-
-fn generate_wind_binary(expr: &Expr) -> Result<Vec<u8>, String> {
-    let bounds = extract_rect_field(expr, "bounds")?;
-    let title = extract_string_field(expr, "title")?;
-    let proc_id = extract_window_proc(expr)?;
-    let visible = extract_bool_field(expr, "visible").unwrap_or(true);
-    let go_away = extract_bool_field(expr, "go_away").unwrap_or(true);
-
-    let mut data = Vec::new();
-
-    // Bounds
-    data.extend_from_slice(&bounds.0.to_be_bytes());
-    data.extend_from_slice(&bounds.1.to_be_bytes());
-    data.extend_from_slice(&bounds.2.to_be_bytes());
-    data.extend_from_slice(&bounds.3.to_be_bytes());
-
-    // procID
-    data.extend_from_slice(&proc_id.to_be_bytes());
-
-    // visible
-    data.extend_from_slice(&(if visible { 0xFF00u16 } else { 0u16 }).to_be_bytes());
-
-    // goAwayFlag
-    data.extend_from_slice(&(if go_away { 0x0100u16 } else { 0u16 }).to_be_bytes());
-
-    // refCon
-    data.extend_from_slice(&0i32.to_be_bytes());
-
-    // Title (Pascal string)
-    let title_bytes = string_to_macroman(&title);
-    data.push(title_bytes.len() as u8);
-    data.extend_from_slice(&title_bytes);
-
-    Ok(data)
-}
-
-fn extract_window_proc(expr: &Expr) -> Result<i16, String> {
-    if let Expr::Struct(s) = expr {
-        for field in &s.fields {
-            if let syn::Member::Named(ident) = &field.member {
-                if ident == "proc_id" {
-                    if let Expr::Path(p) = &field.expr {
-                        let variant = p
-                            .path
-                            .segments
-                            .last()
-                            .map(|seg| seg.ident.to_string())
-                            .unwrap_or_default();
-                        return match variant.as_str() {
-                            "Document" => Ok(0),
-                            "DBox" => Ok(1),
-                            "PlainDBox" => Ok(2),
-                            "AltDBox" => Ok(3),
-                            "NoGrowDoc" => Ok(4),
-                            "MovableDBox" => Ok(5),
-                            "ZoomDoc" => Ok(8),
-                            "ZoomNoGrow" => Ok(12),
-                            "RDoc" => Ok(16),
-                            _ => Err(format!("Unknown WindowProc variant: {}", variant)),
-                        };
-                    }
-                }
-            }
-        }
-    }
-    Err("Could not extract proc_id field".to_string())
-}
-
-fn generate_strn_binary(expr: &Expr) -> Result<Vec<u8>, String> {
-    let strings = extract_array_field(expr, "strings")?;
-
-    let mut data = Vec::new();
-
-    // String count
-    data.extend_from_slice(&(strings.len() as i16).to_be_bytes());
-
-    // Strings (Pascal strings)
-    for string_expr in strings {
-        if let Expr::Lit(lit) = string_expr {
-            if let syn::Lit::Str(s) = &lit.lit {
-                let text = s.value();
-                let text_bytes = string_to_macroman(&text);
-                data.push(text_bytes.len() as u8);
-                data.extend_from_slice(&text_bytes);
-            }
-        }
+    #[test]
+    fn dialog_items_macro() {
+        let e = encode(
+            "DITL",
+            r#"dialog! { items: [
+                button!(bounds: [140, 130, 164, 210], "OK"),
+                button!(bounds: [140, 30, 164, 110], "Odd", enabled: false),
+                static_text!(bounds: [10, 60, 26, 300], "café"),
+                edit_text!(bounds: [30, 60, 46, 300], ""),
+                checkbox!(bounds: [50, 60, 66, 300], "Check"),
+                radio!(bounds: [70, 60, 86, 300], "Radio"),
+                icon!(bounds: [10, 10, 42, 42], id: 128),
+                picture!(bounds: [50, 10, 82, 42], id: 129),
+                user_item!(bounds: [90, 10, 110, 42]),
+                control!(bounds: [90, 60, 110, 300], id: POPUP.get()),
+            ] }"#,
+        )
+        .unwrap();
+        assert_eq!(
+            hex(&e.data),
+            "000900000000008c008200a400d204024f4b00000000008c001e00a4006e84034f64640000000000000a003c001a012c88046361668e00000000001e003c002e012c1000000000000032003c0042012c0505436865636b00000000000046003c0056012c0605526164696f0000000000000a000a002a002aa0020080000000000032000a0052002ac002008100000000005a000a006e002a800000000000005a003c006e012c07020000"
+        );
+        // The control's ID is the last two bytes.
+        assert_eq!(e.patches.len(), 1);
+        assert_eq!(e.patches[0].offset, e.data.len() - 2);
+        assert!(encode("DITL", r#"dialog! { items: [icon!(bounds: [0, 0, 1, 1])] }"#).is_err());
     }
 
-    Ok(data)
-}
-
-fn generate_vers_binary(expr: &Expr) -> Result<Vec<u8>, String> {
-    let major = extract_int_field(expr, "major")? as u8;
-    let minor = extract_int_field(expr, "minor")? as u8;
-    let patch = extract_int_field(expr, "patch").unwrap_or(0) as u8;
-    let stage = extract_release_stage(expr)?;
-    let short_string = extract_string_field(expr, "short_string")?;
-    let long_string = extract_string_field(expr, "long_string")?;
-
-    let mut data = Vec::new();
-
-    // Major version (BCD)
-    data.push(major);
-    // Minor.patch (BCD)
-    data.push((minor << 4) | (patch & 0x0F));
-    // Stage
-    data.push(stage);
-    // Non-release version
-    data.push(0);
-    // Region (USA = 0)
-    data.extend_from_slice(&0u16.to_be_bytes());
-
-    // Short version string (Pascal)
-    let short_bytes = string_to_macroman(&short_string);
-    data.push(short_bytes.len() as u8);
-    data.extend_from_slice(&short_bytes);
-
-    // Long version string (Pascal)
-    let long_bytes = string_to_macroman(&long_string);
-    data.push(long_bytes.len() as u8);
-    data.extend_from_slice(&long_bytes);
-
-    Ok(data)
-}
-
-fn extract_release_stage(expr: &Expr) -> Result<u8, String> {
-    if let Expr::Struct(s) = expr {
-        for field in &s.fields {
-            if let syn::Member::Named(ident) = &field.member {
-                if ident == "stage" {
-                    if let Expr::Path(p) = &field.expr {
-                        let variant = p
-                            .path
-                            .segments
-                            .last()
-                            .map(|seg| seg.ident.to_string())
-                            .unwrap_or_default();
-                        return match variant.as_str() {
-                            "Development" => Ok(0x20),
-                            "Alpha" => Ok(0x40),
-                            "Beta" => Ok(0x60),
-                            "Release" => Ok(0x80),
-                            _ => Err(format!("Unknown ReleaseStage: {}", variant)),
-                        };
-                    }
-                }
-            }
-        }
+    #[test]
+    fn lists_versions_controls() {
+        let e = encode("STR#", r#"string_list!["File not found", "Ready", ""]"#).unwrap();
+        assert_eq!(hex(&e.data), "00030e46696c65206e6f7420666f756e6405526561647900");
+        let e = encode("STR#", r#"StringListResource { strings: &["File not found", "Ready", ""] }"#).unwrap();
+        assert_eq!(hex(&e.data), "00030e46696c65206e6f7420666f756e6405526561647900");
+        assert!(encode("STR#", r#"string_list!["a", NOT_A_LITERAL]"#).is_err());
+        assert_eq!(hex(&encode("MBAR", "mbar_def![128, 129]").unwrap().data), "000200800081");
+        let e = encode("MBAR", "mbar_def![128, FILE_MENU.get()]").unwrap();
+        assert_eq!((hex(&e.data).as_str(), e.patches[0].offset), ("000200800000", 4));
+        let e = encode(
+            "vers",
+            r#"version! { major: 12, minor: 3, patch: 4, stage: ReleaseStage::Beta, non_release: 5, region: 0,
+                short: "12.3.4b5", long: "12.3.4b5, a test" }"#,
+        )
+        .unwrap();
+        assert_eq!(hex(&e.data), "1234600500000831322e332e3462351031322e332e3462352c20612074657374");
+        let e = encode(
+            "CNTL",
+            r#"control! { bounds: [140, 20, 170, 200], value: 1, visible: true, max: 0, min: 200, proc_id: 1008,
+                ref_con: 0, title: "Color:" }"#,
+        )
+        .unwrap();
+        assert_eq!(hex(&e.data), "008c001400aa00c800010100000000c803f00000000006436f6c6f723a");
     }
-    Err("Could not extract stage field".to_string())
-}
 
-fn generate_icon_binary() -> Result<Vec<u8>, String> {
-    // 32x32 1-bit icon = 128 bytes
-    Ok(vec![0; 128])
-}
-
-fn generate_icn_mask_binary() -> Result<Vec<u8>, String> {
-    // ICN# = 128 bytes icon + 128 bytes mask = 256 bytes
-    Ok(vec![0; 256])
-}
-
-fn generate_icl8_binary() -> Result<Vec<u8>, String> {
-    // 32x32 8-bit icon = 1024 bytes
-    Ok(vec![0; 1024])
-}
-
-fn generate_ics_binary() -> Result<Vec<u8>, String> {
-    // ics# = 32 bytes icon + 32 bytes mask = 64 bytes
-    Ok(vec![0; 64])
-}
-
-/// Generate binary data for a CNTL (control template) resource.
-///
-/// CNTL resource format (22 bytes minimum + title string):
-/// - Bounds rect: 8 bytes (top, left, bottom, right as i16)
-/// - Value: 2 bytes (i16) - initial value, for popup = initial menu item
-/// - Visible: 2 bytes (i16) - 0 = invisible, 255 = visible
-/// - Max: 2 bytes (i16) - for popup = title width (0 = variable)
-/// - Min: 2 bytes (i16) - for popup = menu resource ID
-/// - ProcID: 2 bytes (i16) - control procedure ID (1008 for popup)
-/// - RefCon: 4 bytes (i32) - for popup = (menuID << 16) | flags
-/// - Title: Pascal string - control title
-fn generate_cntl_binary(expr: &Expr) -> Result<Vec<u8>, String> {
-    let bounds = extract_rect_field(expr, "bounds")?;
-    let value = extract_int_field(expr, "value").unwrap_or(1) as i16;
-    let visible = extract_bool_field(expr, "visible").unwrap_or(true);
-    let max = extract_int_field(expr, "max").unwrap_or(0) as i16;
-    let min = extract_int_field(expr, "min").unwrap_or(0) as i16;
-    let proc_id = extract_int_field(expr, "proc_id")? as i16;
-    let ref_con = extract_int_field(expr, "ref_con").unwrap_or(0) as i32;
-    let title = extract_string_field(expr, "title").unwrap_or_default();
-
-    let mut data = Vec::new();
-
-    // Bounds rect (8 bytes)
-    data.extend_from_slice(&bounds.0.to_be_bytes());
-    data.extend_from_slice(&bounds.1.to_be_bytes());
-    data.extend_from_slice(&bounds.2.to_be_bytes());
-    data.extend_from_slice(&bounds.3.to_be_bytes());
-
-    // Value (2 bytes)
-    data.extend_from_slice(&value.to_be_bytes());
-
-    // Visible (byte + fill byte) - matches CNTL resource format from Controls.r:
-    //   byte invisible, visible;   /* invisible=0, visible=1 */
-    //   fill byte;                 /* padding */
-    let visible_byte: u8 = if visible { 1 } else { 0 };
-    data.push(visible_byte);
-    data.push(0); // fill byte
-
-    // Max (2 bytes)
-    data.extend_from_slice(&max.to_be_bytes());
-
-    // Min (2 bytes)
-    data.extend_from_slice(&min.to_be_bytes());
-
-    // ProcID (2 bytes)
-    data.extend_from_slice(&proc_id.to_be_bytes());
-
-    // RefCon (4 bytes)
-    data.extend_from_slice(&ref_con.to_be_bytes());
-
-    // Title (Pascal string)
-    let title_bytes = string_to_macroman(&title);
-    data.push(title_bytes.len() as u8);
-    data.extend_from_slice(&title_bytes);
-
-    Ok(data)
+    #[test]
+    fn icons() {
+        let e = encode("ICON", "IconResource { data: [0x80000001; 32] }").unwrap();
+        assert_eq!(e.data.len(), 128);
+        assert_eq!(&e.data[..8], &[0x80, 0, 0, 1, 0x80, 0, 0, 1]);
+        let e = encode("ICN#", "IconMaskResource { icon: [1; 32], mask: [0xFFFFFFFF; 32] }").unwrap();
+        assert_eq!((e.data.len(), e.data[3], e.data[128]), (256, 1, 0xFF));
+        let e = encode("ics#", "SmallIconResource { icon: [0x8001; 16], mask: [0xFFFF; 16] }").unwrap();
+        assert_eq!((e.data.len(), e.data[0], e.data[1]), (64, 0x80, 1));
+        let e = encode("icl8", "IconColor8Resource { data: [[7; 32]; 32] }").unwrap();
+        assert_eq!((e.data.len(), e.data[1023]), (1024, 7));
+        assert!(encode("ICON", "IconResource { data: [0; 31] }").is_err());
+        assert!(encode("ics#", "SmallIconResource { icon: [0x10000; 16], mask: [0; 16] }").is_err());
+    }
 }

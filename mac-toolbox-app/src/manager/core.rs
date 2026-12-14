@@ -115,7 +115,7 @@ impl Manager for DialogManager {
     type Dependencies = (TextEdit, (MenuManager, (WindowManager, (FontManager, (QuickDraw, ())))));
 
     fn init() {
-        unsafe { sys::InitDialogs(core::ptr::null_mut()) };
+        unsafe { sys::InitDialogs(None) };
     }
 }
 

@@ -8,6 +8,7 @@
 
 #![no_std]
 #![no_main]
+#![forbid(unsafe_code)]
 
 use mac_toolbox_core::net::{Ipv4Addr, OpenTransport, SocketAddrV4, UdpSocket};
 use mac_toolbox_core::os::delay;

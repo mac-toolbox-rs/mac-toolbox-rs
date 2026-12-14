@@ -12,18 +12,21 @@ use quote::{format_ident, quote};
 use syn::parse::{Parse, ParseStream};
 use syn::{Attribute, Ident, ItemEnum, LitChar, LitStr, Meta, Token};
 
-use crate::registry;
+use crate::encode;
+use crate::registry::{self, ResMeta};
 
 /// Arguments to the `#[menu]` attribute: `#[menu(id = 128, title = "File")]`
 pub struct MenuAttr {
     pub id: i16,
     pub title: String,
+    pub meta: ResMeta,
 }
 
 impl Parse for MenuAttr {
     fn parse(input: ParseStream) -> syn::Result<Self> {
         let mut id = None;
         let mut title = None;
+        let mut meta = ResMeta::default();
 
         while !input.is_empty() {
             let ident: Ident = input.parse()?;
@@ -39,10 +42,16 @@ impl Parse for MenuAttr {
                     title = Some(lit.value());
                 }
                 other => {
-                    return Err(syn::Error::new_spanned(
-                        ident,
-                        format!("Unknown attribute: {}. Expected 'id' or 'title'", other),
-                    ));
+                    if !meta.parse_value(&ident, input)? {
+                        return Err(syn::Error::new_spanned(
+                            ident,
+                            format!(
+                                "Unknown attribute: {}. This macro also takes {}",
+                                other,
+                                ResMeta::KEYS
+                            ),
+                        ));
+                    }
                 }
             }
 
@@ -54,6 +63,7 @@ impl Parse for MenuAttr {
         Ok(MenuAttr {
             id: id.ok_or_else(|| input.error("Missing 'id' attribute"))?,
             title: title.ok_or_else(|| input.error("Missing 'title' attribute"))?,
+            meta,
         })
     }
 }
@@ -95,10 +105,8 @@ fn parse_item_attr(attr: &Attribute) -> syn::Result<(String, Option<char>)> {
 
         // First token should be a string literal
         if let Some(proc_macro2::TokenTree::Literal(lit)) = iter.next() {
-            let lit_str = lit.to_string();
-            if lit_str.starts_with('"') && lit_str.ends_with('"') {
-                text = unescape_string(&lit_str[1..lit_str.len() - 1]);
-            }
+            let lit_str: LitStr = syn::parse2(quote! { #lit })?;
+            text = lit_str.value();
         }
 
         // Look for cmd = 'X'
@@ -126,179 +134,6 @@ fn parse_item_attr(attr: &Attribute) -> syn::Result<(String, Option<char>)> {
     }
 
     Ok((text, cmd_key))
-}
-
-/// Unescape a string literal (handle \n, \t, \x14, etc.)
-fn unescape_string(s: &str) -> String {
-    let mut result = String::new();
-    let mut chars = s.chars().peekable();
-
-    while let Some(c) = chars.next() {
-        if c == '\\' {
-            match chars.next() {
-                Some('n') => result.push('\n'),
-                Some('r') => result.push('\r'),
-                Some('t') => result.push('\t'),
-                Some('\\') => result.push('\\'),
-                Some('"') => result.push('"'),
-                Some('x') => {
-                    let mut hex = String::new();
-                    if let Some(h1) = chars.next() {
-                        hex.push(h1);
-                    }
-                    if let Some(h2) = chars.next() {
-                        hex.push(h2);
-                    }
-                    if let Ok(byte) = u8::from_str_radix(&hex, 16) {
-                        result.push(byte as char);
-                    }
-                }
-                Some(other) => {
-                    result.push('\\');
-                    result.push(other);
-                }
-                None => result.push('\\'),
-            }
-        } else {
-            result.push(c);
-        }
-    }
-
-    result
-}
-
-/// Convert a Unicode character to MacRoman encoding.
-fn char_to_macroman(c: char) -> Option<u8> {
-    let code = c as u32;
-    if code < 0x80 {
-        return Some(code as u8);
-    }
-
-    const UNICODE_TO_MACROMAN: &[(char, u8)] = &[
-        ('\u{00A0}', 0xCA),
-        ('¡', 0xC1),
-        ('¢', 0xA2),
-        ('£', 0xA3),
-        ('¥', 0xB4),
-        ('§', 0xA4),
-        ('¨', 0xAC),
-        ('©', 0xA9),
-        ('ª', 0xBB),
-        ('«', 0xC7),
-        ('¬', 0xC2),
-        ('®', 0xA8),
-        ('°', 0xA1),
-        ('±', 0xB1),
-        ('µ', 0xB5),
-        ('¶', 0xA6),
-        ('»', 0xC8),
-        ('¿', 0xC0),
-        ('Ä', 0x80),
-        ('Å', 0x81),
-        ('Æ', 0xAE),
-        ('Ç', 0x82),
-        ('É', 0x83),
-        ('Ñ', 0x84),
-        ('Ö', 0x85),
-        ('Ü', 0x86),
-        ('ß', 0xA7),
-        ('à', 0x88),
-        ('á', 0x87),
-        ('â', 0x89),
-        ('ã', 0x8B),
-        ('ä', 0x8A),
-        ('å', 0x8C),
-        ('æ', 0xBE),
-        ('ç', 0x8D),
-        ('è', 0x8F),
-        ('é', 0x8E),
-        ('ê', 0x90),
-        ('ë', 0x91),
-        ('ì', 0x93),
-        ('í', 0x92),
-        ('î', 0x94),
-        ('ï', 0x95),
-        ('ñ', 0x96),
-        ('ò', 0x98),
-        ('ó', 0x97),
-        ('ô', 0x99),
-        ('õ', 0x9B),
-        ('ö', 0x9A),
-        ('ù', 0x9D),
-        ('ú', 0x9C),
-        ('û', 0x9E),
-        ('ü', 0x9F),
-        ('†', 0xA0),
-        ('•', 0xA5),
-        ('™', 0xAA),
-        ('…', 0xC9),
-        ('–', 0xD0),
-        ('—', 0xD1),
-        ('"', 0xD2),
-        ('"', 0xD3),
-        ('\u{2018}', 0xD4),
-        ('\u{2019}', 0xD5),
-        ('\u{F8FF}', 0xF0), // Apple logo
-    ];
-
-    for &(ch, byte) in UNICODE_TO_MACROMAN {
-        if ch == c {
-            return Some(byte);
-        }
-    }
-    None
-}
-
-/// Convert a string to MacRoman bytes.
-fn string_to_macroman(s: &str) -> Vec<u8> {
-    s.chars()
-        .map(|c| char_to_macroman(c).unwrap_or(b'?'))
-        .collect()
-}
-
-/// Generate the MENU binary resource data.
-fn generate_menu_binary(id: i16, title: &str, items: &[ParsedMenuItem]) -> Vec<u8> {
-    let mut data = Vec::new();
-
-    // Menu header
-    data.extend_from_slice(&id.to_be_bytes()); // Menu ID
-    data.extend_from_slice(&[0, 0, 0, 0]); // Width, Height (calculated by system)
-    data.extend_from_slice(&[0, 0]); // defProc
-    data.extend_from_slice(&[0, 0]); // reserved
-    data.extend_from_slice(&0x7FFF_FFFFu32.to_be_bytes()); // enableFlags (all enabled)
-
-    // Title (Pascal string)
-    let title_bytes = string_to_macroman(title);
-    data.push(title_bytes.len() as u8);
-    data.extend_from_slice(&title_bytes);
-
-    // Items (with separators inserted where needed)
-    for item in items {
-        // If this item has a separator before it, emit the separator first
-        if item.has_separator_before {
-            // Separator is a single dash
-            data.push(1); // Length = 1
-            data.push(b'-'); // The dash character
-            data.push(0); // Icon
-            data.push(0); // Command key
-            data.push(0); // Mark
-            data.push(0); // Style
-        }
-
-        // Emit the actual item
-        let text_bytes = string_to_macroman(&item.text);
-        data.push(text_bytes.len() as u8);
-        data.extend_from_slice(&text_bytes);
-        data.push(0); // Icon
-        data.push(item.cmd_key.map(|c| c as u8).unwrap_or(0)); // Command key
-        data.push(0); // Mark
-        data.push(0); // Style
-    }
-
-    // End of items marker
-    data.push(0);
-
-    data
 }
 
 /// Process the `#[menu]` attribute macro.
@@ -345,14 +180,18 @@ pub fn process_menu_enum(attr: MenuAttr, item: ItemEnum) -> syn::Result<TokenStr
         });
     }
 
-    // Generate the binary resource data
-    let binary_data = generate_menu_binary(attr.id, &attr.title, &menu_items);
-
-    // Register the resource with macpak
-    let const_name = format!("{}_MENU", to_screaming_snake_case(&enum_name.to_string()));
-    if let Err(e) = registry::register_resource_binary("MENU", attr.id, &const_name, &binary_data) {
-        eprintln!("Warning: Failed to register menu resource: {}", e);
+    // The MENU resource: a dividing line goes before an item marked
+    // #[separator].
+    let mut entries = Vec::new();
+    for item in &menu_items {
+        if item.has_separator_before {
+            entries.push(encode::MenuItem::separator());
+        }
+        entries.push(encode::MenuItem { key: item.cmd_key, ..encode::MenuItem::text(&item.text) });
     }
+    encode::menu(attr.id, &attr.title, &entries)
+        .and_then(|data| registry::define("MENU", attr.id, &attr.meta, &data, Vec::new()))
+        .map_err(|e| syn::Error::new_spanned(enum_name, e))?;
 
     // Calculate 1-based menu positions (accounting for separators)
     // Position increments for each separator AND each item

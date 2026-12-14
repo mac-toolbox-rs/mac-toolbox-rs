@@ -11,6 +11,7 @@
 
 #![no_std]
 #![no_main]
+#![forbid(unsafe_code)]
 
 use mac_toolbox_core::init;
 use mac_toolbox_core::os::delay;

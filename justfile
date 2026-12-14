@@ -1,147 +1,138 @@
 # mac-toolbox-rs justfile
-# Build tools for Classic Mac OS Rust development
+# Build tools for Classic Mac OS Rust development (PowerPC and 68k)
 #
 # Quick Start:
-#   just build-all              # Build everything from scratch
-#   just build-example NAME     # Build an example (e.g., beep_test)
-#   just release NAME           # Build, prepare, and deploy
+#   just build-all                      # Build the crates for both CPUs
+#   just build-example NAME             # Build a core example for PowerPC
+#   just build-app-example NAME         # Build an app framework example for PowerPC
+#   just build-app-example-68k NAME     # The same for 68k
+#   just release NAME                   # Build and deploy (PowerPC)
 #
-# Examples:
-#   just build-example beep_test        # Build beep_test example
-#   just release handle_test            # Build + resource fork + deploy
-#
-# Step-by-Step Workflow:
-#   cargo build -p mac-toolbox --example NAME --release  # Compile
-#   just prepare NAME                                    # Add cfrg resource fork
-#   just deploy NAME                                     # Copy to shared directory
+# A build writes two files to target/<target>/release/examples/:
+#   NAME       a Mac file with both forks (copy it with ditto)
+#   NAME.bin   the same as MacBinary (for hcopy -m and emulators)
+# The linker step (tools/mac_link.py) adds the cfrg, SIZE and CODE resources
+# and those the mac-toolbox-rsrc macros made; there is no separate step for it.
 
 # Default recipe
 default:
     @just --list
 
 # Paths (can be overridden with environment variables)
-llvm_root := env_var_or_default("LLVM_ROOT", "/Users/kirk/repos/toolchain-macos9/llvm-project")
-shared_dir := env_var_or_default("SHARED_DIR", "/Users/kirk/repos/toolchain-macos9/llvm-project/shared")
+projects := "/Users/kirk/repos/classic-mac/projects"
+sdk_root := env_var_or_default("MAC_SDK", projects + "/clang-retro-mac-sdk")
+rust_root := env_var_or_default("RUST_ROOT", projects + "/rust-lang-rust")
+shared_dir := env_var_or_default("SHARED_DIR", projects + "/llvm-classic-mac/shared")
+
+# The two targets
+ppc := "powerpc-unknown-macos9"
+m68k := "m68k-unknown-macosclassic"
+aux := "m68k-unknown-aux"
 
 # Build everything from scratch
 build-all:
     cargo build --release -p mac-toolbox-macros
     cargo build --release -p mac-toolbox-rsrc-macros
-    cargo build --release -p mac-toolbox-core --target powerpc-unknown-macos9
-    cargo build --release -p mac-toolbox-app --target powerpc-unknown-macos9
+    cargo build --release -p mac-toolbox-core --target {{ppc}}
+    cargo build --release -p mac-toolbox-app --target {{ppc}}
+    cargo build --release -p mac-toolbox-core --target {{m68k}}
+    cargo build --release -p mac-toolbox-app --target {{m68k}}
     @echo "✓ All crates built successfully"
 
-# Regenerate FFI bindings (run after modifying build.rs allowlist)
+# Regenerate mac-toolbox-sys/src/generated.rs from the SDK's API definitions
+# (needs python3 with PyYAML; gen/left-out.txt lists what was left out and why)
 regenerate-bindings:
+    python3 mac-toolbox-sys/gen/gen_bindings.py --sdk "{{sdk_root}}" --report mac-toolbox-sys/gen/left-out.txt
+    @echo "✓ Bindings regenerated at mac-toolbox-sys/src/generated.rs"
+
+# Run the echo server that examples/net_check.rs talks to (127.0.0.1:7007, TCP and UDP).
+net-echo:
+    python3 tools/net-echo.py
+
+# Build an example for one target.
+_build package name target features lto:
     #!/usr/bin/env bash
     set -euo pipefail
-    LLVM_ABS=$(cd "{{llvm_root}}" && pwd)
-    echo "Generating bindings with custom clang..."
-    LIBCLANG_PATH="$LLVM_ABS/build/lib" LLVM_ROOT="$LLVM_ABS" cargo build --release -p mac-toolbox-sys --features bindgen
-    # Find the most recently modified bindings.rs (glob may match multiple build dirs)
-    BINDINGS=$(ls -t target/release/build/mac-toolbox-sys-*/out/bindings.rs 2>/dev/null | head -1)
-    if [ -z "$BINDINGS" ]; then
-        BINDINGS=$(ls -t target/debug/build/mac-toolbox-sys-*/out/bindings.rs 2>/dev/null | head -1)
-    fi
-    if [ -z "$BINDINGS" ]; then
-        echo "Error: bindings.rs not found in build output"
-        exit 1
-    fi
-    cp "$BINDINGS" mac-toolbox-sys/src/bindings.rs
-    echo "✓ Bindings regenerated at mac-toolbox-sys/src/bindings.rs"
+    CARGO_PROFILE_RELEASE_LTO="{{lto}}" cargo build --package "{{package}}" --example "{{name}}" --release \
+        --target "{{target}}" {{ if features != "" { "--features=" + features } else { "" } }}
+    echo "✓ Built target/{{target}}/release/examples/{{name}} and {{ if target == aux { "%" + name } else { name + ".bin" } }}"
 
-# Build a core example (beep_test, handle_test, pstr_test, panic_test, etc.)
-# Usage: just build-example beep_test
-# Usage: just build-example panic_test panic_alert
-build-example name features="":
-    cargo build --package mac-toolbox-core --example {{name}} --release --target powerpc-unknown-macos9 {{ if features != "" { "--features=" + features } else { "" } }}
-    @echo "✓ Built target/powerpc-unknown-macos9/release/examples/{{name}}"
+# Build a core example for PowerPC (event_loop, handles, quickdraw, silly_balls, etc.)
+# Usage: just build-example event_loop
+# Usage: just build-example panic_alert panic_alert
+build-example name features="": (_build "mac-toolbox-core" name ppc features "off")
 
-# Build a core example with full linker verbosity (shows command line and linker output)
-# Usage: just build-example-verbose beep_test
+# Build a core example for 68k
+build-example-68k name features="": (_build "mac-toolbox-core" name m68k features "fat")
+
+# Build a core example for PowerPC, showing rustc's linker arguments and the SDK linker's command line
+# Usage: just build-example-verbose event_loop
 build-example-verbose name features="":
-    cargo build --package mac-toolbox-core --example {{name}} --release --target powerpc-unknown-macos9 -vv {{ if features != "" { "--features=" + features } else { "" } }}
+    MAC_LINK_VERBOSE=1 cargo build --package mac-toolbox-core --example {{name}} --release --target {{ppc}} -vv {{ if features != "" { "--features=" + features } else { "" } }}
 
-# Build an app framework example (menu_bar, trait_app, silly_balls, etc.)
-# Usage: just build-app-example menu_bar
-build-app-example name features="":
-    cargo build --package mac-toolbox-app --example {{name}} --release --target powerpc-unknown-macos9 {{ if features != "" { "--features=" + features } else { "" } }}
-    @echo "✓ Built target/powerpc-unknown-macos9/release/examples/{{name}}"
+# Build an app framework example for PowerPC (toolbox_demo, menu_bar, trait_app, etc.)
+# Usage: just build-app-example toolbox_demo
+build-app-example name features="": (_build "mac-toolbox-app" name ppc features "off")
 
-# Build all examples from both crates
+# Build an app framework example for 68k
+build-app-example-68k name features="": (_build "mac-toolbox-app" name m68k features "fat")
+
+# Build a core example as a Toolbox program for A/UX. It writes NAME and %NAME
+# (the resources) to target/m68k-unknown-aux/release/examples/: copy both.
+build-example-aux name features="": (_build "mac-toolbox-core" name aux features "fat")
+
+# Build an app framework example for A/UX
+build-app-example-aux name features="": (_build "mac-toolbox-app" name aux features "fat")
+
+# Build all examples from both crates, for both CPUs
 build-examples:
-    cargo build --package mac-toolbox-core --examples --release --target powerpc-unknown-macos9
-    cargo build --package mac-toolbox-app --examples --release --target powerpc-unknown-macos9
+    cargo build --package mac-toolbox-core --examples --release --target {{ppc}}
+    cargo build --package mac-toolbox-app --examples --release --target {{ppc}}
+    cargo build --package mac-toolbox-core --examples --release --target {{m68k}}
+    cargo build --package mac-toolbox-app --examples --release --target {{m68k}}
     @echo "✓ Built all examples"
 
-# Add Mac OS 9 resource fork to a PEF binary using macpak
-# Required for Mac OS 9 to recognize and run the application
-# Usage: just prepare myapp           # For target/.../myapp
-# Usage: just prepare myapp "My App"  # With custom fragment name
+# No longer needed: the linker step adds the resource fork (see the top of this file)
 prepare name fragment_name="":
+    @echo "Nothing to do: the build already put the resource fork on {{name}}."
+
+# Copy a built application to the shared directory (for SheepShaver/emulator access)
+# Preserves the resource fork using ditto
+# Usage: just deploy myapp            # PowerPC
+# Usage: just deploy myapp 68k
+deploy name cpu="ppc":
     #!/usr/bin/env bash
     set -euo pipefail
 
     NAME="{{name}}"
-    FRAG_NAME="{{fragment_name}}"
-    if [ -z "$FRAG_NAME" ]; then
-        FRAG_NAME="$NAME"
-    fi
-    PEF="target/powerpc-unknown-macos9/release/examples/$NAME"
-
-    if [ ! -f "$PEF" ]; then
-        echo "Error: $PEF not found. Build first with 'just build-example $NAME'"
-        exit 1
-    fi
-
-    # Use macpak to apply resource fork
-    # macpak automatically finds target/resources/mac-toolbox.registry
-    cargo run -p macpak --bin macpak -- "$PEF" --name "$FRAG_NAME"
-
-    echo "✓ Ready for Mac OS 9: $PEF"
-
-# Copy a prepared binary to the shared directory (for SheepShaver/emulator access)
-# Preserves resource fork using ditto
-# Usage: just deploy myapp
-deploy name:
-    #!/usr/bin/env bash
-    set -euo pipefail
-
-    NAME="{{name}}"
-    PEF="target/powerpc-unknown-macos9/release/examples/$NAME"
+    TARGET="{{ if cpu == "68k" { m68k } else { ppc } }}"
+    APP="target/$TARGET/release/examples/$NAME"
     DEST="{{shared_dir}}/$NAME"
 
-    if [ ! -f "$PEF" ]; then
-        echo "Error: $PEF not found. Build first with 'just build-example $NAME'"
+    if [ ! -f "$APP" ]; then
+        echo "Error: $APP not found. Build it first."
         exit 1
     fi
-
-    # Check if resource fork exists
-    if [ ! -f "$PEF/..namedfork/rsrc" ] || [ ! -s "$PEF/..namedfork/rsrc" ]; then
-        echo "Warning: No resource fork found. Run 'just prepare $NAME' first."
-        echo "Continuing anyway..."
+    if [ ! -s "$APP/..namedfork/rsrc" ]; then
+        echo "Warning: $APP has no resource fork; use $APP.bin instead."
     fi
 
-    # Create shared directory if it doesn't exist
     mkdir -p "{{shared_dir}}"
-
     # Use ditto to preserve resource fork and extended attributes
-    ditto "$PEF" "$DEST"
+    ditto "$APP" "$DEST"
 
     echo "✓ Deployed to: $DEST"
 
-# Build, prepare, and deploy in one step (core examples)
-# Usage: just release beep_test
+# Build and deploy in one step (core examples, PowerPC)
+# Usage: just release event_loop
 release name:
     just build-example {{name}}
-    just prepare {{name}}
     just deploy {{name}}
 
-# Build, prepare, and deploy an app framework example
-# Usage: just release-app tcp_client
+# Build and deploy an app framework example (PowerPC)
+# Usage: just release-app toolbox_demo
 release-app name:
     just build-app-example {{name}}
-    just prepare {{name}}
     just deploy {{name}}
 
 # Clean build artifacts
@@ -154,20 +145,32 @@ rebuild: clean build-all
 # Show toolchain info
 info:
     @echo "=== Toolchain Paths ==="
-    @echo "LLVM root:     {{llvm_root}}"
+    @echo "Rust:          {{rust_root}}"
+    @echo "Mac SDK:       {{sdk_root}}"
     @echo "Shared dir:    {{shared_dir}}"
     @echo ""
     @echo "=== Status ==="
-    @test -d "{{llvm_root}}" && echo "  ✓ LLVM root exists" || echo "  ✗ LLVM root not found"
+    @test -x "{{rust_root}}/build/host/stage1/bin/rustc" && echo "  ✓ rustc (stage 1) exists" || echo "  ✗ rustc not found: build rust-lang-rust"
+    @test -f "{{sdk_root}}/tools/link/peflink.py" && echo "  ✓ SDK linkers exist" || echo "  ✗ SDK not found"
     @test -d "{{shared_dir}}" && echo "  ✓ shared dir exists" || echo "  ✗ shared dir not found (will be created on deploy)"
+
+# Check built applications' resource forks with Apple's Rez and DeRez
+# Usage: just check-resources                 (every built example, both CPUs)
+# Usage: just check-resources resource_check  (one example, both CPUs)
+check-resources name="*":
+    python3 tools/check-resources.py target/{{ppc}}/release/examples/{{name}}.bin target/{{m68k}}/release/examples/{{name}}.bin
 
 # Check that crates compile
 check:
     cargo check -p mac-toolbox-macros
     cargo check -p mac-toolbox-rsrc-macros
     cargo check -p mac-toolbox-rsrc
-    cargo check -p mac-toolbox-core --target powerpc-unknown-macos9
-    cargo check -p mac-toolbox-app --target powerpc-unknown-macos9
+    cargo check -p mac-toolbox-core --target {{ppc}}
+    cargo check -p mac-toolbox-app --target {{ppc}}
+    cargo check -p mac-toolbox-core --target {{m68k}}
+    cargo check -p mac-toolbox-app --target {{m68k}}
+    cargo check -p mac-toolbox-core --target {{aux}}
+    cargo check -p mac-toolbox-app --target {{aux}}
 
 # List available examples
 examples:

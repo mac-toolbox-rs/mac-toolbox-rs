@@ -428,7 +428,7 @@ pub fn fill_round_rect(r: &Rect, oval_width: i16, oval_height: i16, pat: &Patter
 /// Set the clipping rectangle.
 #[inline]
 pub fn clip_rect(r: &Rect) {
-    unsafe { sys::ClipRect(&r.0 as *const sys::Rect) }
+    unsafe { sys::ClipRect(&r.0 as *const sys::Rect as *mut sys::Rect) }
 }
 
 // ============================================================================

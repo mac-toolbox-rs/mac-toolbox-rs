@@ -147,8 +147,11 @@ impl TcpStream {
 
     /// Receive data from the connection.
     ///
-    /// Returns the number of bytes received. Returns 0 if the peer
-    /// has closed the connection.
+    /// Returns the number of bytes received: what has arrived, up to the
+    /// size of `buf`. A blocking stream (the default) waits until there is
+    /// something, giving time to other programs meanwhile. Returns 0 if the
+    /// peer has closed the connection, and also when a non-blocking stream
+    /// has nothing to read.
     ///
     /// # Errors
     ///
@@ -159,15 +162,34 @@ impl TcpStream {
             return Ok(0);
         }
 
+        // A blocking OTRcv does not return until the whole buffer is full
+        // or the connection ends, however much has arrived. To return what
+        // there is, as the name promises, a blocking stream asks without
+        // blocking and waits here until something comes.
+        let blocking = self.endpoint.is_blocking();
+        if blocking {
+            self.endpoint.set_non_blocking();
+        }
         let mut flags: crate::sys::OTFlags = 0;
-        let result = unsafe {
-            crate::sys::OTRcv(
-                self.endpoint.as_ref(),
-                buf.as_mut_ptr() as *mut core::ffi::c_void,
-                buf.len() as crate::sys::OTByteCount,
-                &mut flags,
-            )
+        let result = loop {
+            let result = unsafe {
+                crate::sys::OTRcv(
+                    self.endpoint.as_ref(),
+                    buf.as_mut_ptr() as *mut core::ffi::c_void,
+                    buf.len() as crate::sys::OTByteCount,
+                    &mut flags,
+                )
+            };
+            if blocking && result == -3162 {
+                // kOTNoDataErr
+                super::idle();
+                continue;
+            }
+            break result;
         };
+        if blocking {
+            self.endpoint.set_blocking();
+        }
 
         // Check for events that require attention
         if result == -3158 {

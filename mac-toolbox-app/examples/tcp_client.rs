@@ -14,12 +14,13 @@
 
 #![no_std]
 #![no_main]
+#![forbid(unsafe_code)]
 
 use mac_toolbox_app::prelude::*;
 use mac_toolbox_core::controls::ControlHandle;
 use mac_toolbox_core::net::{Ipv4Addr, SocketAddrV4};
 use mac_toolbox_core::quickdraw::Rect;
-use mac_toolbox_core::strings::pstr;
+use mac_toolbox_core::strings::{pstr, Pstr255};
 use mac_toolbox_macros::mac_main;
 
 const MAX_RESPONSE_LEN: usize = 200;
@@ -27,7 +28,7 @@ const MAX_RESPONSE_LEN: usize = 200;
 struct TcpClientApp {
     window: Option<WindowHandle>,
     send_button: Option<ControlHandle>,
-    response_text: Option<&'static pstr>,
+    response_text: Option<Pstr255>,
     status_msg: &'static pstr,
 }
 
@@ -43,7 +44,7 @@ impl TcpClientApp {
             port.move_to(10, 70);
             port.draw_string(self.status_msg);
 
-            if let Some(response) = self.response_text {
+            if let Some(ref response) = self.response_text {
                 port.move_to(10, 100);
                 port.draw_string(p!("Response (MacRoman):"));
                 port.move_to(10, 120);
@@ -197,7 +198,7 @@ impl Application<NetworkManagers> for TcpClientApp {
                 port.draw_string(self.status_msg);
 
                 // Draw response text if available
-                if let Some(response) = self.response_text {
+                if let Some(ref response) = self.response_text {
                     port.move_to(10, 100);
                     port.draw_string(p!("Response (MacRoman):"));
 
@@ -268,23 +269,10 @@ impl Application<NetworkManagers> for TcpClientApp {
     }
 }
 
-// Helper function to convert bytes to a MacRoman Pascal string
-fn bytes_to_pstr(bytes: &[u8]) -> &'static pstr {
-    static mut RESPONSE_BUF: [u8; MAX_RESPONSE_LEN + 1] = [0; MAX_RESPONSE_LEN + 1];
-
-    unsafe {
-        let len = bytes.len().min(MAX_RESPONSE_LEN);
-
-        // Set length byte
-        RESPONSE_BUF[0] = len as u8;
-
-        // Copy data (already MacRoman from TCP echo)
-        for i in 0..len {
-            RESPONSE_BUF[i + 1] = bytes[i];
-        }
-
-        pstr::from_bytes_unchecked(&RESPONSE_BUF)
-    }
+/// What came back, as a Pascal string to draw (the bytes are MacRoman
+/// already, since the echo is what was sent).
+fn bytes_to_pstr(bytes: &[u8]) -> Pstr255 {
+    Pstr255::from_content(&bytes[..bytes.len().min(MAX_RESPONSE_LEN)])
 }
 
 #[mac_main]

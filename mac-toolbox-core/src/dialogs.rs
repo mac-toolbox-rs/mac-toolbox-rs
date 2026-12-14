@@ -54,6 +54,7 @@
 //! }
 //! ```
 
+use crate::sys;
 use core::ptr;
 use mac_toolbox_rsrc::id::{Alert as AlertMarker, Dialog as DialogMarker, ResourceId};
 use mac_toolbox_sys::{Alert, CautionAlert, DisposeDialog, GetNewDialog, ModalDialog, NoteAlert, StopAlert};
@@ -306,5 +307,49 @@ pub fn modal_dialog_typed<T: DialogItems>() -> Option<T> {
         None
     } else {
         T::from_item(item)
+    }
+}
+
+// ============================================================================
+// A dialog that stays
+// ============================================================================
+
+/// A dialog made from its `DLOG` and `DITL` resources that stays on the
+/// screen (or hidden, if its resource says so) until this value is dropped.
+///
+/// The functions above show a dialog, wait for one click and remove it. Use
+/// this when the dialog should remain while the program does other things.
+pub struct DialogBox(sys::DialogPtr);
+
+impl DialogBox {
+    /// Makes the dialog, in front of all windows. `None` if a resource is
+    /// missing or there is no memory for it.
+    pub fn from_resource(dialog_id: ResourceId<DialogMarker>) -> Option<Self> {
+        let dialog = unsafe { GetNewDialog(dialog_id.get(), ptr::null_mut(), -1isize as *mut _) };
+        if dialog.is_null() {
+            None
+        } else {
+            Some(Self(dialog))
+        }
+    }
+
+    /// Handles events until an enabled item is clicked, and returns its
+    /// number (from 1). The dialog must be visible and in front.
+    pub fn wait_for_item(&self) -> i16 {
+        let mut item_hit: i16 = 0;
+        unsafe { ModalDialog(ptr::null_mut(), &mut item_hit) };
+        item_hit
+    }
+
+    /// The dialog for Toolbox calls this crate does not wrap.
+    #[inline]
+    pub fn as_raw(&self) -> sys::DialogPtr {
+        self.0
+    }
+}
+
+impl Drop for DialogBox {
+    fn drop(&mut self) {
+        unsafe { DisposeDialog(self.0) };
     }
 }

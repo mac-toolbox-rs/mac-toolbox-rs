@@ -1,0 +1,3 @@
+#!/bin/sh
+# rustc's linker for classic Mac OS (ppc): see mac_link.py.
+exec python3 "$(dirname "$0")/mac_link.py" ppc "$@"

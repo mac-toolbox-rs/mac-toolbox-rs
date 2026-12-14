@@ -7,6 +7,7 @@
 
 #![no_std]
 #![no_main]
+#![forbid(unsafe_code)]
 
 use mac_toolbox_core::net::{DnsResolver, OpenTransport};
 use mac_toolbox_core::os::delay;

@@ -8,6 +8,7 @@
 
 #![no_std]
 #![no_main]
+#![forbid(unsafe_code)]
 
 use mac_toolbox_app::prelude::*;
 use mac_toolbox_core::os::delay;

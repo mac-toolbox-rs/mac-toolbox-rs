@@ -1,0 +1,463 @@
+#!/usr/bin/env python3
+"""rustc's linker for the classic Mac OS targets.
+
+rustc calls this as it would call `ld` (see `.cargo/config.toml`). It links
+with the clang-retro Mac SDK's linkers:
+
+    powerpc-unknown-macos9      peflink.py   XCOFF objects to a PEF application
+    m68k-unknown-macosclassic   codelink.py  ELF objects to a CODE resource
+    m68k-unknown-aux            aux-link.py  ELF objects to an A/UX program that
+                                             uses the Toolbox (see "A/UX" below)
+
+and adds the resources that the `mac-toolbox-rsrc` macros defined. Each one
+is a record in the section `.mac_rsrc` of the object file of the crate that
+defines it (`mac-toolbox-rsrc-macros/src/registry.rs` has the layout). The
+SDK's linkers leave that section out of the program, since nothing refers to
+it; this script reads it from every object file rustc gives it, which are the
+program and the crates it depends on, so an application gets the resources of
+exactly the code it is made of. When two crates define the same type and ID
+the one earlier on the link line wins (the program's own come first), with a
+warning if the data differs.
+
+It writes two files:
+
+    <output>        a Mac file with a data fork and a resource fork, as macOS
+                    keeps them (copy it with `ditto` or `cp`, not through git)
+    <output>.bin    the same file as MacBinary, for `hcopy -m` and emulators
+
+cargo's hash at the end of <output> (`name-0123456789abcdef`) is left out of
+the .bin file's name and of the application's name.
+
+Options, each given to rustc as `-C link-arg=...`:
+
+    --mac-name=NAME      the application's name (default: the output's name)
+    --mac-creator=CCCC   its creator code (default ????)
+    --mac-type=TTTT      its file type (default APPL)
+    --mac-size=KB        its memory partition in KiB (default: the SDK linker's)
+
+A/UX. A Toolbox program for A/UX is a UNIX executable (COFF) that A/UX runs in
+its Macintosh environment. `aux-link.py --mac`, from the A/UX test programs in
+toolchain-macos9, links it with A/UX's own start-up code and Toolbox library.
+Its resources are in a second file, `%<name>` beside the program (AppleDouble,
+which is how A/UX keeps a resource fork on a UNIX file system). Copy both to
+A/UX. The --mac-name option does not apply; --mac-size sets the 'SIZE' resource
+that this script adds when the program defines none.
+
+Where the tools are (environment variables, with these defaults):
+
+    MAC_SDK     ../clang-retro-mac-sdk             (beside this repository)
+    MAC_CLANG   ../clang-retro-llvm/build/bin/clang   (68k only: assembles the
+                                                    SDK's start code)
+    AUX_TOOLS   ../toolchain-macos9/test-programs/rust-aux   (A/UX only:
+                aux-link.py, appledouble.py and the A/UX sysroot)
+    MAC_LINK_VERBOSE=1   print rustc's arguments and the linker's command line
+"""
+import os
+import re
+import struct
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+PROJECTS = os.path.dirname(os.path.dirname(HERE))
+SDK = os.environ.get("MAC_SDK", os.path.join(PROJECTS, "clang-retro-mac-sdk"))
+CLANG = os.environ.get("MAC_CLANG", os.path.join(
+    PROJECTS, "clang-retro-llvm", "build", "bin", "clang"))
+LINK = os.path.join(SDK, "tools", "link")
+AUX_TOOLS = os.environ.get("AUX_TOOLS", os.path.join(
+    PROJECTS, "toolchain-macos9", "test-programs", "rust-aux"))
+VERBOSE = bool(os.environ.get("MAC_LINK_VERBOSE"))
+
+CPUS = {
+    "ppc": {"linker": "peflink.py", "triple": "powerpc-apple-macos9"},
+    "68k": {"linker": "codelink.py", "triple": "m68k-apple-macos"},
+    "aux": {"linker": "aux-link.py", "triple": "m68k-apple-macos"},
+}
+
+
+def fail(text):
+    sys.exit(f"mac-link: error: {text}")
+
+
+def is_object(blob, cpu):
+    """True when blob is an object file of this CPU's format."""
+    if cpu == "ppc":
+        return blob[:2] == b"\x01\xdf"            # 32-bit XCOFF
+    return blob[:4] == b"\x7fELF"
+
+
+def write_archive(path, members):
+    """Write an ar archive of [(name, bytes)] (names of up to 15 bytes)."""
+    with open(path, "wb") as f:
+        f.write(b"!<arch>\n")
+        for name, body in members:
+            f.write(b"%-16s%-12d%-6d%-6d%-8s%-10d`\n" % (
+                name.encode() + b"/", 0, 0, 0, b"644", len(body)))
+            f.write(body)
+            if len(body) & 1:
+                f.write(b"\n")
+
+
+RSRC_SECTION = ".mac_rsrc"
+RSRC_MAGIC = b"MacRsrc\x02"
+
+
+def elf_sections(blob, wanted):
+    """The contents of the sections called wanted in a 32-bit big-endian ELF
+    object (there is one for each static that is placed in the section)."""
+    shoff, = struct.unpack_from(">I", blob, 0x20)
+    shentsize, shnum, shstrndx = struct.unpack_from(">HHH", blob, 0x2E)
+    heads = [struct.unpack_from(">IIIIII", blob, shoff + i * shentsize)
+             for i in range(shnum)]
+    if not heads or shstrndx >= shnum:
+        return
+    stroff = heads[shstrndx][4]
+    for name, stype, _flags, _addr, offset, size in heads:
+        end = blob.index(b"\0", stroff + name)
+        if blob[stroff + name:end].decode("latin-1") == wanted and stype != 8:
+            yield blob[offset:offset + size]
+
+
+def xcoff_csects(blob, wanted):
+    """The contents of the csects called wanted in a 32-bit XCOFF object:
+    where LLVM puts a static with a section name."""
+    nscns, _time, symptr, nsyms, opthdr = struct.unpack_from(">HIIIH", blob, 2)
+    sections = [struct.unpack_from(">8sIIII", blob, 20 + opthdr + i * 40)
+                for i in range(nscns)]
+    strtab = symptr + nsyms * 18
+    i = 0
+    while i < nsyms:
+        at = symptr + i * 18
+        raw, value, scnum, _type, sclass, numaux = struct.unpack_from(
+            ">8sIhHBB", blob, at)
+        if raw[:4] == bytes(4):
+            off = strtab + struct.unpack_from(">I", raw, 4)[0]
+            name = blob[off:blob.index(b"\0", off)]
+        else:
+            name = raw.rstrip(b"\0")
+        # C_EXT, C_HIDEXT or C_WEAKEXT with a csect entry that defines it
+        if sclass in (2, 107, 111) and numaux and 0 < scnum <= nscns and \
+                name.decode("latin-1") == wanted:
+            aux = at + numaux * 18
+            length, = struct.unpack_from(">I", blob, aux)
+            if blob[aux + 10] & 7 == 1:                     # XTY_SD
+                _n, _paddr, vaddr, _size, scnptr = sections[scnum - 1]
+                start = scnptr + value - vaddr
+                yield blob[start:start + length]
+        i += 1 + numaux
+
+
+def embedded_resources(blob, cpu, where):
+    """Give [(type, id, attributes, name, data)]: the resource records in one
+    object file."""
+    try:
+        chunks = list((xcoff_csects if cpu == "ppc" else elf_sections)(
+            blob, RSRC_SECTION))
+    except (struct.error, ValueError, IndexError) as e:
+        print(f"mac-link: warning: cannot read {where} for resources ({e})",
+              file=sys.stderr)
+        return []
+    out = []
+    for chunk in chunks:
+        pos = 0
+        while pos < len(chunk):
+            if chunk[pos] == 0:                 # padding between records
+                pos += 1
+                continue
+            if chunk[pos:pos + 8] != RSRC_MAGIC or pos + 20 > len(chunk):
+                print(f"mac-link: warning: {where}: {RSRC_SECTION} holds "
+                      "something that is not a resource record",
+                      file=sys.stderr)
+                break
+            rtype, rid, attrs, namelen, length = struct.unpack_from(
+                ">4shBBI", chunk, pos + 8)
+            body = pos + 20 + namelen
+            if body + length > len(chunk):
+                print(f"mac-link: warning: {where}: a resource record is cut "
+                      "short", file=sys.stderr)
+                break
+            out.append((rtype, rid, attrs, bytes(chunk[pos + 20:body]),
+                        bytes(chunk[body:body + length])))
+            pos = body + length
+    return out
+
+
+def read_fork(rsrc):
+    """Give [(type, id, attributes, name, data)] for every resource in a
+    resource fork."""
+    if len(rsrc) < 16:
+        return []
+    data_off, map_off = struct.unpack_from(">II", rsrc, 0)
+    types_off, names_off = struct.unpack_from(">HH", rsrc, map_off + 24)
+    tlist = map_off + types_off
+    out = []
+    for i in range((struct.unpack_from(">H", rsrc, tlist)[0] + 1) & 0xFFFF):
+        rtype, count, refs = struct.unpack_from(">4sHH", rsrc, tlist + 2 + 8 * i)
+        for j in range(count + 1):
+            rid, name_off, where = struct.unpack_from(
+                ">hhI", rsrc, tlist + refs + 12 * j)
+            name = b""
+            if name_off != -1:
+                at = map_off + names_off + name_off
+                name = bytes(rsrc[at + 1:at + 1 + rsrc[at]])
+            off = data_off + (where & 0xFFFFFF)
+            size, = struct.unpack_from(">I", rsrc, off)
+            out.append((rtype, rid, where >> 24, name,
+                        bytes(rsrc[off + 4:off + 4 + size])))
+    return out
+
+
+def write_fork(resources):
+    """A resource fork that holds resources, a list of (type, id, attributes,
+    name, data). The layout is Inside Macintosh's (More Macintosh Toolbox,
+    1-121): a 256-byte header, the data of each resource after its length,
+    then the map, which is a copy of the header, the list of types, a
+    reference list for each type, and the names."""
+    data = bytearray()
+    names = bytearray()
+    by_type = {}
+    for rtype, rid, attrs, name, body in resources:
+        name_off = -1
+        if name:
+            name_off = len(names)
+            names += bytes([len(name)]) + name
+        by_type.setdefault(rtype, []).append((rid, name_off, attrs, len(data)))
+        data += struct.pack(">I", len(body)) + body
+    if len(data) >= 1 << 24 or len(names) >= 1 << 15:
+        fail("the resources do not fit in a resource fork")
+    tlist = bytearray(struct.pack(">H", (len(by_type) - 1) & 0xFFFF))
+    refs = bytearray()
+    first_ref = 2 + 8 * len(by_type)        # from the start of the type list
+    for rtype, entries in by_type.items():
+        tlist += struct.pack(">4sHH", rtype, len(entries) - 1,
+                             first_ref + len(refs))
+        for rid, name_off, attrs, off in entries:
+            refs += struct.pack(">hhII", rid, name_off, attrs << 24 | off, 0)
+    map_len = 28 + len(tlist) + len(refs) + len(names)
+    header = struct.pack(">IIII", 256, 256 + len(data), len(data), map_len)
+    rmap = (header + bytes(6) +             # next map (4), file reference (2)
+            struct.pack(">HHH", 0, 28, 28 + len(tlist) + len(refs)) +
+            tlist + refs + names)
+    assert len(rmap) == map_len
+    return header + bytes(240) + bytes(data) + bytes(rmap)
+
+
+def objects_only(path, cpu, tmp, n, found):
+    """Copy the archive at path without the members that are not objects: an
+    rlib also holds the crate's metadata, which the SDK's linkers cannot read.
+    Give the copy's path, or None when no object is left. The resources in
+    its objects are added to found."""
+    blob = open(path, "rb").read()
+    members = [(f"m{i}.o", body)
+               for i, (_, body) in enumerate(archive.members(path, blob))
+               if is_object(body, cpu)]
+    if not members:
+        return None
+    for _, body in members:
+        found += embedded_resources(body, cpu, os.path.basename(path))
+    base = os.path.splitext(os.path.basename(path))[0]
+    out = os.path.join(tmp, f"{n}-{base}.a")
+    write_archive(out, members)
+    return out
+
+
+def link_for_aux(output, plain, files, found, opts):
+    """Link a Toolbox program for A/UX and write its resources to `%name`."""
+    linker = os.path.join(AUX_TOOLS, "aux-link.py")
+    if not os.path.exists(linker):
+        fail(f"no aux-link.py in {AUX_TOOLS} (set AUX_TOOLS)")
+    cmd = [sys.executable, linker, "--mac", "-o", output] + files
+    if os.environ.get("MAC_LINK_MAP"):          # where everything went, to this file
+        cmd.insert(3, "--map")
+    if VERBOSE:
+        print("mac-link:", " ".join(cmd), file=sys.stderr)
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    sys.stderr.write(r.stderr)
+    if r.returncode:
+        sys.stderr.write(r.stdout)
+        sys.exit(r.returncode or 1)
+    if os.environ.get("MAC_LINK_MAP"):
+        with open(os.environ["MAC_LINK_MAP"], "w") as f:
+            f.write(r.stdout)
+
+    own = {}
+    for rtype, rid, attrs, res_name, body in found:
+        key = (rtype, rid)
+        if key not in own:
+            own[key] = (attrs, res_name, body)
+        elif own[key] != (attrs, res_name, body):
+            print(f"mac-link: warning: two definitions of "
+                  f"{rtype.decode('mac_roman')} {rid}; the first on the link "
+                  "line is used", file=sys.stderr)
+    added = len(own)
+    if not any(t == b"SIZE" for t, _ in own):
+        # What A/UX's own Toolbox programs have: 32-bit clean, MultiFinder
+        # aware, takes suspend and resume events.
+        size = int(opts.get("size", 512)) * 1024
+        own[(b"SIZE", -1)] = (0, b"", struct.pack(">HII", 0x5880, size, size))
+    fork = write_fork([(t, i, a, n, b) for (t, i), (a, n, b) in own.items()])
+
+    sys.path.insert(0, AUX_TOOLS)
+    import appledouble
+    kind = opts.get("type", "APPL").encode("mac_roman")
+    creator = opts.get("creator", "????").encode("mac_roman")
+    # Beside the program under the name cargo gives it in the end, and beside
+    # the hashed name too when cargo keeps the program there (deps/).
+    folder, base = os.path.split(plain)
+    final = os.path.dirname(folder) if os.path.basename(folder) == "deps" else folder
+    for where in {os.path.join(final, base), output}:
+        appledouble.write(where, fork, kind, creator)
+    os.chmod(output, 0o755)
+    if VERBOSE or os.environ.get("MAC_LINK_SUMMARY"):
+        print(f"mac-link: {os.path.basename(plain)}: {os.path.getsize(output)} "
+              f"bytes, and %{base} with {added} resources from the program",
+              file=sys.stderr)
+
+
+def main():
+    if len(sys.argv) < 2 or sys.argv[1] not in CPUS:
+        fail("usage: mac_link.py ppc|68k|aux <ld arguments>")
+    cpu = sys.argv[1]
+    args = sys.argv[2:]
+    if VERBOSE:
+        print("mac-link: rustc gave:", " ".join(args), file=sys.stderr)
+    if not os.path.isdir(LINK):
+        fail(f"no clang-retro Mac SDK at {SDK} (set MAC_SDK)")
+    sys.path.insert(0, LINK)
+    global archive
+    import archive
+    import macres
+
+    output, inputs, opts = None, [], {}
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "-o":
+            output = args[i + 1]
+            i += 1
+        elif a.startswith("--mac-") and "=" in a:
+            k, _, v = a[6:].partition("=")
+            opts[k] = v
+        elif a in ("-L", "-l", "-e", "-m", "-z", "--entry"):
+            i += 1                               # an option and its value
+        elif cpu == "ppc" and a.endswith(".rustc_link_symbols.rcgu.o"):
+            # rustc's list of symbols to keep, as undefined symbols. In XCOFF
+            # they come out as definitions, which collide with the real ones;
+            # peflink keeps what the entry point reaches and needs no list.
+            pass
+        elif not a.startswith("-") and a.endswith((".o", ".a", ".rlib")):
+            inputs.append(a)
+        # Everything else is for a Unix ld (-Bstatic, --gc-sections, ...): the
+        # SDK's linkers always link statically and always drop unused sections.
+        i += 1
+    if output is None:
+        fail("no -o")
+    if not inputs:
+        fail("no input files")
+    unknown = set(opts) - {"name", "creator", "type", "size"}
+    if unknown:
+        fail("unknown option --mac-" + sorted(unknown)[0])
+
+    with tempfile.TemporaryDirectory(prefix="mac-link-") as tmp:
+        files = []
+        if cpu == "68k":
+            # The start code has to be the first bytes of the program.
+            start = os.path.join(tmp, "start.o")
+            if not os.path.exists(CLANG):
+                fail(f"no clang at {CLANG} (set MAC_CLANG)")
+            r = subprocess.run([CLANG, f"--target={CPUS[cpu]['triple']}", "-c",
+                                os.path.join(LINK, "start.S"), "-o", start],
+                               capture_output=True, text=True)
+            if r.returncode:
+                fail("assembling the SDK's start.S:\n" + r.stderr)
+            files.append(start)
+        found = []                  # resources, in the link line's order
+        for n, p in enumerate(inputs):
+            if p.endswith(".o"):
+                files.append(p)
+                blob = open(p, "rb").read()
+                if is_object(blob, cpu):
+                    found += embedded_resources(blob, cpu, os.path.basename(p))
+            else:
+                copy = objects_only(p, cpu, tmp, n, found)
+                if copy:
+                    files.append(copy)
+
+        # cargo links to name-<hash> and then links that to name.
+        plain = re.sub(r"-[0-9a-f]{16}$", "", output)
+        if cpu == "aux":
+            link_for_aux(output, plain, files, found, opts)
+            return
+        name = opts.get("name") or os.path.basename(plain)
+        linked = os.path.join(tmp, "linked.bin")
+        cmd = [sys.executable, "-I", os.path.join(LINK, CPUS[cpu]["linker"]),
+               "-o", linked, "--name", name,
+               "--creator", opts.get("creator", "????"),
+               "--type", opts.get("type", "APPL")]
+        if "size" in opts:
+            cmd += ["--size", opts["size"]]
+        cmd += files
+        if VERBOSE:
+            print("mac-link:", " ".join(cmd), file=sys.stderr)
+        r = subprocess.run(cmd, capture_output=True, text=True)
+        if r.returncode:
+            sys.stderr.write(r.stdout + r.stderr)
+            sys.exit(r.returncode or 1)
+        summary = r.stdout.strip().replace(linked, os.path.basename(plain))
+        sys.stderr.write(r.stderr)
+        name, ftype, creator, data, rsrc = macres.read_macbinary(
+            open(linked, "rb").read())
+
+    # Add the program's resources. The linker's own (cfrg, CODE, SIZE) stay,
+    # except for a SIZE resource that the program defines itself.
+    resources = {(t, i): (a, n, b) for t, i, a, n, b in read_fork(rsrc)}
+    own = {}
+    for rtype, rid, attrs, res_name, body in found:
+        key = (rtype, rid)
+        if rtype in (b"cfrg", b"CODE"):
+            print(f"mac-link: warning: the program defines a "
+                  f"{rtype.decode('mac_roman')} resource, which the linker "
+                  "makes; left out", file=sys.stderr)
+        elif key not in own:
+            own[key] = (attrs, res_name, body)
+        elif own[key] != (attrs, res_name, body):
+            print(f"mac-link: warning: two definitions of "
+                  f"{rtype.decode('mac_roman')} {rid}; the first on the link "
+                  "line is used", file=sys.stderr)
+    if any(t == b"SIZE" for t, _ in own):
+        resources.pop((b"SIZE", -1), None)
+    resources.update(own)
+    added = len(own)
+    rsrc = write_fork([(t, i, a, n, b)
+                       for (t, i), (a, n, b) in resources.items()])
+
+    # cargo copies a program out of deps/ to the folder above; an example is
+    # linked where it stays. The .bin file goes where the program ends up.
+    folder, base = os.path.split(plain)
+    if os.path.basename(folder) == "deps":
+        folder = os.path.dirname(folder)
+    with open(os.path.join(folder, base + ".bin"), "wb") as f:
+        f.write(macres.macbinary(name, ftype, creator, data, rsrc))
+    # The same as a Mac file: both forks, and the type and creator.
+    if os.path.exists(output):
+        os.remove(output)
+    with open(output, "wb") as f:
+        f.write(data)
+    try:
+        with open(output + "/..namedfork/rsrc", "wb") as f:
+            f.write(rsrc)
+        info = (ftype + creator + bytes(24)).hex()
+        subprocess.run(["xattr", "-wx", "com.apple.FinderInfo", info, output],
+                       check=True, capture_output=True)
+    except (OSError, subprocess.CalledProcessError) as e:
+        print(f"mac-link: warning: {output} has no resource fork ({e}); "
+              f"use the .bin file", file=sys.stderr)
+    os.chmod(output, 0o755)
+    if VERBOSE or os.environ.get("MAC_LINK_SUMMARY"):
+        print(f"mac-link: {summary}; {added} resources from the program",
+              file=sys.stderr)
+
+
+if __name__ == "__main__":
+    main()

@@ -13,9 +13,10 @@ mod alert_enum;
 mod binary_emitter;
 mod dialog_enum;
 mod dialog_full_enum;
+mod encode;
+mod macroman;
 mod menu_bar_enum;
 mod menu_enum;
-mod parsers;
 mod registry;
 mod string_list_enum;
 mod window_enum;
@@ -26,6 +27,8 @@ struct ResourceAttr {
     res_type: Ident,
     /// Resource ID
     id: i16,
+    /// The resource's name and attributes
+    meta: registry::ResMeta,
 }
 
 impl Parse for ResourceAttr {
@@ -41,26 +44,56 @@ impl Parse for ResourceAttr {
             return Err(syn::Error::new_spanned(id_ident, "expected 'id'"));
         }
         input.parse::<Token![=]>()?;
+        let negative = input.parse::<Option<Token![-]>>()?.is_some();
         let id_lit: LitInt = input.parse()?;
         let id: i16 = id_lit.base10_parse()?;
+        let id = if negative { -id } else { id };
 
-        Ok(ResourceAttr { res_type, id })
+        // Then: name = "...", purgeable = true, ...
+        let mut meta = registry::ResMeta::default();
+        while input.parse::<Option<Token![,]>>()?.is_some() && !input.is_empty() {
+            let key: Ident = input.parse()?;
+            input.parse::<Token![=]>()?;
+            if !meta.parse_value(&key, input)? {
+                return Err(syn::Error::new_spanned(
+                    &key,
+                    format!("Unknown attribute: {}. Expected {}", key, registry::ResMeta::KEYS),
+                ));
+            }
+        }
+
+        Ok(ResourceAttr { res_type, id, meta })
     }
 }
 
-/// Mark a const as a resource and register it for .r file generation.
+/// Mark a const as a resource.
 ///
 /// This attribute macro:
 /// 1. Transforms the const value into a type-safe `ResourceId<T>`
-/// 2. Generates Rez format output for the resource data
-/// 3. Registers the resource in a file-based registry for collection
+/// 2. Generates the resource's binary data
+/// 3. Puts the data in the compiled code, in a static the link step collects
+///    into the application's resource fork (see `registry.rs`)
 ///
 /// # Syntax
 ///
 /// ```rust,ignore
 /// #[resource(TYPE, id = ID)]
 /// const NAME: ResourceType = macro! { ... };
+///
+/// // With a name and attributes in the resource fork
+/// #[resource(WIND, id = 128, name = "Main window", purgeable = true)]
+/// const MAIN: WindowResource = window! { ... };
 /// ```
+///
+/// `name` is the resource's name (for `GetNamedResource`); `purgeable`,
+/// `preload`, `locked`, `protected` and `sys_heap` are its attributes. The
+/// enum macros (`#[menu_rsrc]` and the others) take the same keys.
+///
+/// The value is read by this macro, not compiled: numbers, strings and
+/// rectangles are literals. An ID may be any constant expression, and a
+/// dialog or alert names its item list by the constant of the `DITL`
+/// (`ditl: ABOUT_ITEMS`), in this crate or another, before or after it.
+/// A field the type does not have is an error.
 ///
 /// # Supported Resource Types
 ///
@@ -76,6 +109,9 @@ impl Parse for ResourceAttr {
 /// | `vers` | `VersionResource` | `Version` |
 /// | `ICON` | `IconResource` | `Icon` |
 /// | `ICNn` / `ICN#` | `IconMaskResource` | `IconMask` |
+/// | `icl8` | `IconColor8Resource` | `IconColor8` |
+/// | `icsn` / `ics#` | `SmallIconResource` | `SmallIcon` |
+/// | `CNTL` | `ControlResource` | `Control` |
 ///
 /// # Example
 ///
@@ -132,22 +168,13 @@ pub fn resource(attr: TokenStream, item: TokenStream) -> TokenStream {
         }
     };
 
-    // Generate binary resource data from the expression
-    let binary_data = match binary_emitter::generate_binary(type_code, res_id, const_expr) {
-        Ok(data) => data,
-        Err(e) => {
-            return syn::Error::new_spanned(const_expr, e)
-                .to_compile_error()
-                .into();
-        }
-    };
-
-    // Write to registry with binary data (for macpak to collect)
-    if let Err(e) =
-        registry::register_resource_binary(type_code, res_id, &const_name.to_string(), &binary_data)
-    {
-        // Non-fatal: just emit a warning via the generated code
-        eprintln!("Warning: Failed to register resource: {}", e);
+    // The resource's bytes, from the expression. They go into the output
+    // below, in a static.
+    let defined = binary_emitter::generate_binary(type_code, res_id, const_expr).and_then(|encoded| {
+        registry::define(type_code, res_id, &attr_args.meta, &encoded.data, encoded.patches)
+    });
+    if let Err(e) = defined {
+        return failed(syn::Error::new_spanned(const_expr, e));
     }
 
     // Generate MenuItemLookup impl for MENU resources with enum variants
@@ -176,7 +203,19 @@ pub fn resource(attr: TokenStream, item: TokenStream) -> TokenStream {
         }
     };
 
-    output.into()
+    with_resources(output)
+}
+
+/// A macro's output, with the resources it defined (see `registry`).
+fn with_resources(tokens: proc_macro2::TokenStream) -> TokenStream {
+    let embedded = registry::take_embedded();
+    quote!(#tokens #embedded).into()
+}
+
+/// A macro's error. Resources it defined before failing are dropped.
+fn failed(error: syn::Error) -> TokenStream {
+    let _ = registry::take_embedded();
+    error.to_compile_error().into()
 }
 
 /// Generate a `MenuItemLookup` impl for a menu with enum variant associations.
@@ -323,8 +362,8 @@ pub fn menu(attr: TokenStream, item: TokenStream) -> TokenStream {
     let item_enum = parse_macro_input!(item as syn::ItemEnum);
 
     match menu_enum::process_menu_enum(attr_args, item_enum) {
-        Ok(tokens) => tokens.into(),
-        Err(e) => e.to_compile_error().into(),
+        Ok(tokens) => with_resources(tokens),
+        Err(e) => failed(e),
     }
 }
 
@@ -407,8 +446,8 @@ pub fn menu_bar(attr: TokenStream, item: TokenStream) -> TokenStream {
     let item_enum = parse_macro_input!(item as syn::ItemEnum);
 
     match menu_bar_enum::process_menu_bar_enum(attr_args, item_enum) {
-        Ok(tokens) => tokens.into(),
-        Err(e) => e.to_compile_error().into(),
+        Ok(tokens) => with_resources(tokens),
+        Err(e) => failed(e),
     }
 }
 
@@ -481,8 +520,8 @@ pub fn dialog_items(attr: TokenStream, item: TokenStream) -> TokenStream {
     let item_enum = parse_macro_input!(item as syn::ItemEnum);
 
     match dialog_enum::process_dialog_enum(attr_args, item_enum) {
-        Ok(tokens) => tokens.into(),
-        Err(e) => e.to_compile_error().into(),
+        Ok(tokens) => with_resources(tokens),
+        Err(e) => failed(e),
     }
 }
 
@@ -573,8 +612,8 @@ pub fn modal_dialog(attr: TokenStream, item: TokenStream) -> TokenStream {
     let item_enum = parse_macro_input!(item as syn::ItemEnum);
 
     match dialog_full_enum::process_dialog_full_enum(attr_args, item_enum) {
-        Ok(tokens) => tokens.into(),
-        Err(e) => e.to_compile_error().into(),
+        Ok(tokens) => with_resources(tokens),
+        Err(e) => failed(e),
     }
 }
 
@@ -661,8 +700,8 @@ pub fn alert(attr: TokenStream, item: TokenStream) -> TokenStream {
     let item_enum = parse_macro_input!(item as syn::ItemEnum);
 
     match alert_enum::process_alert_enum(attr_args, item_enum) {
-        Ok(tokens) => tokens.into(),
-        Err(e) => e.to_compile_error().into(),
+        Ok(tokens) => with_resources(tokens),
+        Err(e) => failed(e),
     }
 }
 
@@ -737,8 +776,8 @@ pub fn string_list(attr: TokenStream, item: TokenStream) -> TokenStream {
     let item_enum = parse_macro_input!(item as syn::ItemEnum);
 
     match string_list_enum::process_string_list_enum(attr_args, item_enum) {
-        Ok(tokens) => tokens.into(),
-        Err(e) => e.to_compile_error().into(),
+        Ok(tokens) => with_resources(tokens),
+        Err(e) => failed(e),
     }
 }
 
@@ -827,7 +866,7 @@ pub fn window(attr: TokenStream, item: TokenStream) -> TokenStream {
     let item_enum = parse_macro_input!(item as syn::ItemEnum);
 
     match window_enum::process_window_enum(attr_args, item_enum) {
-        Ok(tokens) => tokens.into(),
-        Err(e) => e.to_compile_error().into(),
+        Ok(tokens) => with_resources(tokens),
+        Err(e) => failed(e),
     }
 }

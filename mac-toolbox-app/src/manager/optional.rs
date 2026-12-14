@@ -74,14 +74,12 @@ impl Manager for OpenTransport {
             }
         }
     }
-}
 
-impl OpenTransport {
     /// Shut down OpenTransport.
     ///
     /// This is called automatically by the framework when the event loop exits.
     /// It must be called before `exit_to_shell()` to prevent crashes.
-    pub(crate) fn shutdown() {
+    fn shutdown() {
         // Safety: Single-threaded Mac OS, framework controls lifecycle
         unsafe {
             if let Some(ot) = (*OPEN_TRANSPORT.0.get()).take() {
@@ -89,6 +87,9 @@ impl OpenTransport {
             }
         }
     }
+}
+
+impl OpenTransport {
 
     /// Check if OpenTransport is available.
     #[allow(dead_code)]

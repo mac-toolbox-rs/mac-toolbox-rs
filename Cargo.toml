@@ -7,8 +7,10 @@ resolver = "2"
 strip = "none"
 # Optimize for size
 opt-level = "z"
-# Enable LTO for cross-crate inlining and dead code elimination
-lto = true
+# No cross-crate LTO by default: rustc cannot read LLVM bitcode back out of XCOFF
+# objects (PowerPC). The linkers drop unused functions either way. The 68k
+# recipes in the justfile turn it on (CARGO_PROFILE_RELEASE_LTO=fat).
+lto = false
 # Single codegen unit for better optimization
 codegen-units = 1
 # Abort on panic (no unwinding infrastructure)

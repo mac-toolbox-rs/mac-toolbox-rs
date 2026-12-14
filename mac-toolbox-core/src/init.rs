@@ -34,7 +34,6 @@
 
 use crate::quickdraw::{init_graf as qd_init_graf, qd_globals_mut_ptr};
 use crate::sys;
-use core::ptr;
 
 /// Initialize QuickDraw (InitGraf).
 ///
@@ -83,7 +82,7 @@ pub fn te_init() {
 /// Requires [`te_init`] to have been called first.
 #[inline]
 pub fn init_dialogs() {
-    unsafe { sys::InitDialogs(ptr::null_mut()) };
+    unsafe { sys::InitDialogs(None) };
 }
 
 /// Initialize the cursor to the arrow (InitCursor).

@@ -81,6 +81,8 @@ pub use udp::UdpSocket;
 mod dns;
 pub use dns::DnsResolver;
 
+pub mod mactcp;
+
 /// RAII guard for Open Transport initialization.
 ///
 /// Open Transport must be initialized before any networking operations
@@ -147,6 +149,11 @@ impl OpenTransport {
             return Err(OTError::from_os_status(status));
         }
 
+        // A program must close Open Transport before it ends, also when it
+        // ends without dropping this value (a panic, exit_to_shell).
+        unsafe { OT_OPEN = true };
+        crate::processes::at_exit(close_at_exit);
+
         Ok(Self { active: true })
     }
 
@@ -174,9 +181,7 @@ impl OpenTransport {
     /// ```
     pub fn shutdown(mut self) {
         if self.active {
-            unsafe {
-                sys::CloseOpenTransport();
-            }
+            close_at_exit();
             self.active = false;
         }
         // self is consumed, Drop won't run CloseOpenTransport again
@@ -204,9 +209,30 @@ impl OpenTransport {
 impl Drop for OpenTransport {
     fn drop(&mut self) {
         if self.active {
-            unsafe {
-                sys::CloseOpenTransport();
-            }
+            close_at_exit();
+        }
+    }
+}
+
+/// Give time to Open Transport and to other programs. Call it in a loop that
+/// waits for the network without returning to the event loop.
+pub fn idle() {
+    let mut event: sys::EventRecord = unsafe { core::mem::zeroed() };
+    unsafe {
+        sys::OTIdle();
+        sys::EventAvail(0, &mut event);
+    }
+}
+
+/// Open Transport was started by [`OpenTransport::init`] and not closed yet.
+static mut OT_OPEN: bool = false;
+
+/// Close Open Transport if [`OpenTransport::init`] started it.
+fn close_at_exit() {
+    unsafe {
+        if OT_OPEN {
+            OT_OPEN = false;
+            sys::CloseOpenTransport();
         }
     }
 }

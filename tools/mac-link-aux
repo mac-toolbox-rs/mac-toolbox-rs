@@ -1,0 +1,3 @@
+#!/bin/sh
+# rustc's linker for Toolbox programs on A/UX: see mac_link.py.
+exec python3 "$(dirname "$0")/mac_link.py" aux "$@"

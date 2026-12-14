@@ -24,4 +24,10 @@ mac-toolbox-rsrc = { path = "../mac-toolbox-rsrc" }
 mac-toolbox-macros = { path = "../mac-toolbox-macros" }
 
 [[example]]
+name = "toolbox_demo"
+
+[[example]]
+name = "net_check"
+
+[[example]]
 name = "menu_bar"

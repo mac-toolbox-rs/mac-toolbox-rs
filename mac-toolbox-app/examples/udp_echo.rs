@@ -14,12 +14,15 @@
 
 #![no_std]
 #![no_main]
+#![forbid(unsafe_code)]
 
 use mac_toolbox_app::prelude::*;
 use mac_toolbox_core::controls::ControlHandle;
 use mac_toolbox_core::net::{Ipv4Addr, SocketAddrV4};
 use mac_toolbox_core::quickdraw::Rect;
-use mac_toolbox_core::strings::pstr;
+use core::fmt::Write;
+
+use mac_toolbox_core::strings::{pstr, Pstr255};
 use mac_toolbox_macros::mac_main;
 
 const MAX_RESPONSE_LEN: usize = 256;
@@ -30,7 +33,7 @@ struct UdpEchoApp {
     status_msg: &'static pstr,
     bytes_sent: Option<usize>,
     bytes_received: Option<usize>,
-    response_text: Option<&'static pstr>,
+    response_text: Option<Pstr255>,
 }
 
 impl UdpEchoApp {
@@ -49,17 +52,17 @@ impl UdpEchoApp {
 
             if let Some(sent) = self.bytes_sent {
                 port.move_to(10, y);
-                port.draw_string(format_bytes(sent, p!("Sent")));
+                port.draw_string(&format_bytes(sent, "Sent"));
                 y += 20;
             }
 
             if let Some(received) = self.bytes_received {
                 port.move_to(10, y);
-                port.draw_string(format_bytes(received, p!("Received")));
+                port.draw_string(&format_bytes(received, "Received"));
                 y += 20;
             }
 
-            if let Some(response) = self.response_text {
+            if let Some(ref response) = self.response_text {
                 port.move_to(10, y);
                 port.draw_string(p!("Echo Data:"));
                 y += 15;
@@ -232,19 +235,19 @@ impl Application<NetworkManagers> for UdpEchoApp {
                 // Draw bytes sent
                 if let Some(sent) = self.bytes_sent {
                     port.move_to(10, y);
-                    port.draw_string(format_bytes(sent, p!("Sent")));
+                    port.draw_string(&format_bytes(sent, "Sent"));
                     y += 20;
                 }
 
                 // Draw bytes received
                 if let Some(received) = self.bytes_received {
                     port.move_to(10, y);
-                    port.draw_string(format_bytes(received, p!("Received")));
+                    port.draw_string(&format_bytes(received, "Received"));
                     y += 20;
                 }
 
                 // Draw echo data
-                if let Some(response) = self.response_text {
+                if let Some(ref response) = self.response_text {
                     port.move_to(10, y);
                     port.draw_string(p!("Echo Data:"));
                     y += 15;
@@ -313,83 +316,17 @@ impl Application<NetworkManagers> for UdpEchoApp {
     }
 }
 
-// Helper function to convert bytes to a MacRoman Pascal string
-fn bytes_to_pstr(bytes: &[u8]) -> &'static pstr {
-    static mut RESPONSE_BUF: [u8; MAX_RESPONSE_LEN + 1] = [0; MAX_RESPONSE_LEN + 1];
-
-    unsafe {
-        let len = bytes.len().min(MAX_RESPONSE_LEN).min(255);
-
-        // Set length byte
-        RESPONSE_BUF[0] = len as u8;
-
-        // Copy data (already MacRoman from UDP echo)
-        for i in 0..len {
-            RESPONSE_BUF[i + 1] = bytes[i];
-        }
-
-        pstr::from_bytes_unchecked(&RESPONSE_BUF)
-    }
+/// What came back, as a Pascal string to draw (the bytes are MacRoman
+/// already, since the echo is what was sent).
+fn bytes_to_pstr(bytes: &[u8]) -> Pstr255 {
+    Pstr255::from_content(&bytes[..bytes.len().min(MAX_RESPONSE_LEN)])
 }
 
-// Helper function to format byte count with label
-fn format_bytes(count: usize, label: &pstr) -> &'static pstr {
-    static mut BYTES_BUF: [u8; 100] = [0; 100];
-
-    unsafe {
-        let mut pos = 1; // Start after length byte
-
-        // Copy label
-        let label_bytes = label.as_bytes();
-        for &b in label_bytes {
-            BYTES_BUF[pos] = b;
-            pos += 1;
-        }
-
-        // Add ": "
-        BYTES_BUF[pos] = b':';
-        pos += 1;
-        BYTES_BUF[pos] = b' ';
-        pos += 1;
-
-        // Format count (assume it fits in u16 for simplicity)
-        let len = format_u16(count as u16, &mut BYTES_BUF[pos..]);
-        pos += len;
-
-        // Add " bytes"
-        for &b in b" bytes" {
-            BYTES_BUF[pos] = b;
-            pos += 1;
-        }
-
-        // Set length
-        BYTES_BUF[0] = (pos - 1) as u8;
-
-        pstr::from_bytes_unchecked(&BYTES_BUF)
-    }
-}
-
-// Helper to format a u16 into a buffer, returns the number of bytes written
-fn format_u16(mut n: u16, buf: &mut [u8]) -> usize {
-    if n == 0 {
-        buf[0] = b'0';
-        return 1;
-    }
-
-    let mut digits = [0u8; 5]; // u16 max is 65535 (5 digits)
-    let mut count = 0;
-
-    while n > 0 {
-        digits[count] = b'0' + (n % 10) as u8;
-        n /= 10;
-        count += 1;
-    }
-
-    // Reverse into buffer
-    for i in 0..count {
-        buf[i] = digits[count - 1 - i];
-    }
-    count
+/// "Sent: 12 bytes"
+fn format_bytes(count: usize, label: &str) -> Pstr255 {
+    let mut text = Pstr255::new();
+    let _ = write!(text, "{}: {} bytes", label, count);
+    text
 }
 
 #[mac_main]

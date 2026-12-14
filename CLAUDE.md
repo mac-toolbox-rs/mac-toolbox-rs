@@ -4,7 +4,13 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-mac-toolbox-rs provides safe Rust bindings for Classic Mac OS (System 7-9) development targeting PowerPC. It produces PEF (Portable Executable Format) binaries that run in emulators like SheepShaver.
+mac-toolbox-rs provides safe Rust bindings for Classic Mac OS development, for three targets from one source:
+
+- **PowerPC** (`powerpc-unknown-macos9`, System 7.1.2 to Mac OS 9): PEF applications; Toolbox calls are imports from InterfaceLib and the other shared libraries.
+- **68k** (`m68k-unknown-macosclassic`): an application with one CODE resource; Toolbox calls are A-line traps made with inline assembly. The framework runs on a Macintosh Plus with System 3 as well as on later Macs.
+- **A/UX** (`m68k-unknown-aux`): a UNIX program that is also a Toolbox application. The same 68k bindings; see "A/UX" below.
+
+The compiler is upstream Rust with a small patch, built against clang-retro's LLVM. The bindings and the linkers come from the clang-retro Mac SDK.
 
 ## Build Commands
 
@@ -15,79 +21,174 @@ just --list
 # List available examples
 just examples
 
-# Build a core example
+# Build a core example (PowerPC, or 68k with the -68k recipe)
 just build-example <name>              # e.g., just build-example handles
+just build-example-68k <name>
 
 # Build an app framework example
-just build-app-example <name>          # e.g., just build-app-example menu_bar
+just build-app-example <name>          # e.g., just build-app-example toolbox_demo
+just build-app-example-68k <name>
+just build-app-example-aux <name>      # A/UX (also build-example-aux)
 
 # Build with feature flags
 just build-example panic_alert panic_alert
 
-# Complete workflow: build + add resource fork + deploy to emulator
+# Complete workflow: build + deploy to the emulator's shared folder (PowerPC)
 just release <name>
 
-# Type check all crates
+# Type check all crates, for all three targets
 just check
 
-# Regenerate FFI bindings (after modifying mac-toolbox-sys/build.rs allowlist)
+# Regenerate the bindings from the SDK's API definitions (needs python3 with PyYAML)
 just regenerate-bindings
 ```
 
-## Debugging Linker Issues
+Plain cargo works too: `cargo build -p mac-toolbox-app --example toolbox_demo --release --target m68k-unknown-macosclassic`.
 
-The custom LLD linker (ld.lld -flavor pef) links PEF binaries. To debug linking:
+## Linking
+
+rustc's linker for both targets is `tools/mac_link.py` (through `tools/mac-link-ppc` and `tools/mac-link-68k`, set in `.cargo/config.toml`). It takes rustc's `ld`-style arguments and runs the SDK's linkers:
+
+- PowerPC: `peflink.py` (XCOFF objects to PEF). The entry point is `main`.
+- 68k: `codelink.py` (ELF objects to one CODE resource), with the SDK's `start.S` first. That start code relocates the program and calls `main`. It is assembled with clang-retro's clang at link time.
+
+It then adds the resources the `mac-toolbox-rsrc` macros defined (see Resources below) and writes `<name>` (a Mac file with both forks) and `<name>.bin` (MacBinary).
 
 ```bash
-# Build with full linker verbosity (command line + internal output)
+# Show rustc's linker arguments and the SDK linker's command line
 just build-example-verbose <name>
 
-# Force re-link by cleaning (Cargo won't re-link unchanged binaries)
-cargo clean && just build-example-verbose <name>
-
-# Or clean just the example
+# Force a re-link (cargo does not re-link unchanged binaries)
 rm target/powerpc-unknown-macos9/release/examples/<name>*
 ```
 
-The verbose output shows:
+Options go through rustc as `-C link-arg=--mac-name=...`, `--mac-creator=CCCC`, `--mac-type=TTTT`, `--mac-size=KB`.
 
-- Input files being linked (ELF objects, XCOFF glue libraries, archives)
-- Symbol resolution (undefined symbols, defined symbols, relocations)
-- Section processing and garbage collection
+Things to know:
 
-Key linker flags configured in `.cargo/config.toml`:
+- **No cross-crate LTO on PowerPC.** rustc cannot read LLVM bitcode back out of XCOFF objects, so the workspace profile has `lto = false`. The 68k recipes turn it on (`CARGO_PROFILE_RELEASE_LTO=fat`), which makes a 68k application about a third smaller.
+- **`tools/mac_link.py` writes the resource fork itself** (`write_fork`), with resource names and attributes. The SDK's writer has neither; it is still used for the MacBinary wrapper.
 
-- `-C link-arg=-v` - LLD verbose output
-- `-W linker-messages` - rustc surfaces linker stdout/stderr
-- `-C save-temps` - preserves intermediate .bc and .o files in target/
+## Resources
+
+A resource macro (`#[menu_rsrc]`, `#[modal_dialog_rsrc]`, `#[resource(...)]`, and the panic alert that `#[mac_main]` adds) puts the resource's bytes into the compiled crate, as a static in the object file section `.mac_rsrc`. `mac-toolbox-rsrc-macros/src/registry.rs` describes the record. Nothing refers to those statics, so the SDK's linkers leave them out of the program; `tools/mac_link.py` reads them from the object files rustc hands it and writes them to the resource fork.
+
+- **An application gets the resources of the code it is made of:** its own and those of every crate it links, built with the same features and for the same CPU. There is no shared file, so plain `cargo build --examples` is as good as the `just` recipes, and nothing needs clearing or recompiling.
+- **Two definitions of one type and ID:** the one earlier on the link line is used (the program's own objects come first), and the link prints a warning if the data differs.
+- **A library crate's resources come along** whenever the crate is linked, whether or not the program uses that part of it.
+- **Names and attributes:** every resource macro takes `name = "..."` and `purgeable`, `preload`, `locked`, `protected`, `sys_heap` (`= true`). Without them a resource has no name and no attributes.
+- **`ditl: SOME_CONST` in a dialog or alert** names a `DITL` by its constant, in this crate or another, defined before or after. The macro leaves the ID's two bytes empty and rustc writes them when it evaluates the static (`registry::Patch`), so a constant of the wrong resource type is a type error. An ID anywhere else (`mbar_def![FILE_MENU.get(), 129]`, an icon item's `id`) may be a constant expression too.
+- **One encoder:** `mac-toolbox-rsrc-macros/src/encode.rs` holds every layout, and both macro styles go through it. Its tests compare with bytes Apple's Rez produced. `binary_emitter.rs` reads the `#[resource(...)]` style; it reports a field it does not know or a value it cannot read instead of using a default. Text is MacRoman, and a character MacRoman lacks is an error.
+- **Alerts and dialogs before System 7:** the resource ends with the System 7 position word (alerts: the alert position of the main screen; dialogs: centered), which older systems ignore. There the bounds are used as they are, so give them real screen coordinates and not `[0, 0, height, width]`. An `alert!` without `stages` is silent (`0x4444`); `0x5555` beeps.
+- **Checking a fork:** `just check-resources [name]` (`tools/check-resources.py`) checks a built application's fork on the host: its structure, that Apple's DeRez decodes every resource with Apple's templates, and that Rez compiles the text back to the same bytes, names and attributes. It needs `/usr/bin/Rez` and `/usr/bin/DeRez` and the templates in `../Retro68/InterfacesAndLibraries/Interfaces/RIncludes` (`MAC_RINCLUDES` names another folder). `examples/resource_check.rs` is the same check on the Mac: it defines every type and lists what the Resource Manager finds.
+- **Only the two Mac targets get the statics** (`#[cfg(target_arch = ...)]`), so a host build for rust-analyzer or tests is not affected.
+- **The `.bin` file goes beside the program:** in `examples/` for an example, and in the folder above `deps/` for a package's own binary.
 
 ## Crate Architecture
 
 ```text
 mac-toolbox-rs/
-├── mac-toolbox-sys      # Raw FFI bindings (bindgen-generated)
+├── mac-toolbox-sys      # Raw bindings, generated from the clang-retro Mac SDK (gen/gen_bindings.py)
 ├── mac-toolbox-core     # Safe abstractions: handles, strings, windows, events, networking
 ├── mac-toolbox-app      # High-level app framework with typestate initialization
 ├── mac-toolbox-macros   # #[mac_main], p!(), m!() proc macros
 ├── mac-toolbox-rsrc     # Resource fork generation
 ├── mac-toolbox-rsrc-macros  # Resource definition macros
-└── macpak               # CLI tool to apply resource forks to PEF binaries
+├── macpak               # CLI tool that gives a PEF binary made some other way a cfrg, SIZE and vers (not used by the build; it leaves a file that already has a resource fork alone unless given --replace)
+└── tools                # mac_link.py (rustc's linker for all three targets), check-resources.py (Rez/DeRez check), run-on-plus.py (Snow test), net-echo.py (echo server for net_check)
 ```
 
 **Dependency flow:** sys → core → app (macros and rsrc are compile-time support)
 
-## Custom Toolchain
+## Toolchain
 
-This project requires a custom Rust/LLVM toolchain with PowerPC Mac OS 9 support:
+Sibling folders under `/Users/kirk/repos/classic-mac/projects/`:
 
-- **Custom rustc:** Stage 1 compiler at `/Users/kirk/repos/toolchain-macos9/rust/build/aarch64-apple-darwin/stage1/bin/rustc`
-- **Custom linker:** LLD with PEF support at `/Users/kirk/repos/toolchain-macos9/llvm-project/build/bin/ld.lld`
-- **Target:** `powerpc-unknown-macos9` (defined in rustc_target)
-- **SDK:** Mac Classic headers at `/Users/kirk/repos/toolchain-macos9/mac-classic-sdk/`
+- **rustc:** `rust-lang-rust/build/host/stage1/bin/rustc`: upstream Rust on the local branch `classic-macos`, which adds the three targets and `extern "pascal"`. `core` and `alloc` are built for all three; there is no `std` for the two classic Mac OS targets, and for A/UX cargo builds it with the program (`-Zbuild-std`). After rebuilding the compiler run `cargo clean` here: cargo does not notice that a compiler with the same version has changed. `rustdoc` beside it is for doctests on the host (`cargo test -p <crate> --target aarch64-apple-darwin`). Build everything together, `./x build --stage 1 library src/tools/rustdoc proc-macro-srv-cli` with `LIBRARY_PATH=/opt/homebrew/lib`: `x` rebuilds the sysroot for what it is asked for, so building one alone removes the others (the Mac targets' `core`, `rustdoc`, or rust-analyzer's proc-macro server in `stage1/libexec`).
+- **LLVM:** `clang-retro-llvm/build` (clang-retro's fork). rustc is built against it; its `clang` assembles the 68k start code and compiles the 68k glue, two of the SDK's C sources included (`mac-toolbox-sys/build.rs`; `MAC_CLANG` and `MAC_SDK` override the paths).
+- **SDK:** `clang-retro-mac-sdk`: `defs/*.yaml` (the API definitions the bindings are generated from), `tools/link/` (the linkers and `imports.json`, the list of what each shared library exports), and the simulators `tools/simppc.py` and `tools/sim68k.py`.
+- **Targets:** `powerpc-unknown-macos9`, `m68k-unknown-macosclassic` (the name is provisional) and `m68k-unknown-aux`.
+
+The earlier toolchain (`rust-classic-mac`, `llvm-classic-mac` with `ld.lld -flavor pef`, bindgen over Apple's headers) is no longer used by this project.
+
+## Editor (rust-analyzer)
+
+`.vscode/settings.json` sets rust-analyzer up for this toolchain; the server is the one that comes with the VS Code extension (no `server.path`).
+
+- **Compiler and library sources:** `cargo.sysroot` is `rust-lang-rust/build/host/stage1`. rust-analyzer finds its proc-macro server there (`libexec/rust-analyzer-proc-macro-srv`, built by the command above). It has to come from this compiler: the server of a released toolchain cannot load macros that this compiler built, and without one every `p!`, `#[mac_main]` and resource macro is an unresolved-macro error.
+- **cargo:** `cargo.extraEnv` sets `RUSTUP_TOOLCHAIN` to `rust-lang-rust/build/host/stage0` (the cargo the compiler was built with) and `RUSTC` to the stage 1 compiler. Left alone, rust-analyzer sets `RUSTUP_TOOLCHAIN` to the sysroot folder, which has no cargo, and rustup then runs the cargo of whichever nightly is installed. `RUSTC` is needed because rust-analyzer also runs cargo in the library sources, where `.cargo/config.toml` does not apply.
+- **Target:** `cargo.target` is `powerpc-unknown-macos9`, so 68k-only code (`#[cfg(target_arch = "m68k")]`) is shown as inactive. For the 68k or A/UX view, change the target there and in `check.overrideCommand`.
+- **Check on save** runs `cargo check` on `mac-toolbox-core` and `mac-toolbox-app` (library and examples) for that target.
+
+## Bindings (mac-toolbox-sys)
+
+`src/generated.rs` is written by `gen/gen_bindings.py`; do not edit it by hand. For each call in the SDK's definitions it writes:
+
+- **PowerPC:** an `extern "C"` import with the symbol `__imp_<Name>`, if a shared library exports the call. A result of one or two bytes is read as 32 bits and truncated.
+- **68k:** an `#[inline(always)]` function that pushes the arguments as a Pascal caller does (or loads registers) and executes the trap word, a dispatcher's selector included. Communications Toolbox calls put their arguments in a block that A0 points at.
+- **68k glue:** calls with no trap of their own (the File Manager's high-level calls such as `FSOpen` and `GetVInfo`, the C-string variants, about 400 in all) are C code in the SDK's headers. The generator writes a wrapper for each to `src/glue68k.c`; `build.rs` compiles that file with clang-retro's clang into a static library that goes into the crate. Every wrapper takes and returns 32-bit integers (a structure by address), so the two compilers cannot disagree on the call. The 68k linker drops the wrappers a program does not use.
+- **68k Open Transport:** the 64 calls the SDK's `runtime/libc/otnative.c` implements (`ot68k-names.h` lists them; every call `mac_toolbox_core::net` uses is among them) are glue wrappers too. `build.rs` compiles that file and `aslm.c` from the SDK, unchanged, into the same library: they reach Apple's 68k Open Transport libraries through the Apple Shared Library Manager. `src/glue68k_support.c` and `src/glue68k-include/` stand in for the C library those two files expect (`atexit`, and the second, MacTCP-based form of each call, which here fails with `kOTNotFoundErr`).
+
+It also writes the types (68k alignment: `#[repr(C, packed(2))]`), constants (`consts::`), and low-memory global accessors (`LMGet...`/`LMSet...`). `gen/left-out.txt` lists what each CPU does not have and why. On 68k that is: the rest of Open Transport (51 utility calls such as `OTInitInetAddress` and the list and timer calls, which are stubs that fail with `kOTNotFoundErr`), and about 80 calls for which the SDK has no 68k code (Navigation Services, the Name Registry and the like; the MacTCP resolver is in `mac_toolbox_core::net::mactcp` instead).
+
+**Callbacks.** A callback type such as `ControlActionProcPtr` is `Option<unsafe extern "pascal" fn(...)>`. `extern "pascal"` is this toolchain's addition to rustc (`#![feature(abi_pascal)]` in the crate that writes the function): the Pascal convention on 68k, the C convention on PowerPC. The Toolbox takes a `...UPP`; make one with the generated `New<Name>UPP(Some(function))`. On PowerPC that builds a routine descriptor (`NewRoutineDescriptor` with the generated `upp<Name>ProcInfo`), on 68k it is the function itself. A callback type is left as an untyped `ProcPtr` when it takes arguments in registers, uses floating point or a result of more than 4 bytes, or names a type the SDK does not define (`gen/left-out.txt` lists them). Application code should not need any of this: `mac_toolbox_core::controls` has the one action procedure there is (see "No `unsafe` in application code" below).
+
+`Point` is a `u32` and `Boolean`, `Style`, `OSType` and `ResType` are unsigned, as the crates above expect. Integer types otherwise follow the SDK (`EventRecord.what` is `i16`, for example).
+
+## Managers and shared libraries
+
+A manager's `shutdown()` runs only if the manager is in the application's set (`ManagerSet::shutdown_all`), so a program links only the code of the managers it uses. An application built with `.standard()` imports from InterfaceLib alone; one built with `.network()` also imports the Open Transport libraries.
+
+## Networking
+
+Two interfaces, both for PowerPC and 68k, both run by `examples/net_check.rs`:
+
+- **Open Transport** (`mac_toolbox_core::net`: `OpenTransport`, `TcpStream`, `TcpListener`, `UdpSocket`, `DnsResolver`). PowerPC imports the Open Transport shared libraries; `mac-toolbox-sys/src/ot_glue.rs` is the client glue Apple's static library had (the calls that take the client record). 68k goes through Apple's 68k Open Transport libraries (see Bindings); `InitOpenTransport` fails with `kOTNotFoundErr` on a Mac that has only MacTCP.
+- **MacTCP** (`mac_toolbox_core::net::mactcp`: `MacTcp`, `TcpStream`, `UdpSocket`, `Resolver`): the `.IPP` driver's control calls and the `dnrp` name resolver, written in Rust. Open Transport keeps both working, so this runs wherever TCP/IP is set up. Every call waits for the driver and takes a time limit in seconds.
+
+Things to know:
+
+- **A blocking `OTRcv` waits until the whole buffer is full** or the connection ends, so `TcpStream::recv` on a blocking stream asks without blocking and waits itself (`net::idle()` in a loop). Use the same pattern for any other wait that does not return to the event loop.
+- **Internet services open with `kDefaultInternetServicesPath` (-3).** A configuration made from `"tcp"` opens too, but its lookups fail with `kOTBadNameErr`.
+- **Exit hooks:** `processes::at_exit` registers a function that `exit_to_shell` runs (when `main` returns, on quit, after a panic). `OpenTransport::init` registers `CloseOpenTransport`, and `MacTcp::open` registers the release of every stream that still exists. Without that, a program that ends with a MacTCP stream open stops the whole Mac. On 68k `exit_to_shell` also runs `sys::run_exit_functions()`, which ends the program's use of the Shared Library Manager.
+- **Error numbers:** XTI errors are -3150 to -3180 (`kOTNoDataErr` is -3162), UNIX-style ones -3200 to -3278; `OTError::from_os_status` maps both.
+- **Testing:** `just net-echo` (`tools/net-echo.py`) runs a TCP and UDP echo server on the host at 127.0.0.1:7007, which a guest of QEMU's user network reaches as 10.0.2.2. `net_check` sends a line over each interface, looks up `example.com`, and prints `ok` or `FAILED` per step; the server logs what arrived.
+
+## A/UX
+
+A/UX runs Macintosh applications as UNIX processes, and a UNIX program may call the Toolbox. The target `m68k-unknown-aux` (`target_os = "aux"`) compiles the same 68k code as the classic target, so the trap bindings, the glue and the resource macros are used as they are. What differs is in four places, each under `#[cfg(target_os = "aux")]`:
+
+- **Linking:** `tools/mac-link-aux` (`mac_link.py aux`) runs `aux-link.py --mac` from `../toolchain-macos9/test-programs/rust-aux/` (`AUX_TOOLS` names another folder), which links with A/UX's start-up code `maccrt0.o` and its shared Toolbox and C libraries. The resources go to a second file, `%<name>`, beside the program (AppleDouble): copy both to A/UX. A `SIZE` resource is added when the program defines none (`--mac-size=KB`, default 512). `MAC_LINK_MAP=<file>` writes the link map.
+- **A5:** every Toolbox trap needs A5 to be the Mac's `CurrentA5`, and a UNIX process does not start that way. `processes::enter()` loads it; `#[mac_main]` calls that first thing. The compiler never uses A5 on this target, so it stays.
+- **Exit:** `exit_to_shell` ends with the C `exit` (in A/UX's `maccrt0.o` that is `_exit`), not the `ExitToShell` trap. `abort` is the C library's.
+- **QuickDraw globals:** `qd_globals_mut_ptr()` gives A/UX's own (`*__tb_qdVars`, in the shared Toolbox library), not a static of this crate. After a program ends, A/UX closes its windows from another process using the dead program's A5; with the globals in the program's data that was a "bus error" alert after Command-Q.
+
+A program that also wants Rust's standard library is an ordinary `fn main()` (no `#[mac_main]`, no `#![no_std]`) that depends on `mac-toolbox-core` and calls `processes::enter()` before its first Toolbox call: `../toolchain-macos9/test-programs/rust-aux/rust-toolbox/` is one, and that folder's README has what was learned about A/UX and what was run. Give a string to the Toolbox as a Pascal string (`p!`), never through A/UX's C glue, which rewrites the string in place.
+
+Tested on A/UX 3.1.1 (a Macintosh IIx in Snow): `toolbox_demo`, with its menus, About dialog, keys, a mouse click, the scroll bar and its action procedure (an `extern "pascal"` callback), and Command-Q (`docs/screenshots/toolbox-demo_aux_*.png`); and `resource_check`. The other 16 examples build for A/UX but were not run there; networking was not tried (the Open Transport glue is linked).
+
+## Old 68k systems
+
+`mac_toolbox_core::compat` says whether the Mac has Color QuickDraw and `WaitNextEvent`. Window creation and the event loop fall back to `NewWindow` and `GetNextEvent` when it does not. Other calls are not checked: `Gestalt`, color drawing and anything newer than the machine will crash on a Macintosh Plus.
+
+## No `unsafe` in application code
+
+An application written on `mac-toolbox-core` and `mac-toolbox-app` should not need `unsafe`, `sys::` calls or a `static mut`. Every example starts with `#![forbid(unsafe_code)]`, which the compiler enforces (the framework's macros pass it), so an example that needs `unsafe` is a sign that the framework lacks an API: add it to the framework, not to the example. What covers the things examples used to do by hand:
+
+- **Callbacks from the Toolbox:** `ControlId::track_with(point, |control, part| ...)` (also on `ControlHandle` and `ControlHit`) takes an ordinary closure, which may borrow and change the caller's state. `ControlHit::track_scroll(point, line, page, |value| ...)` does a whole scroll bar: arrows, page areas and thumb. Behind both is one `extern "pascal"` function in `controls.rs` that calls the closure of the `track_with` in progress; its UPP is made once.
+- **Controls:** `WindowManager::create_scroll_bar`/`create_button`/..., `find_control`, `draw_controls`; `ControlHandle::value`/`set_value`.
+- **Strings made while the program runs:** `Pstr255::from_content(bytes)`, `push`, `push_bytes`, `Pstr255::from(p!("..."))`, and `write!(buffer, ...)`. Text written with `write!` is stored as MacRoman (`?` for a character MacRoman lacks; without the `utf8` feature, for any non-ASCII character). `pstr` and the buffers implement `Display`. Keep a string in the struct that shows it (`Option<Pstr255>`), not in a `static mut` buffer.
+- **Buffer contents:** `buffer.as_bytes()` is the characters, as for any `pstr`; `as_raw_buffer()` is the whole array with the length byte.
+- **Resources:** `mac_toolbox_core::resources`: `types()`, `of_type(ResType::new(b"WIND"))`, `Resource::get`/`get_named`, `.info()`, `.size()`, `.attrs()`, `.with_data(|bytes| ...)`, `string_from_list(id, index)`.
+- **Volumes:** `mac_toolbox_core::files::default_volume()` (`GetVInfo`), with `error::OsError` for calls that return an `OSErr`.
+- **Menus, dialogs, windows, icons:** `Menu::insert_as_popup()` and `item_count()`; `dialogs::DialogBox::from_resource(id)` for a dialog that stays until dropped; `windows.create_from_template(WINDOW_ID)` with a `WIND` resource's ID; `port.plot_icon(&rect, id)`.
+- **Allocators:** `mac_toolbox_core::alloc::MacAllocator` is always there and is an `Allocator` too: `Vec::new_in(MacAllocator)`.
+
+`mac-toolbox-app/examples/common/network_helpers.rs` is a module of helpers that no example includes yet (`#[path = "common/network_helpers.rs"] mod network_helpers;` would). It is in a subfolder because cargo takes every file directly in `examples/` for a program, and this one has no `main`.
 
 ## Key Patterns
 
-**Entry point:** Use `#[mac_main]` macro instead of standard `fn main()`:
+**Entry point:** Use `#[mac_main]` macro instead of standard `fn main()` (it exports `main`, which the Code Fragment Manager or the 68k start code calls):
 
 ```rust
 #![no_std]
@@ -107,19 +208,22 @@ fn main() { ... }
 - `p!("text")` - compile-time Pascal string (length-prefixed, max 255)
 - `m!("text")` - compile-time MacRoman string
 
-**Resource fork:** Mac OS 9 requires a `cfrg` resource to recognize applications:
+**Resource fork:** the build puts it on the application (see Linking). `just deploy <name>` copies the file to the shared folder with `ditto`, which keeps the fork.
+
+## Testing
 
 ```bash
-just prepare <name>   # Applies resource fork via macpak
-just deploy <name>    # Copies to shared/ with ditto (preserves fork)
+# The SDK's simulators: quick, but they fake only some Toolbox calls
+python3 ../clang-retro-mac-sdk/tools/simppc.py target/powerpc-unknown-macos9/release/examples/<name>.bin
+python3 ../clang-retro-mac-sdk/tools/sim68k.py target/m68k-unknown-macosclassic/release/examples/<name>.bin
+
+# A Macintosh Plus with System 3.0 in Snow (needs the snow_harness Python module)
+python3 tools/run-on-plus.py ../snow-harness/fixtures/private/mac-plus-system3.json \
+    /Users/kirk/repos/classic-mac target/m68k-unknown-macosclassic/release/examples/toolbox_demo.bin out/
 ```
+
+For Mac OS 9 in QEMU, copy the `.bin` files to an HFS image with `hcopy -m` and attach it as a CD. `docs/screenshots/` has `toolbox_demo` and `resource_check` on Mac OS 9.2 (both CPUs) and on the Plus, `toolbox_demo` on A/UX, and `net_check` on Mac OS 9.2 (both CPUs; 68k code runs there in the system's 68k emulator). QEMU's `system_reset` does not revive a guest that has stopped: quit QEMU and start it again.
 
 ## Binary Output Location
 
-Built binaries: `target/powerpc-unknown-macos9/release/examples/<name>`
-
-Intermediate files (with `-C save-temps`):
-
-- `.bc` - LLVM bitcode
-- `.o` - Object files
-- `.thin-lto-*.bc` - LTO intermediate stages
+Built applications: `target/<target>/release/examples/<name>` and `<name>.bin`

@@ -1,0 +1,254 @@
+//! Looking at resources: the ones in the application's file, by type and ID
+//! or by name, with their sizes, names and contents.
+//!
+//! Most programs never need this: windows, menus, dialogs and strings are
+//! made from their resources by the calls for those things. This module is
+//! for a program's own resource types, and for looking at what a file holds.
+//!
+//! ```rust,ignore
+//! use mac_toolbox_core::resources::{self, ResType, Resource};
+//!
+//! // Everything in the application's own file
+//! for kind in resources::types() {
+//!     for resource in resources::of_type(kind) {
+//!         let info = resource.info();
+//!         println!("{} {} {} bytes", info.res_type, info.id, resource.size());
+//!     }
+//! }
+//!
+//! // One resource, and two bytes of it
+//! if let Some(dialog) = Resource::get(ResType::new(b"DLOG"), 128) {
+//!     let items = dialog.with_data(|bytes| i16::from_be_bytes([bytes[18], bytes[19]]));
+//! }
+//! ```
+
+use crate::strings::{pstr, Pstr255};
+use crate::sys;
+use core::fmt;
+
+/// A resource type: four characters, such as `WIND` or `STR#`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ResType(pub u32);
+
+impl ResType {
+    /// The type with these four characters: `ResType::new(b"MENU")`.
+    #[inline]
+    pub const fn new(code: &[u8; 4]) -> Self {
+        Self(u32::from_be_bytes(*code))
+    }
+
+    /// The four characters.
+    #[inline]
+    pub const fn bytes(self) -> [u8; 4] {
+        self.0.to_be_bytes()
+    }
+
+    /// The type as the number the Resource Manager uses.
+    #[inline]
+    pub const fn code(self) -> u32 {
+        self.0
+    }
+}
+
+impl fmt::Display for ResType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        use fmt::Write;
+        for byte in self.bytes() {
+            // Types are nearly always ASCII; anything else shows as "?".
+            f.write_char(if (0x20..0x7F).contains(&byte) { byte as char } else { '?' })?;
+        }
+        Ok(())
+    }
+}
+
+impl fmt::Debug for ResType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "ResType({})", self)
+    }
+}
+
+/// What the Resource Manager knows about a resource besides its contents.
+#[derive(Clone, Copy, Debug)]
+pub struct ResourceInfo {
+    /// The resource's ID.
+    pub id: i16,
+    /// Its type.
+    pub res_type: ResType,
+    /// Its name; empty when it has none.
+    pub name: Pstr255,
+}
+
+/// A resource the Resource Manager has found.
+///
+/// This refers to the resource; it does not own it. The Resource Manager
+/// keeps a resource until its file is closed, which for the application's own
+/// file is when the program ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Resource(sys::Handle);
+
+impl Resource {
+    #[inline]
+    fn found(handle: sys::Handle) -> Option<Self> {
+        if handle.is_null() {
+            None
+        } else {
+            Some(Self(handle))
+        }
+    }
+
+    /// The resource of this type and ID, looked for in every open resource
+    /// file: the application's first, then the System's.
+    #[inline]
+    pub fn get(res_type: ResType, id: i16) -> Option<Self> {
+        Self::found(unsafe { sys::GetResource(res_type.0, id) })
+    }
+
+    /// The resource of this type and ID in the current resource file only,
+    /// which is the application's own unless the program has opened another.
+    #[inline]
+    pub fn get_in_current_file(res_type: ResType, id: i16) -> Option<Self> {
+        Self::found(unsafe { sys::Get1Resource(res_type.0, id) })
+    }
+
+    /// The resource of this type with this name.
+    #[inline]
+    pub fn get_named(res_type: ResType, name: &pstr) -> Option<Self> {
+        Self::found(unsafe { sys::GetNamedResource(res_type.0, name.as_ptr()) })
+    }
+
+    /// The resource's ID, type and name.
+    pub fn info(&self) -> ResourceInfo {
+        let mut id = 0i16;
+        let mut code: sys::ResType = 0;
+        let mut name = Pstr255::new();
+        unsafe { sys::GetResInfo(self.0, &mut id, &mut code, name.as_mut_ptr()) };
+        ResourceInfo { id, res_type: ResType(code), name }
+    }
+
+    /// The resource's attribute bits (see [`attrs`]).
+    #[inline]
+    pub fn attrs(&self) -> u8 {
+        (unsafe { sys::GetResAttrs(self.0) } & 0xFF) as u8
+    }
+
+    /// The size of the resource's contents in bytes.
+    pub fn size(&self) -> usize {
+        self.with_data(|bytes| bytes.len())
+    }
+
+    /// Calls `f` with the resource's contents.
+    ///
+    /// The contents are read from the file if they are not in memory, and
+    /// kept from moving while `f` runs. A resource that cannot be read is
+    /// given as no bytes at all.
+    pub fn with_data<R>(&self, f: impl FnOnce(&[u8]) -> R) -> R {
+        unsafe {
+            sys::LoadResource(self.0);
+            let start = *self.0;
+            if start.is_null() {
+                return f(&[]);
+            }
+            let state = sys::HGetState(self.0);
+            sys::HLock(self.0);
+            let size = sys::GetHandleSize(self.0).max(0) as usize;
+            let result = f(core::slice::from_raw_parts(start as *const u8, size));
+            sys::HSetState(self.0, state);
+            result
+        }
+    }
+
+    /// The Memory Manager handle of the resource, for calls this crate does
+    /// not wrap.
+    #[inline]
+    pub fn as_raw(&self) -> sys::Handle {
+        self.0
+    }
+}
+
+/// Resource attribute bits, as [`Resource::attrs`] returns them.
+pub mod attrs {
+    /// Loaded into the system heap.
+    pub const SYS_HEAP: u8 = 0x40;
+    /// May be purged from memory when room is needed.
+    pub const PURGEABLE: u8 = 0x20;
+    /// Kept from moving in memory.
+    pub const LOCKED: u8 = 0x10;
+    /// May not be changed.
+    pub const PROTECTED: u8 = 0x08;
+    /// Loaded when its file is opened.
+    pub const PRELOAD: u8 = 0x04;
+    /// Changed since it was read.
+    pub const CHANGED: u8 = 0x02;
+}
+
+/// The resource types in the current resource file, which is the
+/// application's own unless the program has opened another.
+#[inline]
+pub fn types() -> Types {
+    Types { next: 1, count: unsafe { sys::Count1Types() } }
+}
+
+/// The resources of one type in the current resource file.
+#[inline]
+pub fn of_type(res_type: ResType) -> Resources {
+    Resources { res_type, next: 1, count: unsafe { sys::Count1Resources(res_type.0) } }
+}
+
+/// The error code of the last Resource Manager call; 0 when it succeeded.
+#[inline]
+pub fn last_error() -> i16 {
+    unsafe { sys::ResError() }
+}
+
+/// One string of a string list (`STR#`) resource. `index` counts from 1.
+/// The string is empty if there is no such list or no such string.
+pub fn string_from_list(list_id: i16, index: i16) -> Pstr255 {
+    let mut s = Pstr255::new();
+    unsafe { sys::GetIndString(s.as_mut_ptr(), list_id, index) };
+    s
+}
+
+/// Iterator over resource types; see [`types`].
+#[derive(Clone, Debug)]
+pub struct Types {
+    next: i16,
+    count: i16,
+}
+
+impl Iterator for Types {
+    type Item = ResType;
+
+    fn next(&mut self) -> Option<ResType> {
+        if self.next > self.count {
+            return None;
+        }
+        let mut code: sys::ResType = 0;
+        unsafe { sys::Get1IndType(&mut code, self.next) };
+        self.next += 1;
+        Some(ResType(code))
+    }
+}
+
+/// Iterator over the resources of a type; see [`of_type`].
+#[derive(Clone, Debug)]
+pub struct Resources {
+    res_type: ResType,
+    next: i16,
+    count: i16,
+}
+
+impl Iterator for Resources {
+    type Item = Resource;
+
+    fn next(&mut self) -> Option<Resource> {
+        // One the Resource Manager cannot give (out of memory, say) is passed over.
+        while self.next <= self.count {
+            let handle = unsafe { sys::Get1IndResource(self.res_type.0, self.next) };
+            self.next += 1;
+            if let Some(resource) = Resource::found(handle) {
+                return Some(resource);
+            }
+        }
+        None
+    }
+}

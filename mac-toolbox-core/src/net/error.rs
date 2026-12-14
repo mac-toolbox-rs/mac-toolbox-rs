@@ -108,24 +108,20 @@ impl OTError {
             return OTError::Unknown(0); // Should not happen for errors
         }
 
-        // XTI errors are mapped: OSStatus = -3149 - xti_error
-        // So xti_error = -3149 - OSStatus
-        if status > -3150 && status <= -3119 {
+        // XTI errors: OSStatus = -3149 - xti_error, from kOTBadAddressErr
+        // (-3150) to kOTCanceledErr (-3180). kOTNoDataErr is -3162.
+        if (-3180..=-3150).contains(&status) {
             let xti = (-3149 - status) as u16;
             return Self::from_xti_error(xti);
         }
 
-        // UNIX errors are mapped: OSStatus = -3199 - unix_error
-        if status > -3280 && status <= -3199 {
-            let unix_err = -3199 - status;
-            return Self::from_unix_error(unix_err);
-        }
-
-        // Direct OT error codes
         match status {
-            -3150 => OTError::NotInitialized,
-            -3151 => OTError::OutOfMemory,
-            -3152 => OTError::NotSupported,
+            // kOTNotFoundErr: Open Transport is not installed (and what the
+            // 68k calls give when its libraries were not found).
+            // kOTClientNotInittedErr: InitOpenTransport was not called.
+            -3201 | -3279 => OTError::NotInitialized,
+            // UNIX errors: OSStatus = -3199 - unix_error.
+            -3278..=-3200 => Self::from_unix_error(-3199 - status),
             _ => OTError::Unknown(status),
         }
     }

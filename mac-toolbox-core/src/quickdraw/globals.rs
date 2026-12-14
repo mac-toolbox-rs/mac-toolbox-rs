@@ -64,11 +64,11 @@ impl QDGlobals {
                 mask: [0; 16],
                 hotSpot: 0, // Point is now u32: (v << 16) | h
             },
-            dkGray: sys::Pattern { pat: [0; 8] },
-            ltGray: sys::Pattern { pat: [0; 8] },
-            gray: sys::Pattern { pat: [0; 8] },
-            black: sys::Pattern { pat: [0; 8] },
-            white: sys::Pattern { pat: [0; 8] },
+            dkGray: sys::Pattern { pat: [0; 8], _align: [] },
+            ltGray: sys::Pattern { pat: [0; 8], _align: [] },
+            gray: sys::Pattern { pat: [0; 8], _align: [] },
+            black: sys::Pattern { pat: [0; 8], _align: [] },
+            white: sys::Pattern { pat: [0; 8], _align: [] },
             thePort: ptr::null_mut(),
         })
     }
@@ -204,7 +204,7 @@ pub unsafe fn init_graf(qd: *mut QDGlobals) {
     // InitGraf expects a pointer to thePort field.
     // QuickDraw offsets backwards from this to find the rest of the structure.
     let the_port_ptr = ptr::addr_of_mut!((*qd).0.thePort);
-    sys::InitGraf(the_port_ptr as *mut core::ffi::c_void);
+    sys::InitGraf(the_port_ptr as *mut sys::GrafPtr);
 }
 
 // ============================================================================

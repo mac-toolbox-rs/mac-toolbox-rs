@@ -785,7 +785,7 @@ impl EventContext {
         go_away: bool,
     ) -> Option<crate::windows::WindowHandle> {
         let ptr = unsafe {
-            sys::NewCWindow(
+            crate::compat::new_cwindow(
                 core::ptr::null_mut(),
                 &bounds.0,
                 title.as_ptr(),
@@ -823,7 +823,7 @@ impl EventContext {
         template: T,
     ) -> Option<crate::windows::WindowHandle> {
         let ptr = unsafe {
-            sys::GetNewCWindow(
+            crate::compat::get_new_cwindow(
                 template.resource_id(),
                 core::ptr::null_mut(),
                 -1i32 as sys::WindowRef,

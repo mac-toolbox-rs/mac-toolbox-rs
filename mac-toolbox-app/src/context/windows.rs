@@ -44,7 +44,7 @@ impl<'a> Windows<'a> {
     #[inline]
     pub fn create(&self, bounds: &Rect, title: &pstr, go_away: bool) -> Option<WindowHandle> {
         let ptr = unsafe {
-            sys::NewCWindow(
+            mac_toolbox_core::compat::new_cwindow(
                 core::ptr::null_mut(),
                 &bounds.0,
                 title.as_ptr(),
@@ -66,7 +66,7 @@ impl<'a> Windows<'a> {
     #[inline]
     pub fn create_from_template<T: WindowTemplate>(&self, template: T) -> Option<WindowHandle> {
         let ptr = unsafe {
-            sys::GetNewCWindow(
+            mac_toolbox_core::compat::get_new_cwindow(
                 template.resource_id(),
                 core::ptr::null_mut(),
                 -1i32 as sys::WindowRef,

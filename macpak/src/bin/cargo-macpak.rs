@@ -6,9 +6,12 @@
 //! This wraps `cargo build` and automatically:
 //! 1. Sets the target to powerpc-unknown-macos9
 //! 2. Parses build output to find compiled binaries
-//! 3. Applies resource forks to each binary
+//! 3. Applies resource forks to each binary that has none
+//!
+//! A mac-toolbox-rs build already writes the resource fork at link time, so
+//! there this is `cargo build` with the target filled in.
 
-use macpak::{registry, system_resources, writer, ResourceFork};
+use macpak::{system_resources, writer, ResourceFork};
 use serde::Deserialize;
 use std::env;
 use std::io::{BufRead, BufReader};
@@ -137,15 +140,9 @@ fn run_build(args: &[&str]) -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
 
-    // Find registry file
-    let registry_path = target_dir
-        .as_ref()
-        .map(|d| d.join("resources/mac-toolbox.registry"))
-        .filter(|p| p.exists());
-
     // Package each binary
     for binary in &binaries {
-        package_binary(binary, registry_path.as_deref())?;
+        package_binary(binary)?;
     }
 
     println!();
@@ -154,16 +151,22 @@ fn run_build(args: &[&str]) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-fn package_binary(
-    binary_path: &Path,
-    registry_path: Option<&Path>,
-) -> Result<(), Box<dyn std::error::Error>> {
+fn package_binary(binary_path: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let fragment_name = binary_path
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("Application");
 
     println!();
+    let existing = writer::resource_fork_size(binary_path);
+    if existing > 0 {
+        println!(
+            "{}: the build wrote its resource fork ({} bytes); left as it is",
+            binary_path.display(),
+            existing
+        );
+        return Ok(());
+    }
     println!("Packaging: {}", binary_path.display());
 
     let mut fork = ResourceFork::new();
@@ -172,15 +175,6 @@ fn package_binary(
     fork.add(system_resources::generate_cfrg(fragment_name));
     fork.add(system_resources::generate_size());
     fork.add(system_resources::generate_default_vers());
-
-    // Load resources from registry if available
-    if let Some(registry) = registry_path {
-        let resources = registry::parse_registry_file(registry)?;
-        if !resources.is_empty() {
-            println!("  Loaded {} resources from registry", resources.len());
-            fork.add_all(resources);
-        }
-    }
 
     // Build and apply
     let data = fork.build()?;

@@ -17,6 +17,8 @@ impl ManagerSet for () {
         // Nothing to initialize
     }
 
+    fn shutdown_all() {}
+
     fn has<M: Manager>() -> bool {
         false
     }
@@ -31,10 +33,17 @@ impl<S: ManagerSet> Contains<()> for S {}
 
 impl<Head: Manager, Tail: ManagerSet> ManagerSet for (Head, Tail) {
     fn init_all() {
-        // First initialize tail (dependencies), then head
+        // The tail first, then the head. The head's dependencies are in the
+        // tail (the builder's `Contains` bounds see to that), so they must not
+        // be initialized again here: InitGraf, InitWindows and the others are
+        // to be called once.
         Tail::init_all();
-        Head::Dependencies::init_all();
         Head::init();
+    }
+
+    fn shutdown_all() {
+        Head::shutdown();
+        Tail::shutdown_all();
     }
 
     fn has<M: Manager>() -> bool {

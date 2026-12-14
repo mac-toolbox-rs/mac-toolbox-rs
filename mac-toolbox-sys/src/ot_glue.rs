@@ -22,7 +22,10 @@
 use core::ptr::{addr_of, addr_of_mut};
 
 // Import types from the bindings
-use super::{EndpointRef, Gestalt, OSStatus, OTConfigurationRef, ProviderRef, TEndpointInfo};
+use super::{
+    EndpointRef, Gestalt, InetSvcRef, OSStatus, OTConfigurationRef, OTOpenFlags, ProviderRef,
+    TEndpointInfo,
+};
 
 /// Gestalt selector for Open Transport: 'otan' = 0x6F74616E
 const GESTALT_OPEN_TPT_PRESENT: u32 = 0x6F74616E; // 'otan'
@@ -111,8 +114,11 @@ static mut OT_CLIENT_RECORD: OTClientRecord = OTClientRecord::new();
 // Import the *Priv functions from OpenTransportLib shared library.
 // These are the actual implementations that the glue called.
 unsafe extern "C" {
+    #[cfg_attr(target_arch = "powerpc", link_name = "__imp_InitOpenTransportPriv")]
     unsafe fn InitOpenTransportPriv(flags: u32, client: *mut OTClientRecord) -> OSStatus;
+    #[cfg_attr(target_arch = "powerpc", link_name = "__imp_CloseOpenTransportPriv")]
     unsafe fn CloseOpenTransportPriv(client: *mut OTClientRecord);
+    #[cfg_attr(target_arch = "powerpc", link_name = "__imp_OTOpenEndpointPriv")]
     unsafe fn OTOpenEndpointPriv(
         config: OTConfigurationRef,
         flags: u32,
@@ -120,7 +126,30 @@ unsafe extern "C" {
         err: *mut OSStatus,
         client: *mut OTClientRecord,
     ) -> EndpointRef;
+    #[cfg_attr(target_arch = "powerpc", link_name = "__imp_OTCloseProviderPriv")]
     unsafe fn OTCloseProviderPriv(provider: ProviderRef, client: *mut OTClientRecord) -> OSStatus;
+    #[cfg_attr(target_arch = "powerpc", link_name = "__imp_OTOpenInternetServicesPriv")]
+    unsafe fn OTOpenInternetServicesPriv(
+        config: OTConfigurationRef,
+        flags: u32,
+        err: *mut OSStatus,
+        client: *mut OTClientRecord,
+    ) -> InetSvcRef;
+}
+
+/// Open the Internet services provider (name lookups) and wait until it is
+/// open.
+///
+/// # Safety
+///
+/// `config` comes from `OTCreateConfiguration`; the call consumes it.
+#[allow(non_snake_case)]
+pub unsafe fn OTOpenInternetServices(
+    config: OTConfigurationRef,
+    flags: OTOpenFlags,
+    err: *mut OSStatus,
+) -> InetSvcRef {
+    OTOpenInternetServicesPriv(config, flags, err, &raw mut OT_CLIENT_RECORD)
 }
 
 // ============================================================================

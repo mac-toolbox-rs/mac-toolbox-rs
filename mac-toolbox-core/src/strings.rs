@@ -324,6 +324,38 @@ impl core::fmt::Display for pstr {
     }
 }
 
+/// Without the `utf8` feature there is no MacRoman table: ASCII characters
+/// are written as they are and any other as `?`. To copy a string exactly,
+/// use `push_bytes` of a buffer such as [`Pstr255`].
+#[cfg(not(feature = "utf8"))]
+impl core::fmt::Display for pstr {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        use core::fmt::Write;
+        for &byte in self.as_bytes() {
+            f.write_char(if byte < 0x80 { byte as char } else { '?' })?;
+        }
+        Ok(())
+    }
+}
+
+/// The MacRoman character for `c`, for text written into a Pascal string
+/// with `write!`. A character MacRoman lacks (or, without the `utf8`
+/// feature, any character that is not ASCII) becomes `?`.
+#[inline]
+fn char_to_mac(c: char) -> u8 {
+    if c.is_ascii() {
+        return c as u8;
+    }
+    #[cfg(feature = "utf8")]
+    {
+        crate::encoding::char_to_macroman(c).unwrap_or(b'?')
+    }
+    #[cfg(not(feature = "utf8"))]
+    {
+        b'?'
+    }
+}
+
 // ============================================================================
 // Comparison with byte slices
 // ============================================================================
@@ -838,15 +870,18 @@ macro_rules! define_pstr_buffer {
                 self.data[0] == 0
             }
 
-            /// Returns the raw buffer.
+            /// Returns the whole buffer: the length byte, the characters, and
+            /// the unused space after them. For the characters alone, use
+            /// `as_bytes()`, which is the same as for any Pascal string.
             #[inline]
-            pub fn as_bytes(&self) -> &[u8; $buf_size] {
+            pub fn as_raw_buffer(&self) -> &[u8; $buf_size] {
                 &self.data
             }
 
-            /// Returns a mutable reference to the raw buffer.
+            /// Returns the whole buffer for writing. The first byte must
+            /// stay a length no greater than the buffer can hold.
             #[inline]
-            pub fn as_bytes_mut(&mut self) -> &mut [u8; $buf_size] {
+            pub fn as_raw_buffer_mut(&mut self) -> &mut [u8; $buf_size] {
                 &mut self.data
             }
 
@@ -922,6 +957,45 @@ macro_rules! define_pstr_buffer {
             pub fn clear(&mut self) {
                 self.data[0] = 0;
             }
+
+            /// Makes a Pascal string from characters that are only known when
+            /// the program runs, such as bytes received from a network.
+            ///
+            /// `content` is the characters themselves (MacRoman), without a
+            /// length byte. What does not fit is left out.
+            ///
+            /// For text written in the source, use the `p!` macro, which makes
+            /// the string when the program is compiled.
+            #[inline]
+            pub fn from_content(content: &[u8]) -> Self {
+                let mut s = Self::new();
+                s.set_from_bytes(content);
+                s
+            }
+
+            /// Adds one character to the end. Returns `false`, and adds
+            /// nothing, when the string is full.
+            #[inline]
+            pub fn push(&mut self, byte: u8) -> bool {
+                let len = self.data[0] as usize;
+                if len >= $max_len {
+                    return false;
+                }
+                self.data[len + 1] = byte;
+                self.data[0] = (len + 1) as u8;
+                true
+            }
+
+            /// Adds characters (MacRoman) to the end, as many as fit. Returns
+            /// how many were added.
+            #[inline]
+            pub fn push_bytes(&mut self, bytes: &[u8]) -> usize {
+                let len = self.data[0] as usize;
+                let count = bytes.len().min($max_len - len);
+                self.data[len + 1..len + 1 + count].copy_from_slice(&bytes[..count]);
+                self.data[0] = (len + count) as u8;
+                count
+            }
         }
 
         impl Default for $name {
@@ -960,6 +1034,21 @@ macro_rules! define_pstr_buffer {
             }
         }
 
+        impl core::fmt::Display for $name {
+            fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+                core::fmt::Display::fmt(self.as_pstr(), f)
+            }
+        }
+
+        /// A copy of a Pascal string, such as one from `p!`; what does not
+        /// fit is left out.
+        impl From<&pstr> for $name {
+            #[inline]
+            fn from(source: &pstr) -> Self {
+                Self::from_content(source.as_bytes())
+            }
+        }
+
         impl PartialEq for $name {
             #[inline]
             fn eq(&self, other: &Self) -> bool {
@@ -991,16 +1080,18 @@ macro_rules! define_pstr_buffer {
         }
 
         impl core::fmt::Write for $name {
+            /// Text is stored as MacRoman, one byte a character; what does
+            /// not fit is left out.
             fn write_str(&mut self, s: &str) -> core::fmt::Result {
-                let current_len = self.data[0] as usize;
-                let bytes = s.as_bytes();
-                let available = Self::MAX_LEN - current_len;
-                let to_write = bytes.len().min(available);
-
-                self.data[1 + current_len..1 + current_len + to_write]
-                    .copy_from_slice(&bytes[..to_write]);
-                self.data[0] = (current_len + to_write) as u8;
-
+                if s.is_ascii() {
+                    self.push_bytes(s.as_bytes());
+                } else {
+                    for c in s.chars() {
+                        if !self.push(char_to_mac(c)) {
+                            break;
+                        }
+                    }
+                }
                 Ok(())
             }
         }

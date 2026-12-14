@@ -33,7 +33,7 @@ impl Pattern {
     /// Each byte represents one row of 8 pixels in the pattern.
     #[inline]
     pub const fn from_bytes(bytes: [u8; 8]) -> Self {
-        Self(sys::Pattern { pat: bytes })
+        Self(sys::Pattern { pat: bytes, _align: [] })
     }
 
     /// Get the pattern bytes.

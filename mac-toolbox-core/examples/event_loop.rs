@@ -12,6 +12,7 @@
 
 #![no_std]
 #![no_main]
+#![forbid(unsafe_code)]
 
 use mac_toolbox_core::events::{
     event_kind, event_mask, find_window, wait_next_event, Event, EventRecord, WindowPart,

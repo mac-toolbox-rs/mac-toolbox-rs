@@ -102,6 +102,26 @@ impl Menu {
         unsafe { sys::InsertMenu(self.handle, before_id) };
     }
 
+    /// Add this menu to the menu list without putting it in the menu bar, as
+    /// a pop-up menu or a submenu needs before it is used.
+    ///
+    /// ```rust,ignore
+    /// // The menu a pop-up control shows
+    /// if let Some(colors) = Menu::from_resource(COLOR_MENU) {
+    ///     colors.insert_as_popup();
+    /// }
+    /// ```
+    #[inline]
+    pub fn insert_as_popup(&self) {
+        unsafe { sys::InsertMenu(self.handle, -1) };
+    }
+
+    /// The number of items in the menu.
+    #[inline]
+    pub fn item_count(&self) -> i16 {
+        unsafe { sys::CountMItems(self.handle) }
+    }
+
     /// Get the menu ID.
     #[inline]
     pub fn id(&self) -> i16 {

@@ -227,6 +227,31 @@ impl ControlId {
         unsafe { sys::TrackControl(self.0, start.to_sys(), -1isize as *mut _) }
     }
 
+    /// Track a click in the control, calling `action` again and again while
+    /// the mouse button is held in a part of it.
+    ///
+    /// `action` gets the control and the part the mouse is in now (0 when it
+    /// has left the part that was clicked). It is an ordinary closure, so it
+    /// can change the program's own state; no callback function or `unsafe`
+    /// is needed.
+    ///
+    /// Use this for the arrows and page areas of a scroll bar; for a scroll
+    /// bar as a whole, [`ControlHit::track_scroll`] does the stepping too.
+    ///
+    /// ```rust,ignore
+    /// let mut repeats = 0;
+    /// control.track_with(point, |control, part| {
+    ///     if part == part_code::DOWN_BUTTON {
+    ///         control.set_value(control.value() + 1);
+    ///         repeats += 1;
+    ///     }
+    /// });
+    /// ```
+    #[inline]
+    pub fn track_with(&self, start: Point, mut action: impl FnMut(ControlId, i16)) -> i16 {
+        action::track(self.0, start, &mut action)
+    }
+
     /// Test which part of the control contains a point.
     #[inline]
     pub fn test(&self, point: Point) -> i16 {
@@ -409,6 +434,13 @@ impl ControlHandle {
         self.id().track(start)
     }
 
+    /// Track a click in the control, calling `action` while the mouse button
+    /// is held in a part of it. See [`ControlId::track_with`].
+    #[inline]
+    pub fn track_with(&self, start: Point, action: impl FnMut(ControlId, i16)) -> i16 {
+        self.id().track_with(start, action)
+    }
+
     /// Test which part of the control contains a point.
     #[inline]
     pub fn test(&self, point: Point) -> i16 {
@@ -539,6 +571,62 @@ impl ControlHit {
         self.control.track(start)
     }
 
+    /// Track the click, calling `action` while the mouse button is held in a
+    /// part of the control. See [`ControlId::track_with`].
+    #[inline]
+    pub fn track_with(self, start: Point, action: impl FnMut(ControlId, i16)) -> i16 {
+        self.control.track_with(start, action)
+    }
+
+    /// Follow a click in a scroll bar until the mouse button is released.
+    ///
+    /// While the button is held in an arrow the value moves by `line`, and in
+    /// a page area by `page`, again and again; a drag of the thumb sets the
+    /// value when it is released. The Control Manager keeps the value between
+    /// the control's minimum and maximum and redraws the thumb.
+    ///
+    /// `on_change` is called with the new value each time it changes, which
+    /// is the place to scroll the window's contents.
+    ///
+    /// Returns the part the click ended in, or 0 if the mouse was released
+    /// outside the part it started in.
+    ///
+    /// ```rust,ignore
+    /// if let Some(hit) = windows.find_control(&window, point) {
+    ///     if hit.control == self.scroll_bar {
+    ///         hit.track_scroll(point, 1, 10, |value| self.top_line = value);
+    ///     }
+    /// }
+    /// ```
+    pub fn track_scroll(self, start: Point, line: i16, page: i16, mut on_change: impl FnMut(i16)) -> i16 {
+        let control = self.control;
+        if self.is_thumb() {
+            // The Control Manager drags the thumb itself and sets the value.
+            let before = control.value();
+            let part = action::track_plain(control.as_raw(), start);
+            let after = control.value();
+            if after != before {
+                on_change(after);
+            }
+            return part;
+        }
+        control.track_with(start, |control, part| {
+            let step = match part {
+                part_code::UP_BUTTON => -line,
+                part_code::DOWN_BUTTON => line,
+                part_code::PAGE_UP => -page,
+                part_code::PAGE_DOWN => page,
+                _ => return,
+            };
+            let before = control.value();
+            control.set_value(before.saturating_add(step));
+            let after = control.value();
+            if after != before {
+                on_change(after);
+            }
+        })
+    }
+
     /// Check if the hit was on the button part of a simple control.
     #[inline]
     pub fn is_button(&self) -> bool {
@@ -561,5 +649,70 @@ impl ControlHit {
     #[inline]
     pub fn is_thumb(&self) -> bool {
         self.part == part_code::THUMB
+    }
+}
+
+// ============================================================================
+// Action procedures
+// ============================================================================
+
+/// How a Rust closure becomes a Control Manager action procedure.
+///
+/// `TrackControl` takes a function it calls while the mouse button is down.
+/// There is one such function here for the whole program; it calls the closure
+/// of the `track_with` call that is running. `TrackControl` returns before
+/// `track_with` does, so the closure may borrow from its caller.
+mod action {
+    use super::ControlId;
+    use crate::quickdraw::Point;
+    use crate::sys;
+    use core::ptr::{self, addr_of_mut};
+
+    type Action = *mut (dyn FnMut(ControlId, i16) + 'static);
+
+    /// The closure of the `track_with` call in progress, if any. Classic Mac
+    /// OS runs one thing at a time, and the action procedure is only called
+    /// from inside `TrackControl`, so this needs no lock.
+    static mut CURRENT: Option<Action> = None;
+
+    /// What `TrackControl` takes for `trampoline`: made once, on first use.
+    static mut UPP: sys::ControlActionUPP = ptr::null_mut();
+
+    unsafe extern "pascal" fn trampoline(control: sys::ControlHandle, part: i16) {
+        // Taken out while it runs: if the closure tracks another control, the
+        // two never share the slot.
+        let slot = addr_of_mut!(CURRENT);
+        if let Some(action) = (*slot).take() {
+            (*action)(ControlId::from_raw(control), part);
+            *slot = Some(action);
+        }
+    }
+
+    /// Puts back the closure that was current before, when tracking ends.
+    struct Restore(Option<Action>);
+
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            unsafe { *addr_of_mut!(CURRENT) = self.0 };
+        }
+    }
+
+    pub(super) fn track(control: sys::ControlHandle, start: Point, action: &mut dyn FnMut(ControlId, i16)) -> i16 {
+        unsafe {
+            let upp = addr_of_mut!(UPP);
+            if (*upp).is_null() {
+                *upp = sys::NewControlActionUPP(Some(trampoline));
+            }
+            // Only the lifetime changes: the pointer is used during the
+            // TrackControl call below and forgotten before this returns.
+            let action: Action = core::mem::transmute(action as *mut dyn FnMut(ControlId, i16));
+            let _restore = Restore(ptr::replace(addr_of_mut!(CURRENT), Some(action)));
+            sys::TrackControl(control, start.to_sys(), *upp)
+        }
+    }
+
+    /// Tracks with no action procedure at all, as the thumb of a scroll bar needs.
+    pub(super) fn track_plain(control: sys::ControlHandle, start: Point) -> i16 {
+        unsafe { sys::TrackControl(control, start.to_sys(), ptr::null_mut()) }
     }
 }

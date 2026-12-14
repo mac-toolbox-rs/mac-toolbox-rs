@@ -27,7 +27,8 @@
 //! }
 //! ```
 
-use core::alloc::{GlobalAlloc, Layout};
+use core::alloc::{AllocError, Allocator, GlobalAlloc, Layout};
+use core::ptr::NonNull;
 
 /// Global allocator using Mac OS Memory Manager.
 ///
@@ -41,6 +42,7 @@ use core::alloc::{GlobalAlloc, Layout};
 /// The `realloc` implementation first attempts to resize the block in-place
 /// using `SetPtrSize`. If that fails (e.g., due to fragmentation), it falls
 /// back to allocating a new block, copying data, and freeing the old block.
+#[derive(Clone, Copy, Debug, Default)]
 pub struct MacAllocator;
 
 unsafe impl GlobalAlloc for MacAllocator {
@@ -126,4 +128,25 @@ fn align_ptr(ptr: *mut u8, align: usize) -> *mut u8 {
     let with_meta = addr + core::mem::size_of::<usize>();
     let aligned = (with_meta + align - 1) & !(align - 1);
     aligned as *mut u8
+}
+
+/// `MacAllocator` for one collection: `Vec::new_in(MacAllocator)` keeps that
+/// vector in Memory Manager blocks whether or not the program has a global
+/// allocator.
+unsafe impl Allocator for MacAllocator {
+    fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+        if layout.size() == 0 {
+            // Nothing to allocate: any well-aligned address will do.
+            let dangling = layout.align() as *mut u8;
+            return Ok(NonNull::slice_from_raw_parts(unsafe { NonNull::new_unchecked(dangling) }, 0));
+        }
+        let block = unsafe { GlobalAlloc::alloc(self, layout) };
+        NonNull::new(block).map(|p| NonNull::slice_from_raw_parts(p, layout.size())).ok_or(AllocError)
+    }
+
+    unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: Layout) {
+        if layout.size() != 0 {
+            GlobalAlloc::dealloc(self, ptr.as_ptr(), layout);
+        }
+    }
 }

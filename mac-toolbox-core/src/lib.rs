@@ -122,6 +122,9 @@
 //! ```
 
 #![no_std]
+// A function the Toolbox calls back (a control action procedure) uses the
+// Pascal convention.
+#![feature(abi_pascal)]
 
 pub extern crate mac_toolbox_sys;
 
@@ -131,8 +134,8 @@ pub use mac_toolbox_sys as sys;
 // Error types
 pub mod error;
 
-// Allocator module (requires "alloc" feature)
-#[cfg(feature = "alloc")]
+// The Memory Manager as a Rust allocator (the type only: a program gets a
+// global allocator with `#[mac_main(with_alloc)]`)
 pub mod alloc;
 
 // Handle-based memory management (core types)
@@ -165,10 +168,17 @@ pub mod sound;
 pub mod os;
 
 // Process management functions
+pub mod compat;
 pub mod processes;
 
 // MacMemory memory management
 pub mod mem;
+
+// Volumes
+pub mod files;
+
+// Resources by type, ID or name
+pub mod resources;
 
 // QuickDraw graphics
 pub mod quickdraw;

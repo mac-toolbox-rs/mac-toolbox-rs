@@ -2,16 +2,8 @@
 name = "mac-toolbox-sys"
 version = "0.1.0"
 edition = "2021"
-description = "Raw FFI bindings to Classic Mac OS Toolbox APIs"
+description = "Raw bindings to the classic Mac OS Toolbox for 68k and PowerPC, generated from the clang-retro Mac SDK"
 license = "MIT OR Apache-2.0"
 
 [lib]
 crate-type = ["rlib"]
-
-[features]
-default = []
-# Enable bindgen for regenerating bindings (requires custom LLVM/clang)
-bindgen = ["dep:bindgen"]
-
-[build-dependencies]
-bindgen = { version = "0.70", optional = true }
