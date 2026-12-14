@@ -29,7 +29,7 @@ The compiler is upstream Rust with a small patch, built against clang-retro's LL
 
 | Folder | What it is |
 |---|---|
-| `rust-lang-rust` | github.com/kirkbrauer/rust-classic-mac, branch `classic-macos`: upstream Rust plus the three targets and `extern "pascal"` |
+| `rust-lang-rust` | github.com/kirkbrauer/rust-classic-mac, branch `main`: upstream Rust plus the three targets and `extern "pascal"` |
 | `clang-retro-llvm` | github.com/clang-retro/llvm, built in `build/`. rustc is built against it; its clang assembles the 68k start code and compiles the 68k glue |
 | `clang-retro-mac-sdk` | github.com/clang-retro/mac-sdk: the API definitions and the PEF and 68k linkers |
 | `libc-classic-mac-aux` | github.com/kirkbrauer/libc-classic-mac-aux, branch `aux` (A/UX only) |
