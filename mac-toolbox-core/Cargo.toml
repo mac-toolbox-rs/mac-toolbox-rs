@@ -12,14 +12,15 @@ crate-type = ["rlib"]
 default = []
 # Enable UTF-8 interop (MacRoman conversion, Display trait, chars() iterator)
 # Disable to reduce binary size when working purely in MacRoman
-utf8 = []
+utf8 = ["mac-toolbox-base/utf8"]
 # Enable the global allocator for use with the `alloc` crate (Vec, Box, String, etc.)
 # This is off by default; prefer handle-based types (HVec, StringHandle, etc.) instead.
-alloc = []
+alloc = ["mac-toolbox-base/alloc"]
 # Enable panic alert: display a stop alert with panic message before exiting
 panic_alert = ["mac-toolbox-macros/panic_alert"]
 
 [dependencies]
+mac-toolbox-base = { path = "../mac-toolbox-base" }
 mac-toolbox-sys = { path = "../mac-toolbox-sys" }
 mac-toolbox-macros = { path = "../mac-toolbox-macros" }
 mac-toolbox-rsrc = { path = "../mac-toolbox-rsrc" }

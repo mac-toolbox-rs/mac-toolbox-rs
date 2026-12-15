@@ -1,0 +1,27 @@
+[package]
+name = "mac-toolbox-base"
+version = "0.1.0"
+edition = "2021"
+description = "The Toolbox base layer for classic Mac OS: windows, QuickDraw, events, files, strings and networking, over mac-toolbox-sys only"
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[features]
+default = []
+# Enable UTF-8 interop (MacRoman conversion, Display trait, chars() iterator)
+# Disable to reduce binary size when working purely in MacRoman
+utf8 = []
+# Reserved, no effect yet (as in mac-toolbox-core): nothing here uses the
+# `alloc` crate.
+alloc = []
+# For the standard library's own build: `core` and `alloc` are then the in-tree
+# shims (as in dlmalloc and hashbrown), and mac-toolbox-sys is built the same
+# way. A normal build ignores it.
+rustc-dep-of-std = ["dep:core", "dep:alloc", "mac-toolbox-sys/rustc-dep-of-std"]
+
+[dependencies]
+mac-toolbox-sys = { path = "../mac-toolbox-sys" }
+core = { version = "1.0.0", optional = true, package = "rustc-std-workspace-core" }
+alloc = { version = "1.0.0", optional = true, package = "rustc-std-workspace-alloc" }

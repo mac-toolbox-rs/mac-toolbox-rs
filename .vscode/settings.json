@@ -26,7 +26,7 @@
     "rust-analyzer.check.overrideCommand": [
         "cargo", "check", "--message-format=json",
         "--target", "powerpc-unknown-macos9",
-        "-p", "mac-toolbox-core", "-p", "mac-toolbox-app",
+        "-p", "mac-toolbox-base", "-p", "mac-toolbox-core", "-p", "mac-toolbox-app",
         "--lib", "--examples",
         "--features", "mac-toolbox-core/panic_alert,mac-toolbox-core/utf8,mac-toolbox-core/alloc"
     ],

@@ -155,15 +155,19 @@ impl RGBColor {
         &mut self.0
     }
 
-    /// Convert to the FFI RGBColor struct.
+    /// Convert to the FFI RGBColor struct. (Public for `mac_toolbox_core`'s
+    /// TextEdit styles.)
+    #[doc(hidden)]
     #[inline]
-    pub(crate) const fn to_sys(&self) -> sys::RGBColor {
+    pub const fn to_sys(&self) -> sys::RGBColor {
         self.0
     }
 
-    /// Create from FFI RGBColor struct.
+    /// Create from FFI RGBColor struct. (Public for `mac_toolbox_core`'s
+    /// TextEdit styles.)
+    #[doc(hidden)]
     #[inline]
-    pub(crate) const fn from_sys(sys_color: sys::RGBColor) -> Self {
+    pub const fn from_sys(sys_color: sys::RGBColor) -> Self {
         Self(sys_color)
     }
 

@@ -109,7 +109,7 @@ impl MacString {
 
     /// Create a MacString from an mstr.
     ///
-    /// Use with the [`m!`](crate::m) macro for compile-time UTF-8 to MacRoman conversion:
+    /// Use with the `m!` macro (`mac_toolbox_core::m`) for compile-time UTF-8 to MacRoman conversion:
     ///
     /// ```rust,ignore
     /// use mac_toolbox::m;

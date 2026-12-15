@@ -131,25 +131,25 @@ pub extern crate mac_toolbox_sys;
 // Re-export raw FFI bindings for advanced users
 pub use mac_toolbox_sys as sys;
 
-// Error types
-pub mod error;
+// The Toolbox base layer: windows, QuickDraw, events, files, strings,
+// collections and networking live in `mac-toolbox-base` (which the standard
+// library port can depend on) and are re-exported here under their old paths.
+pub use mac_toolbox_base::{
+    collections, compat, error, events, files, handle, init, mem, net, os, processes, quickdraw,
+    strings,
+};
+
+// MacRoman encoding support (behind utf8 feature)
+#[cfg(feature = "utf8")]
+pub use mac_toolbox_base::encoding;
+
+// `hvec!`, exported at the base crate's root
+pub use mac_toolbox_base::hvec;
 
 // The Memory Manager as a Rust allocator (the type only: a program gets a
 // global allocator with `#[mac_main(with_alloc)]`)
 pub mod alloc;
 
-// Handle-based memory management (core types)
-pub mod handle;
-
-// Handle-based collections
-pub mod collections;
-
-// MacRoman encoding support (behind utf8 feature)
-#[cfg(feature = "utf8")]
-pub mod encoding;
-
-// String types (Pascal and MacRoman)
-pub mod strings;
 pub use strings::{mstr, pstr, Pstr15, Pstr255, Pstr27, Pstr31, Pstr32, Pstr63};
 
 // Re-export macros for string literals
@@ -164,35 +164,18 @@ pub use mac_toolbox_macros::m;
 // Sound toolbox functions
 pub mod sound;
 
-// OSUtils toolbox functions
-pub mod os;
-
-// Process management functions
-pub mod compat;
-pub mod processes;
-
-// MacMemory memory management
-pub mod mem;
-
-// Volumes
-pub mod files;
-
 // Resources by type, ID or name
 pub mod resources;
 
-// QuickDraw graphics
-pub mod quickdraw;
-
-// Window Manager
-pub mod windows;
-
-// Standalone Toolbox initialization
-pub mod init;
+// Window Manager: the base layer's wrappers plus `WindowTemplate`, which is
+// implemented for a `mac_toolbox_rsrc` type and so cannot live in the base.
+pub mod windows {
+    pub use crate::window_template::WindowTemplate;
+    pub use mac_toolbox_base::windows::*;
+}
+mod window_template;
 
 pub use quickdraw::QuickDraw;
-
-// Event Manager
-pub mod events;
 
 // Font Manager (placeholder)
 pub mod fonts;
@@ -210,9 +193,6 @@ pub use textedit::{FaceStyle, StyleMode, TextEditHandle, TextEditId, TextStyle};
 
 // Dialog Manager (placeholder)
 pub mod dialogs;
-
-// Open Transport networking
-pub mod net;
 
 // Prelude for common imports
 pub mod prelude;

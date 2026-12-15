@@ -33,6 +33,8 @@ aux := "m68k-unknown-aux"
 build-all:
     cargo build --release -p mac-toolbox-macros
     cargo build --release -p mac-toolbox-rsrc-macros
+    cargo build --release -p mac-toolbox-base --target {{ppc}}
+    cargo build --release -p mac-toolbox-base --target {{m68k}}
     cargo build --release -p mac-toolbox-core --target {{ppc}}
     cargo build --release -p mac-toolbox-app --target {{ppc}}
     cargo build --release -p mac-toolbox-core --target {{m68k}}
@@ -165,10 +167,13 @@ check:
     cargo check -p mac-toolbox-macros
     cargo check -p mac-toolbox-rsrc-macros
     cargo check -p mac-toolbox-rsrc
+    cargo check -p mac-toolbox-base --target {{ppc}}
     cargo check -p mac-toolbox-core --target {{ppc}}
     cargo check -p mac-toolbox-app --target {{ppc}}
+    cargo check -p mac-toolbox-base --target {{m68k}}
     cargo check -p mac-toolbox-core --target {{m68k}}
     cargo check -p mac-toolbox-app --target {{m68k}}
+    cargo check -p mac-toolbox-base --target {{aux}}
     cargo check -p mac-toolbox-core --target {{aux}}
     cargo check -p mac-toolbox-app --target {{aux}}
 

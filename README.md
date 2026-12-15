@@ -14,7 +14,9 @@ Applications written on the framework need no `unsafe`: every example starts wit
 
 ```text
 mac-toolbox-sys          Raw bindings, generated from the clang-retro Mac SDK's API definitions
-mac-toolbox-core         Safe types: handles, strings, windows, events, controls, resources, networking
+mac-toolbox-base         Safe types over mac-toolbox-sys alone: handles, strings, windows, QuickDraw,
+                         events, files, networking (what the standard library port builds on)
+mac-toolbox-core         mac-toolbox-base re-exported, plus menus, dialogs, controls, TextEdit, resources
 mac-toolbox-app          Application framework: managers, the event loop, the Application trait
 mac-toolbox-macros       #[mac_main], p!() and m!()
 mac-toolbox-rsrc         Resource definitions (menus, dialogs, alerts, windows, strings)

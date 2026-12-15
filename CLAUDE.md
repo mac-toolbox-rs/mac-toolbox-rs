@@ -89,7 +89,8 @@ A resource macro (`#[menu_rsrc]`, `#[modal_dialog_rsrc]`, `#[resource(...)]`, an
 ```text
 mac-toolbox-rs/
 ├── mac-toolbox-sys      # Raw bindings, generated from the clang-retro Mac SDK (gen/gen_bindings.py)
-├── mac-toolbox-core     # Safe abstractions: handles, strings, windows, events, networking
+├── mac-toolbox-base     # Safe abstractions over sys alone: handles, strings, windows, QuickDraw, events, files, networking
+├── mac-toolbox-core     # Re-exports base under the same paths; adds menus, dialogs, controls, TextEdit, resources, sound, p!/m!, prelude
 ├── mac-toolbox-app      # High-level app framework with typestate initialization
 ├── mac-toolbox-macros   # #[mac_main], p!(), m!() proc macros
 ├── mac-toolbox-rsrc     # Resource fork generation
@@ -98,7 +99,9 @@ mac-toolbox-rs/
 └── tools                # mac_link.py (rustc's linker for all three targets), check-resources.py (Rez/DeRez check), run-on-plus.py (Snow test), net-echo.py (echo server for net_check)
 ```
 
-**Dependency flow:** sys → core → app (macros and rsrc are compile-time support)
+**Dependency flow:** sys → base → core → app (macros and rsrc are compile-time support)
+
+**mac-toolbox-base** is the part of core that the standard library port can build on: it depends on `core` and `mac-toolbox-sys` only (no proc-macro crate, no panic handler, no global allocator), and has the feature `rustc-dep-of-std` for a build as a dependency of std (as `libc` has; `mac-toolbox-sys` has it too). core re-exports each of its modules (`pub use mac_toolbox_base::{collections, events, net, quickdraw, strings, ...}`), so `mac_toolbox_core::windows::Window` and every other old path still work; code in base must not use `p!` or `m!`, whose expansion names `::mac_toolbox_core`. Two things stay in core because they need core's other dependencies: `windows::WindowTemplate` (implemented for a `mac_toolbox_rsrc` type; `src/window_template.rs`, re-exported into `windows`) and `alloc::MacAllocator`. The base's `utf8` and `alloc` features are switched on through core's features of the same names.
 
 ## Toolchain
 
@@ -118,7 +121,7 @@ The earlier toolchain (`rust-classic-mac`, `llvm-classic-mac` with `ld.lld -flav
 - **Compiler and library sources:** `cargo.sysroot` is `rust-lang-rust/build/host/stage1`. rust-analyzer finds its proc-macro server there (`libexec/rust-analyzer-proc-macro-srv`, built by the command above). It has to come from this compiler: the server of a released toolchain cannot load macros that this compiler built, and without one every `p!`, `#[mac_main]` and resource macro is an unresolved-macro error.
 - **cargo:** `cargo.extraEnv` sets `RUSTUP_TOOLCHAIN` to `rust-lang-rust/build/host/stage0` (the cargo the compiler was built with) and `RUSTC` to the stage 1 compiler. Left alone, rust-analyzer sets `RUSTUP_TOOLCHAIN` to the sysroot folder, which has no cargo, and rustup then runs the cargo of whichever nightly is installed. `RUSTC` is needed because rust-analyzer also runs cargo in the library sources, where `.cargo/config.toml` does not apply.
 - **Target:** `cargo.target` is `powerpc-unknown-macos9`, so 68k-only code (`#[cfg(target_arch = "m68k")]`) is shown as inactive. For the 68k or A/UX view, change the target there and in `check.overrideCommand`.
-- **Check on save** runs `cargo check` on `mac-toolbox-core` and `mac-toolbox-app` (library and examples) for that target.
+- **Check on save** runs `cargo check` on `mac-toolbox-base`, `mac-toolbox-core` and `mac-toolbox-app` (library and examples) for that target.
 
 ## Bindings (mac-toolbox-sys)
 
