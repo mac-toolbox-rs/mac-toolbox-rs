@@ -26,7 +26,12 @@
 //! `println!` goes; `STD_DEMO_QUIT` = seconds after that line until the
 //! program quits by itself, as `File > Quit` does (default: it does not);
 //! `STD_DEMO_PANIC` = `1` to panic then instead (with the feature
-//! `panic_alert` the panic alert shows).
+//! `panic_alert` the panic alert shows); `STD_DEMO_OVERFLOW` = `1` to
+//! overflow the main stack first thing, before any output, by a recursion
+//! that allocates in every frame: the C library's "stack overflow" report is
+//! then the program's first console output and is written with less than its
+//! reserve of stack left (the test runner's marker, `std-tbx overflow:
+//! recursing`, is made just before; the screenshot shows the report).
 //!
 //! Build: cargo build -p mac-toolbox-app --features std --example std_demo --release
 //!        --target powerpc-unknown-macos9 -Zbuild-std=std,panic_abort
@@ -414,8 +419,26 @@ impl Application for Demo {
     }
 }
 
+/// One frame of the stack overflow test (`STD_DEMO_OVERFLOW`): a block from
+/// the heap and half a KB of stack, then the next frame. The C library's check
+/// in `malloc` stops the program when fewer than 8 KiB of stack are left.
+#[inline(never)]
+#[allow(unconditional_recursion)]
+fn overflow(depth: u32) -> u32 {
+    let block = black_box(Box::new([depth as u8; 64]));
+    let mut frame = [0u8; 512];
+    black_box(&mut frame);
+    overflow(depth + 1) + u32::from(block[0]) + u32::from(frame[1])
+}
+
 #[mac_main(std)]
 fn main() {
+    if option_env!("STD_DEMO_OVERFLOW") == Some("1") {
+        // The marker, made at run time and kept (never printed).
+        let marker = format!("std-tbx overflow: {}", black_box("recursing"));
+        black_box(Box::leak(marker.into_boxed_str()));
+        black_box(overflow(0));
+    }
     console::set_output(match option_env!("STD_DEMO_CONSOLE") {
         Some("file") => Output::File,
         Some("discard") => Output::Discard,
