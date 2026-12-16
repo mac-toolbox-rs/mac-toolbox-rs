@@ -34,8 +34,8 @@
 //! recursing`, is made just before; the screenshot shows the report).
 //!
 //! Build: cargo build -p mac-toolbox-app --features std --example std_demo --release
-//!        --target powerpc-unknown-macos9 -Zbuild-std=std,panic_abort
-//!        (or m68k-unknown-macosclassic, with CARGO_PROFILE_RELEASE_LTO=fat)
+//!        --target powerpc-apple-macos9 -Zbuild-std=std,panic_abort
+//!        (or m68k-apple-macos, with CARGO_PROFILE_RELEASE_LTO=fat)
 
 #![forbid(unsafe_code)]
 

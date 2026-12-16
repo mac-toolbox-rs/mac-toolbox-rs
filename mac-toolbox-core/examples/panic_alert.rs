@@ -4,7 +4,7 @@
 //! The alert now displays both the panic message and the file:line:col location.
 //!
 //! Build with:
-//!   cargo build --example panic_test --release --target powerpc-unknown-macos9 --features panic_alert
+//!   cargo build --example panic_test --release --target powerpc-apple-macos9 --features panic_alert
 
 #![no_std]
 #![no_main]

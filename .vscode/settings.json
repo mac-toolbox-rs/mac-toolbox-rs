@@ -16,16 +16,16 @@
         "RUSTC": "/Users/kirk/repos/classic-mac/projects/rust-lang-rust/build/host/stage1/bin/rustc"
     },
     // Analyse the code as built for PowerPC. For the 68k or A/UX view, put
-    // "m68k-unknown-macosclassic" or "m68k-unknown-aux" here and in the check
+    // "m68k-apple-macos" or "m68k-apple-aux" here and in the check
     // command below, then restart the server.
-    "rust-analyzer.cargo.target": "powerpc-unknown-macos9",
+    "rust-analyzer.cargo.target": "powerpc-apple-macos9",
     "rust-analyzer.cargo.features": ["panic_alert", "utf8", "alloc"],
     "rust-analyzer.procMacro.enable": true,
     // Check on save: the Mac crates and their examples. (macpak and the macro
     // crates are host programs; `just check` covers everything.)
     "rust-analyzer.check.overrideCommand": [
         "cargo", "check", "--message-format=json",
-        "--target", "powerpc-unknown-macos9",
+        "--target", "powerpc-apple-macos9",
         "-p", "mac-toolbox-base", "-p", "mac-toolbox-core", "-p", "mac-toolbox-app",
         "--lib", "--examples",
         "--features", "mac-toolbox-core/panic_alert,mac-toolbox-core/utf8,mac-toolbox-core/alloc"

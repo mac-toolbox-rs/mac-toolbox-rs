@@ -4,9 +4,9 @@ Safe Rust bindings and an application framework for the classic Macintosh Toolbo
 
 | Target | Runs on | Output |
 |---|---|---|
-| `powerpc-unknown-macos9` | System 7.1.2 to Mac OS 9, PowerPC | A PEF application |
-| `m68k-unknown-macosclassic` | System 3 and later, 68000 and up | An application with one `CODE` resource |
-| `m68k-unknown-aux` | A/UX 3 | A UNIX program that is also a Toolbox application |
+| `powerpc-apple-macos9` | System 7.1.2 to Mac OS 9, PowerPC | A PEF application |
+| `m68k-apple-macos` | System 3 and later, 68000 and up | An application with one `CODE` resource |
+| `m68k-apple-aux` | A/UX 3 | A UNIX program that is also a Toolbox application |
 
 Applications written on the framework need no `unsafe`: every example starts with `#![forbid(unsafe_code)]`.
 
@@ -37,7 +37,7 @@ the linkers, C library and start code inside it) needs none of the folders below
 rustup toolchain link classic-mac /path/to/the/toolchain
 cargo new myapp && cd myapp
 cargo add --git https://github.com/kirkbrauer/mac-toolbox-rs mac-toolbox-app mac-toolbox-core mac-toolbox-macros mac-toolbox-rsrc
-cargo +classic-mac build --release --target powerpc-unknown-macos9      # or m68k-unknown-macosclassic
+cargo +classic-mac build --release --target powerpc-apple-macos9      # or m68k-apple-macos
 ```
 
 That is a `#![no_std]` program with `#[mac_main]` (see "An application" below). For one that
@@ -80,13 +80,13 @@ LIBRARY_PATH=/opt/homebrew/lib ./x build --stage 1 library src/tools/rustdoc pro
 rustc = "/path/to/rust-lang-rust/build/host/stage1/bin/rustc"
 rustdoc = "/path/to/rust-lang-rust/build/host/stage1/bin/rustdoc"
 
-[target.powerpc-unknown-macos9]
+[target.powerpc-apple-macos9]
 linker = "/path/to/mac-toolbox-rs/tools/mac-link-ppc"
 
-[target.m68k-unknown-macosclassic]
+[target.m68k-apple-macos]
 linker = "/path/to/mac-toolbox-rs/tools/mac-link-68k"
 
-[target.m68k-unknown-aux]
+[target.m68k-apple-aux]
 linker = "/path/to/mac-toolbox-rs/tools/mac-link-aux"
 ```
 
@@ -112,7 +112,7 @@ just check-resources                     # check the built resource forks with A
 Plain cargo works too:
 
 ```bash
-cargo build -p mac-toolbox-app --example toolbox_demo --release --target m68k-unknown-macosclassic
+cargo build -p mac-toolbox-app --example toolbox_demo --release --target m68k-apple-macos
 ```
 
 A build writes `target/<target>/release/examples/<name>` (a Mac file with both forks; copy it with `ditto`) and `<name>.bin` (the same as MacBinary, for `hcopy -m` and emulators). The linker step adds the resource fork; there is no separate step. After rebuilding the compiler, run `cargo clean`.

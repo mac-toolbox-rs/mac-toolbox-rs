@@ -4,7 +4,7 @@
 //!   cargo macpak build [cargo build options]
 //!
 //! This wraps `cargo build` and automatically:
-//! 1. Sets the target to powerpc-unknown-macos9
+//! 1. Sets the target to powerpc-apple-macos9
 //! 2. Parses build output to find compiled binaries
 //! 3. Applies resource forks to each binary that has none
 //!
@@ -60,7 +60,7 @@ fn print_usage() {
     eprintln!("Usage: cargo macpak build [cargo build options]");
     eprintln!();
     eprintln!("This command wraps 'cargo build' and automatically:");
-    eprintln!("  - Sets target to powerpc-unknown-macos9");
+    eprintln!("  - Sets target to powerpc-apple-macos9");
     eprintln!("  - Applies resource forks to compiled binaries");
     eprintln!();
     eprintln!("Examples:");
@@ -76,7 +76,7 @@ fn run_build(args: &[&str]) -> Result<(), Box<dyn std::error::Error>> {
     // Add target if not specified
     if !args.iter().any(|a| a.starts_with("--target") || *a == "-target") {
         cargo_args.push("--target");
-        cargo_args.push("powerpc-unknown-macos9");
+        cargo_args.push("powerpc-apple-macos9");
     }
 
     // Add message format for JSON output

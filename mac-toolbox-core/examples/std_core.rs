@@ -11,7 +11,7 @@
 //! On a Mac without the Thread Manager it says so and still quits.
 //!
 //! Build: cargo build -p mac-toolbox-core --features std --example std_core --release
-//!        --target powerpc-unknown-macos9 -Zbuild-std=std,panic_abort
+//!        --target powerpc-apple-macos9 -Zbuild-std=std,panic_abort
 #![forbid(unsafe_code)]
 
 use std::fmt::Write as _;

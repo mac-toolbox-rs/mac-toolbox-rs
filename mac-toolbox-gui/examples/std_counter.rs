@@ -5,7 +5,7 @@
 //! the console.
 //!
 //! Build: cargo build -p mac-toolbox-gui --features std --example std_counter --release
-//!        --target powerpc-unknown-macos9 -Zbuild-std=std,panic_abort
+//!        --target powerpc-apple-macos9 -Zbuild-std=std,panic_abort
 #![forbid(unsafe_code)]
 
 use mac_toolbox_gui::*;

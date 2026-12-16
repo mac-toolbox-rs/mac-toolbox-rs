@@ -82,7 +82,7 @@ fn print_usage(program: &str) {
     eprintln!("  --help, -h             Show this help");
     eprintln!();
     eprintln!("Example:");
-    eprintln!("  {} target/powerpc-unknown-macos9/release/myapp", program);
+    eprintln!("  {} target/powerpc-apple-macos9/release/myapp", program);
 }
 
 fn package_binary(

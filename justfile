@@ -33,9 +33,9 @@ rust_root := env_var_or_default("RUST_ROOT", projects + "/rust-lang-rust")
 shared_dir := env_var_or_default("SHARED_DIR", projects + "/llvm-classic-mac/shared")
 
 # The two targets
-ppc := "powerpc-unknown-macos9"
-m68k := "m68k-unknown-macosclassic"
-aux := "m68k-unknown-aux"
+ppc := "powerpc-apple-macos9"
+m68k := "m68k-apple-macos"
+aux := "m68k-apple-aux"
 
 # Build everything from scratch
 build-all:
@@ -98,7 +98,7 @@ build-app-example name features="": (_build "mac-toolbox-app" name ppc features 
 build-app-example-68k name features="": (_build "mac-toolbox-app" name m68k features "fat")
 
 # Build a core example as a Toolbox program for A/UX. It writes NAME and %NAME
-# (the resources) to target/m68k-unknown-aux/release/examples/: copy both.
+# (the resources) to target/m68k-apple-aux/release/examples/: copy both.
 build-example-aux name features="": (_build "mac-toolbox-core" name aux features "fat")
 
 # Build an app framework example for A/UX

@@ -2,9 +2,9 @@
 //!
 //! The same source builds for both classic Mac OS targets:
 //!
-//! - `powerpc-unknown-macos9`: a PEF application; Toolbox calls are imports
+//! - `powerpc-apple-macos9`: a PEF application; Toolbox calls are imports
 //!   from InterfaceLib.
-//! - `m68k-unknown-macosclassic`: a CODE resource; Toolbox calls are A-line
+//! - `m68k-apple-macos`: a CODE resource; Toolbox calls are A-line
 //!   traps. It runs on a Macintosh Plus as well as on a Quadra.
 //!
 //! It has a menu bar and an About dialog (resources made by the

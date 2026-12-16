@@ -6,9 +6,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 mac-toolbox-rs provides safe Rust bindings for Classic Mac OS development, for three targets from one source:
 
-- **PowerPC** (`powerpc-unknown-macos9`, System 7.1.2 to Mac OS 9): PEF applications; Toolbox calls are imports from InterfaceLib and the other shared libraries.
-- **68k** (`m68k-unknown-macosclassic`): an application with one CODE resource; Toolbox calls are A-line traps made with inline assembly. The framework runs on a Macintosh Plus with System 3 as well as on later Macs.
-- **A/UX** (`m68k-unknown-aux`): a UNIX program that is also a Toolbox application. The same 68k bindings; see "A/UX" below.
+- **PowerPC** (`powerpc-apple-macos9`, System 7.1.2 to Mac OS 9): PEF applications; Toolbox calls are imports from InterfaceLib and the other shared libraries.
+- **68k** (`m68k-apple-macos`): an application with one CODE resource; Toolbox calls are A-line traps made with inline assembly. The framework runs on a Macintosh Plus with System 3 as well as on later Macs.
+- **A/UX** (`m68k-apple-aux`): a UNIX program that is also a Toolbox application. The same 68k bindings; see "A/UX" below.
 
 The compiler is upstream Rust with a small patch, built against clang-retro's LLVM. The bindings and the linkers come from the clang-retro Mac SDK.
 
@@ -48,7 +48,7 @@ just check
 just regenerate-bindings
 ```
 
-Plain cargo works too: `cargo build -p mac-toolbox-app --example toolbox_demo --release --target m68k-unknown-macosclassic`.
+Plain cargo works too: `cargo build -p mac-toolbox-app --example toolbox_demo --release --target m68k-apple-macos`.
 
 ## Linking
 
@@ -70,7 +70,7 @@ A program built with `panic=unwind` (rustc then passes `-lunwind`; see "Rust's s
 just build-example-verbose <name>
 
 # Force a re-link (cargo does not re-link unchanged binaries)
-rm target/powerpc-unknown-macos9/release/examples/<name>*
+rm target/powerpc-apple-macos9/release/examples/<name>*
 ```
 
 Options go through rustc as `-C link-arg=--mac-name=...`, `--mac-creator=CCCC`, `--mac-type=TTTT`, `--mac-size=KB` (the `SIZE` resource's preferred partition), `--mac-min-size=KB` (its minimum; default `--mac-size`), `--mac-stack=BYTES` (the main thread's stack, with a `K` or `M` suffix allowed, at least 16 KiB; made by the C library's start-up, so std programs only on 68k, any program on PowerPC through the `cfrg`) and `--mac-stack-paint` (the C library paints the stacks, for `__mac_stack_peak`). `MAC_SIZE`, `MAC_MIN_SIZE`, `MAC_STACK` and `MAC_STACK_PAINT=1` in the environment do the same for every program of one build; there `MAC_STACK` and `MAC_STACK_PAINT` are left out with a warning for programs they cannot apply to (A/UX, 68k without std), where the link-arg forms stop the link. The SDK linker stops when the values cannot work: a minimum partition that cannot hold the program (on PowerPC its data section: the code is loaded outside the partition), the stack and 32 KiB of heap. Without `--mac-stack` a std program's main stack is 64 KiB, less in a small partition. `tools/mac_link.py`'s docstring has the details.
@@ -123,7 +123,7 @@ Sibling folders under `/Users/kirk/repos/classic-mac/projects/`:
 - **rustc:** `rust-lang-rust/build/host/stage1/bin/rustc`: upstream Rust plus our patch (the branch `main` of github.com/kirkbrauer/rust-classic-mac, the remote `fork`; upstream is `origin`; the classic Mac OS std port, unwinding included, is on the local branch `std-macosclassic`, checked out and not yet merged, as is this repository's matching work), which adds the three targets and `extern "pascal"`; its standard library for A/UX builds against `libc-classic-mac-aux` (the branch `aux` of github.com/kirkbrauer/libc-classic-mac-aux). `core` and `alloc` are built for all three; `std` cargo builds with the program (`-Zbuild-std`): for A/UX over A/UX's C library, for the two classic Mac OS targets over the SDK's C library (see "Rust's standard library"). After rebuilding the compiler run `cargo clean` here: cargo does not notice that a compiler with the same version has changed. `rustdoc` beside it is for doctests on the host (`cargo test -p <crate> --target aarch64-apple-darwin`). Build everything together, `./x build --stage 1 library src/tools/rustdoc proc-macro-srv-cli` with `LIBRARY_PATH=/opt/homebrew/lib`: `x` rebuilds the sysroot for what it is asked for, so building one alone removes the others (the Mac targets' `core`, `rustdoc`, or rust-analyzer's proc-macro server in `stage1/libexec`).
 - **LLVM:** `clang-retro-llvm/build` (clang-retro's fork). rustc is built against it; its `clang` assembles the 68k start code and compiles the 68k glue, two of the SDK's C sources included (`mac-toolbox-sys/build.rs`; `MAC_CLANG` and `MAC_SDK` override the paths).
 - **SDK:** `clang-retro-mac-sdk`: `defs/*.yaml` (the API definitions the bindings are generated from), `tools/link/` (the linkers and `imports.json`, the list of what each shared library exports), and the simulators `tools/simppc.py` and `tools/sim68k.py`.
-- **Targets:** `powerpc-unknown-macos9`, `m68k-unknown-macosclassic` (the name is provisional) and `m68k-unknown-aux`.
+- **Targets:** `powerpc-apple-macos9`, `m68k-apple-macos` (the name is provisional) and `m68k-apple-aux`.
 
 The earlier toolchain (`rust-classic-mac`, `llvm-classic-mac` with `ld.lld -flavor pef`, bindgen over Apple's headers) is no longer used by this project.
 
@@ -133,7 +133,7 @@ The earlier toolchain (`rust-classic-mac`, `llvm-classic-mac` with `ld.lld -flav
 
 - **Compiler and library sources:** `cargo.sysroot` is `rust-lang-rust/build/host/stage1`. rust-analyzer finds its proc-macro server there (`libexec/rust-analyzer-proc-macro-srv`, built by the command above). It has to come from this compiler: the server of a released toolchain cannot load macros that this compiler built, and without one every `p!`, `#[mac_main]` and resource macro is an unresolved-macro error.
 - **cargo:** `cargo.extraEnv` sets `RUSTUP_TOOLCHAIN` to `rust-lang-rust/build/host/stage0` (the cargo the compiler was built with) and `RUSTC` to the stage 1 compiler. Left alone, rust-analyzer sets `RUSTUP_TOOLCHAIN` to the sysroot folder, which has no cargo, and rustup then runs the cargo of whichever nightly is installed. `RUSTC` is needed because rust-analyzer also runs cargo in the library sources, where `.cargo/config.toml` does not apply.
-- **Target:** `cargo.target` is `powerpc-unknown-macos9`, so 68k-only code (`#[cfg(target_arch = "m68k")]`) is shown as inactive. For the 68k or A/UX view, change the target there and in `check.overrideCommand`.
+- **Target:** `cargo.target` is `powerpc-apple-macos9`, so 68k-only code (`#[cfg(target_arch = "m68k")]`) is shown as inactive. For the 68k or A/UX view, change the target there and in `check.overrideCommand`.
 - **Check on save** runs `cargo check` on `mac-toolbox-base`, `mac-toolbox-core` and `mac-toolbox-app` (library and examples) for that target.
 
 ## Bindings (mac-toolbox-sys)
@@ -172,7 +172,7 @@ Things to know:
 
 ## A/UX
 
-A/UX runs Macintosh applications as UNIX processes, and a UNIX program may call the Toolbox. The target `m68k-unknown-aux` (`target_os = "aux"`) compiles the same 68k code as the classic target, so the trap bindings, the glue and the resource macros are used as they are. What differs is in four places, each under `#[cfg(target_os = "aux")]`:
+A/UX runs Macintosh applications as UNIX processes, and a UNIX program may call the Toolbox. The target `m68k-apple-aux` (`target_os = "aux"`) compiles the same 68k code as the classic target, so the trap bindings, the glue and the resource macros are used as they are. What differs is in four places, each under `#[cfg(target_os = "aux")]`:
 
 - **Linking:** `tools/mac-link-aux` (`mac_link.py aux`) runs `aux-link.py --mac` from `../toolchain-classic-mac-aux/` (`AUX_TOOLS` names another folder; github.com/kirkbrauer/toolchain-classic-mac-aux), which links with A/UX's start-up code `maccrt0.o` and its shared Toolbox and C libraries. The resources go to a second file, `%<name>`, beside the program (AppleDouble): copy both to A/UX. A `SIZE` resource is added when the program defines none (`--mac-size=KB`, default 512). `MAC_LINK_MAP=<file>` writes the link map.
 - **A5:** every Toolbox trap needs A5 to be the Mac's `CurrentA5`, and a UNIX process does not start that way. `processes::enter()` loads it; `#[mac_main]` calls that first thing. The compiler never uses A5 on this target, so it stays.
@@ -321,12 +321,12 @@ fn main() { ... }
 
 ```bash
 # The SDK's simulators: quick, but they fake only some Toolbox calls
-python3 ../clang-retro-mac-sdk/tools/simppc.py target/powerpc-unknown-macos9/release/examples/<name>.bin
-python3 ../clang-retro-mac-sdk/tools/sim68k.py target/m68k-unknown-macosclassic/release/examples/<name>.bin
+python3 ../clang-retro-mac-sdk/tools/simppc.py target/powerpc-apple-macos9/release/examples/<name>.bin
+python3 ../clang-retro-mac-sdk/tools/sim68k.py target/m68k-apple-macos/release/examples/<name>.bin
 
 # A Macintosh Plus with System 3.0 in Snow (needs the snow_harness Python module)
 python3 tools/run-on-plus.py ../snow-harness/fixtures/private/mac-plus-system3.json \
-    /Users/kirk/repos/classic-mac target/m68k-unknown-macosclassic/release/examples/toolbox_demo.bin out/
+    /Users/kirk/repos/classic-mac target/m68k-apple-macos/release/examples/toolbox_demo.bin out/
 ```
 
 For Mac OS 9 in QEMU, copy the `.bin` files to an HFS image with `hcopy -m` and attach it as a CD. The `mac-toolbox-gui` examples were run on the Plus with scripts of clicks and keys through `snow_harness` directly (see that section). What has been run this way: `toolbox_demo` and `resource_check` on Mac OS 9.2 (both CPUs), on the Plus and on A/UX, and `net_check` on Mac OS 9.2 (both CPUs; 68k code runs there in the system's 68k emulator). Screenshots are not kept in the repository. QEMU's `system_reset` does not revive a guest that has stopped: quit QEMU and start it again.

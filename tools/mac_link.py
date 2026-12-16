@@ -4,9 +4,9 @@
 rustc calls this as it would call `ld` (see `.cargo/config.toml`). It links
 with the clang-retro Mac SDK's linkers:
 
-    powerpc-unknown-macos9      peflink.py   XCOFF objects to a PEF application
-    m68k-unknown-macosclassic   codelink.py  ELF objects to a CODE resource
-    m68k-unknown-aux            aux-link.py  ELF objects to an A/UX program that
+    powerpc-apple-macos9      peflink.py   XCOFF objects to a PEF application
+    m68k-apple-macos   codelink.py  ELF objects to a CODE resource
+    m68k-apple-aux            aux-link.py  ELF objects to an A/UX program that
                                              uses the Toolbox (see "A/UX" below)
 
 and adds the resources that the `mac-toolbox-rsrc` macros defined. Each one
@@ -536,8 +536,8 @@ def main():
     # last, the folder beside the one this script is bundled in.
     support = None
     rustlib = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
-    triple = {"ppc": "powerpc-unknown-macos9",
-              "68k": "m68k-unknown-macosclassic"}.get(cpu)
+    triple = {"ppc": "powerpc-apple-macos9",
+              "68k": "m68k-apple-macos"}.get(cpu)
     candidates = [os.path.basename(d) == "self-contained" and d or
                   os.path.join(d, "self-contained") for d in search]
     candidates += [os.path.join(os.path.dirname(p), "self-contained")
