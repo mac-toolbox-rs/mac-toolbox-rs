@@ -95,6 +95,8 @@ Where the tools are (environment variables, with these defaults):
                 has not. MAC_CLIB_ANY=1 links with it anyway.
     MAC_LIBC_CONSOLE=file   leave the console window (libmacconsole.a) out
                 of a std program: its output goes to a file instead
+    MAC_PEF_LD=PATH   link PowerPC programs with lld's PEF linker (pef-ld of
+                clang-retro-llvm) in place of peflink.py
     MAC_LINK_VERBOSE=1   print rustc's arguments and the linker's command line
 """
 import os
@@ -541,8 +543,12 @@ def main():
             return
         name = opts.get("name") or os.path.basename(plain)
         linked = os.path.join(tmp, "linked.bin")
-        cmd = [sys.executable, "-I", os.path.join(LINK, CPUS[cpu]["linker"]),
-               "-o", linked, "--name", name,
+        cmd = [sys.executable, "-I", os.path.join(LINK, CPUS[cpu]["linker"])]
+        if cpu == "ppc" and os.environ.get("MAC_PEF_LD"):
+            # lld's PEF linker, which takes peflink.py's command line.
+            cmd = [os.environ["MAC_PEF_LD"], "--verbose",
+                   "--imports", os.path.join(LINK, "imports.json")]
+        cmd += ["-o", linked, "--name", name,
                "--creator", opts.get("creator", "????"),
                "--type", opts.get("type", "APPL")]
         cmd += memory
