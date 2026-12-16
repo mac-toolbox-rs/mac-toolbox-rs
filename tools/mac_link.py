@@ -35,6 +35,15 @@ Options, each given to rustc as `-C link-arg=...`:
     --mac-type=TTTT      its file type (default APPL)
     --mac-size=KB        its memory partition in KiB (default: the SDK linker's)
 
+std. On classic Mac OS std is built over the clang-retro Mac SDK's C library
+(picolibc and the SDK's Mac layer), as on a UNIX. When the standard library is
+among the inputs (an rlib named libstd-*), the program is linked as the SDK
+links a C program: the C library's start-up (start.S assembled with
+-DMAC_LIBC on 68k, the entry point __crt_main on PowerPC), which calls main,
+and after everything rustc gives, libmacconsole.a, libmacos.a, libc.a and
+libmacrt.a from MAC_CLIB/m68k or MAC_CLIB/ppc. A program without std links as
+before, with none of them.
+
 A/UX. A Toolbox program for A/UX is a UNIX executable (COFF) that A/UX runs in
 its Macintosh environment. `aux-link.py --mac`, from the project
 toolchain-classic-mac-aux, links it with A/UX's own start-up code and Toolbox library.
@@ -50,6 +59,16 @@ Where the tools are (environment variables, with these defaults):
                                                     SDK's start code)
     AUX_TOOLS   ../toolchain-classic-mac-aux   (A/UX only:
                 aux-link.py, appledouble.py and the A/UX sysroot)
+    MAC_CLIB    ../toolchain-macos9/test-programs/rust-std/clib/gc   (programs
+                that use std only: the SDK's C library, built by build.sh
+                there; gc is the variant whose unused functions the linker
+                drops, .../clib the plain one). It must have that folder's
+                patches 0002 (no Gestalt before System 6.0.4) and 0003 (threads:
+                1024 pthread keys, one per thread_local!, and a heap threads
+                can grow); the link stops when it
+                has not. MAC_CLIB_ANY=1 links with it anyway.
+    MAC_LIBC_CONSOLE=file   leave the console window (libmacconsole.a) out
+                of a std program: its output goes to a file instead
     MAC_LINK_VERBOSE=1   print rustc's arguments and the linker's command line
 """
 import os
@@ -65,6 +84,8 @@ SDK = os.environ.get("MAC_SDK", os.path.join(PROJECTS, "clang-retro-mac-sdk"))
 CLANG = os.environ.get("MAC_CLANG", os.path.join(
     PROJECTS, "clang-retro-llvm", "build", "bin", "clang"))
 LINK = os.path.join(SDK, "tools", "link")
+CLIB = os.environ.get("MAC_CLIB", os.path.join(
+    PROJECTS, "toolchain-macos9", "test-programs", "rust-std", "clib", "gc"))
 AUX_TOOLS = os.environ.get("AUX_TOOLS", os.path.join(
     PROJECTS, "toolchain-classic-mac-aux"))
 VERBOSE = bool(os.environ.get("MAC_LINK_VERBOSE"))
@@ -78,6 +99,32 @@ CPUS = {
 
 def fail(text):
     sys.exit(f"mac-link: error: {text}")
+
+
+def check_clib(libdir):
+    """Stops when the C library lacks a change std needs: the Gestalt guards
+    (without them a program that sleeps, yields or waits on a lock stops with
+    system error 12 on a System before 6.0.4) or the 1024 pthread keys
+    (without them a program aborts after about 56 thread_local! statics)."""
+    with open(os.path.join(libdir, "libmacos.a"), "rb") as f:
+        guards = b"__mac_fcb_info" in f.read()
+    header = os.path.join(libdir, "..", "include", "pthread.h")
+    if not os.path.exists(header):
+        header = os.path.join(libdir, "..", "..", "include", "pthread.h")
+    try:
+        with open(header) as f:
+            keys = re.search(r"#define PTHREAD_KEYS_MAX (\d+)", f.read())
+    except OSError:
+        keys = None
+    lacking = []
+    if not guards:
+        lacking.append("the old-systems guards (patch 0002)")
+    if not keys or int(keys.group(1)) < 1024:
+        lacking.append("the thread changes (patch 0003: 1024 pthread keys)")
+    if lacking:
+        fail(f"the C library in {libdir} lacks " + " and ".join(lacking) +
+             ": rebuild it with build.sh and the patches in its folder, set "
+             "MAC_CLIB to one that has them, or set MAC_CLIB_ANY=1")
 
 
 def is_object(blob, cpu):
@@ -359,6 +406,23 @@ def main():
     if unknown:
         fail("unknown option --mac-" + sorted(unknown)[0])
 
+    # A program that uses std runs over the C library, which owns start-up.
+    uses_libc = cpu != "aux" and any(
+        re.match(r"libstd-[0-9a-f]+\.rlib$", os.path.basename(p)) for p in inputs)
+    libs = []
+    if uses_libc:
+        libdir = os.path.join(CLIB, "m68k" if cpu == "68k" else "ppc")
+        names = ["libmacos.a", "libc.a", "libmacrt.a"]
+        if os.environ.get("MAC_LIBC_CONSOLE", "window") != "file":
+            names.insert(0, "libmacconsole.a")
+        libs = [os.path.join(libdir, n) for n in names]
+        missing = [p for p in libs if not os.path.exists(p)]
+        if missing:
+            fail(f"no {missing[0]}: build the C library with build.sh in "
+                 f"{CLIB}, or set MAC_CLIB")
+        if not os.environ.get("MAC_CLIB_ANY"):
+            check_clib(libdir)
+
     with tempfile.TemporaryDirectory(prefix="mac-link-") as tmp:
         files = []
         if cpu == "68k":
@@ -366,8 +430,10 @@ def main():
             start = os.path.join(tmp, "start.o")
             if not os.path.exists(CLANG):
                 fail(f"no clang at {CLANG} (set MAC_CLANG)")
-            r = subprocess.run([CLANG, f"--target={CPUS[cpu]['triple']}", "-c",
-                                os.path.join(LINK, "start.S"), "-o", start],
+            # With -DMAC_LIBC it calls the C library's __crt_main, not main.
+            r = subprocess.run([CLANG, f"--target={CPUS[cpu]['triple']}", "-c"] +
+                               (["-DMAC_LIBC"] if uses_libc else []) +
+                               [os.path.join(LINK, "start.S"), "-o", start],
                                capture_output=True, text=True)
             if r.returncode:
                 fail("assembling the SDK's start.S:\n" + r.stderr)
@@ -383,6 +449,8 @@ def main():
                 copy = objects_only(p, cpu, tmp, n, found)
                 if copy:
                     files.append(copy)
+        # The C library after everything rustc gives, in the SDK's order.
+        files += libs
 
         # cargo links to name-<hash> and then links that to name.
         plain = re.sub(r"-[0-9a-f]{16}$", "", output)
@@ -397,6 +465,8 @@ def main():
                "--type", opts.get("type", "APPL")]
         if "size" in opts:
             cmd += ["--size", opts["size"]]
+        if uses_libc and cpu == "ppc":
+            cmd += ["--entry", "__crt_main"]
         cmd += files
         if VERBOSE:
             print("mac-link:", " ".join(cmd), file=sys.stderr)
