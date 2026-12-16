@@ -50,6 +50,9 @@
 #![cfg_attr(any(target_arch = "m68k", target_arch = "powerpc"), no_std)]
 #![cfg_attr(any(target_arch = "m68k", target_arch = "powerpc"), feature(abi_pascal))]
 
+#[cfg(all(feature = "std", any(target_arch = "m68k", target_arch = "powerpc")))]
+extern crate std;
+
 /// What the macros' output calls. Not for programs to use by name.
 #[doc(hidden)]
 #[path = "runtime.rs"]
@@ -76,6 +79,7 @@ mac_toolbox_gui_macros::stock_resources!();
 ///
 /// On a Mac the entry point is `#[mac_main]` of `mac-toolbox-macros`, so the
 /// program's crate also depends on `mac-toolbox-core`.
+#[cfg(not(feature = "std"))]
 #[macro_export]
 macro_rules! run_dialog {
     ($dialog:expr) => {
@@ -91,11 +95,38 @@ macro_rules! run_dialog {
 ///
 /// On a Mac the entry point is `#[mac_main]` of `mac-toolbox-macros`, so the
 /// program's crate also depends on `mac-toolbox-core`.
+#[cfg(not(feature = "std"))]
 #[macro_export]
 macro_rules! run_app {
     ($app:ty) => {
         #[cfg(any(target_arch = "m68k", target_arch = "powerpc"))]
         #[$crate::__mac_main]
+        fn main() { $crate::__rt::run::<$app>() }
+        #[cfg(not(any(target_arch = "m68k", target_arch = "powerpc")))]
+        pub fn main() { $crate::__rt::run::<$app>() }
+    };
+}
+
+/// `run_dialog!` for a program that uses std (feature `std`).
+#[cfg(feature = "std")]
+#[macro_export]
+macro_rules! run_dialog {
+    ($dialog:expr) => {
+        #[cfg(any(target_arch = "m68k", target_arch = "powerpc"))]
+        #[$crate::__mac_main(std)]
+        fn main() { $crate::__rt::run_one_dialog(&mut $dialog) }
+        #[cfg(not(any(target_arch = "m68k", target_arch = "powerpc")))]
+        pub fn main() { $crate::__rt::run_one_dialog(&mut $dialog) }
+    };
+}
+
+/// `run_app!` for a program that uses std (feature `std`).
+#[cfg(feature = "std")]
+#[macro_export]
+macro_rules! run_app {
+    ($app:ty) => {
+        #[cfg(any(target_arch = "m68k", target_arch = "powerpc"))]
+        #[$crate::__mac_main(std)]
         fn main() { $crate::__rt::run::<$app>() }
         #[cfg(not(any(target_arch = "m68k", target_arch = "powerpc")))]
         pub fn main() { $crate::__rt::run::<$app>() }

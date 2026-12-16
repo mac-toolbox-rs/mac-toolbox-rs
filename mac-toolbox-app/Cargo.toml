@@ -16,6 +16,10 @@ utf8 = ["mac-toolbox-core/utf8"]
 alloc = ["mac-toolbox-core/alloc"]
 # Enable panic alert: display a stop alert with panic message before exiting
 panic_alert = ["mac-toolbox-core/panic_alert"]
+# The program also uses Rust's standard library: `#[mac_main(std)]` or a plain
+# `fn main`, built with -Zbuild-std. The event loop then lets std's threads
+# run while it waits for events and redraws the console window.
+std = ["mac-toolbox-core/std"]
 
 [dependencies]
 mac-toolbox-core = { path = "../mac-toolbox-core" }
@@ -31,3 +35,7 @@ name = "net_check"
 
 [[example]]
 name = "menu_bar"
+
+[[example]]
+name = "std_demo"
+required-features = ["std"]

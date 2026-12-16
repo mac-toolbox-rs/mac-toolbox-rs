@@ -1305,3 +1305,27 @@ unsafe fn wait_next_event_raw(
         sys::GetNextEvent(mask as i16, event.as_mut_ptr()) != 0
     }
 }
+
+/// Let the program's other threads run until each has waited once (feature
+/// `std`). std's threads are the Thread Manager's cooperative threads: they
+/// run only when the running thread waits, and `WaitNextEvent` does not let
+/// them. An event loop calls this before it asks for the next event, as the
+/// framework's do. Where there is no Thread Manager (before System 7, or a
+/// Macintosh Plus) it returns at once.
+#[cfg(feature = "std")]
+#[inline]
+pub fn yield_to_threads() {
+    std::thread::yield_now()
+}
+
+/// Post an application-defined event (`app1Evt`, `app2Evt` or `app3Evt` for
+/// `number` 1, 2 or 3) with `message`. It comes back from the event loop as
+/// `Event::Unknown { what: 11 + number, message }`, which lets code that has
+/// no event of its own (an idle handler, a timer) act where events are
+/// handled. False when `number` is not 1 to 3 or the event queue is full.
+pub fn post_app_event(number: u8, message: u32) -> bool {
+    if !(1..=3).contains(&number) {
+        return false;
+    }
+    unsafe { sys::PostEvent(11 + number as i16, message) == 0 }
+}

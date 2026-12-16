@@ -46,8 +46,10 @@ pub type StyleParameter = i16;
 
 // LLVM's 68k code generator calls `abort` where other CPUs have a trap
 // instruction (unreachable code, a failed bounds check with panic = "abort").
-// (A/UX has its own `abort`, in its C library.)
-#[cfg(all(target_arch = "m68k", not(target_os = "aux")))]
+// (A/UX has its own `abort`, in its C library. So has the SDK's C library,
+// which std brings (feature `std`): its `abort` leaves through `_exit`, which
+// closes the console, so that a panic message can be read before the end.)
+#[cfg(all(target_arch = "m68k", not(target_os = "aux"), not(feature = "std")))]
 #[no_mangle]
 pub extern "C" fn abort() -> ! {
     unsafe { ExitToShell() };
@@ -79,10 +81,11 @@ pub unsafe fn aux_enter_mac_environment() {
 
 /// Run what the C code in this crate's 68k glue registered with `atexit`
 /// (the Apple Shared Library Manager's cleanup, once Open Transport has been
-/// started). Call it before `ExitToShell`. Nothing to do on PowerPC.
+/// started). Call it before `ExitToShell`. Nothing to do on PowerPC, nor with
+/// the feature `std` on classic Mac OS, where the C library's `exit` runs them.
 #[inline]
 pub unsafe fn run_exit_functions() {
-    #[cfg(target_arch = "m68k")]
+    #[cfg(all(target_arch = "m68k", any(not(feature = "std"), target_os = "aux")))]
     {
         extern "C" {
             fn __mtb_run_atexit();

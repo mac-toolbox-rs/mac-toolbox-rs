@@ -126,6 +126,10 @@
 // Pascal convention.
 #![feature(abi_pascal)]
 
+// With the feature `std` the program uses Rust's standard library as well.
+#[cfg(feature = "std")]
+extern crate std;
+
 pub extern crate mac_toolbox_sys;
 
 // Re-export raw FFI bindings for advanced users
@@ -142,6 +146,10 @@ pub use mac_toolbox_base::{
 // MacRoman encoding support (behind utf8 feature)
 #[cfg(feature = "utf8")]
 pub use mac_toolbox_base::encoding;
+
+// Where `println!` goes in a program that uses std
+#[cfg(all(feature = "std", not(target_os = "aux")))]
+pub use mac_toolbox_base::console;
 
 // `hvec!`, exported at the base crate's root
 pub use mac_toolbox_base::hvec;

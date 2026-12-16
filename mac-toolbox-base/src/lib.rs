@@ -26,6 +26,11 @@
 
 #![no_std]
 
+// With the feature `std` the program also uses Rust's standard library (see
+// `console` and `processes::exit_to_shell`).
+#[cfg(feature = "std")]
+extern crate std;
+
 pub extern crate mac_toolbox_sys;
 
 // Raw FFI bindings, as `crate::sys` (and `mac_toolbox_base::sys`).
@@ -77,3 +82,7 @@ pub mod events;
 
 // Open Transport and MacTCP networking
 pub mod net;
+
+// Where `println!` goes (std only)
+#[cfg(all(feature = "std", not(target_os = "aux")))]
+pub mod console;

@@ -37,14 +37,23 @@ fn main() {
     // own C sources, unchanged: the Apple Shared Library Manager client
     // (aslm.c) and the Open Transport calls made through it (otnative.c).
     let libc = sdk.join("runtime/libc");
-    let sources = [
-        here.join("src/glue68k.c"),
-        here.join("src/glue68k_support.c"),
-        libc.join("aslm.c"),
-        libc.join("otnative.c"),
-    ];
+    // With std (feature `std`) on classic Mac OS the SDK's C library is
+    // linked too, and it has the last three itself: only the wrappers are
+    // built. (On A/UX std's C library is A/UX's own: nothing changes there.)
+    let std_libc = env::var_os("CARGO_FEATURE_STD").is_some()
+        && env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("aux");
+    let sources: &[PathBuf] = if std_libc {
+        &[here.join("src/glue68k.c")]
+    } else {
+        &[
+            here.join("src/glue68k.c"),
+            here.join("src/glue68k_support.c"),
+            libc.join("aslm.c"),
+            libc.join("otnative.c"),
+        ]
+    };
     let mut objects = Vec::new();
-    for source in &sources {
+    for source in sources {
         println!("cargo:rerun-if-changed={}", source.display());
         let obj = out.join(source.file_stem().unwrap()).with_extension("o");
         run(Command::new(&clang)

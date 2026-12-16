@@ -37,7 +37,8 @@ pub fn enter() {
 /// Terminate the application and return to the Finder.
 ///
 /// This function never returns. It first runs the hooks of [`at_exit`], the
-/// last registered first.
+/// last registered first. With the feature `std` it then calls
+/// `std::process::exit(0)`, which leaves through the C library.
 ///
 /// # Example
 ///
@@ -45,6 +46,7 @@ pub fn enter() {
 /// use mac_toolbox::exit_to_shell;
 /// exit_to_shell(); // Never returns
 /// ```
+#[allow(unreachable_code)]
 pub fn exit_to_shell() -> ! {
     unsafe {
         let hooks = &mut *(&raw mut EXIT_HOOKS);
@@ -55,16 +57,27 @@ pub fn exit_to_shell() -> ! {
             }
         }
         mac_toolbox_sys::run_exit_functions();
+        // With std the C library ends the program: `exit` flushes std's and
+        // the C library's buffers, runs what was registered with `atexit`
+        // and closes the console, whose window then does not wait for a key.
+        #[cfg(all(feature = "std", not(target_os = "aux")))]
+        {
+            crate::console::ending_cleanly();
+            std::process::exit(0)
+        }
         // A/UX: the program is a UNIX process. `exit` in its start-up code
-        // leaves the Macintosh environment and then the process.
-        #[cfg(target_os = "aux")]
+        // leaves the Macintosh environment and then the process. (With std
+        // that is the same `exit`, through std, which flushes its buffers.)
+        #[cfg(all(target_os = "aux", feature = "std"))]
+        std::process::exit(0);
+        #[cfg(all(target_os = "aux", not(feature = "std")))]
         {
             unsafe extern "C" {
                 fn exit(status: i32);
             }
             exit(0)
         }
-        #[cfg(not(target_os = "aux"))]
+        #[cfg(not(any(target_os = "aux", feature = "std")))]
         mac_toolbox_sys::ExitToShell()
     }
     // ExitToShell is declared as returning () in the bindings,

@@ -87,6 +87,8 @@
 //! - [`prelude`]: Convenient re-exports
 
 #![no_std]
+#[cfg(feature = "std")]
+extern crate std;
 
 // API modules
 pub mod builder;

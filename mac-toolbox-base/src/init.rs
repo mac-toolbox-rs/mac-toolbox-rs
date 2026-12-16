@@ -35,6 +35,42 @@
 use crate::quickdraw::{init_graf as qd_init_graf, qd_globals_mut_ptr};
 use crate::sys;
 
+// With std (feature `std`) a manager may be started from two places: the
+// console window that `println!` opens (`crate::console`) and the program's
+// own start-up. Each `init_*` then runs its call the first time only, so the
+// order is kept and nothing is started twice. Without std each call is made
+// every time, as before.
+const GRAF: u8 = 1;
+const FONTS: u8 = 2;
+const WINDOWS: u8 = 4;
+const MENUS: u8 = 8;
+const TE: u8 = 16;
+const DIALOGS: u8 = 32;
+
+#[cfg(feature = "std")]
+static STARTED: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+
+/// True when the manager `bit` is to be started now.
+#[cfg(feature = "std")]
+#[inline]
+fn once(bit: u8) -> bool {
+    use core::sync::atomic::Ordering::Relaxed;
+    STARTED.fetch_or(bit, Relaxed) & bit == 0
+}
+
+#[cfg(not(feature = "std"))]
+#[inline(always)]
+fn once(_bit: u8) -> bool {
+    true
+}
+
+/// Tells whether QuickDraw has been started through this module (always
+/// false without the feature `std`, which does not keep track).
+#[cfg(feature = "std")]
+pub fn quickdraw_started() -> bool {
+    STARTED.load(core::sync::atomic::Ordering::Relaxed) & GRAF != 0
+}
+
 /// Initialize QuickDraw (InitGraf).
 ///
 /// This must be called first before any other Toolbox manager.
@@ -42,7 +78,9 @@ use crate::sys;
 /// internal QDGlobals storage.
 #[inline]
 pub fn init_graf() {
-    unsafe { qd_init_graf(qd_globals_mut_ptr()) };
+    if once(GRAF) {
+        unsafe { qd_init_graf(qd_globals_mut_ptr()) };
+    }
 }
 
 /// Initialize the Font Manager (InitFonts).
@@ -50,7 +88,9 @@ pub fn init_graf() {
 /// Requires [`init_graf`] to have been called first.
 #[inline]
 pub fn init_fonts() {
-    unsafe { sys::InitFonts() };
+    if once(FONTS) {
+        unsafe { sys::InitFonts() };
+    }
 }
 
 /// Initialize the Window Manager (InitWindows).
@@ -58,7 +98,9 @@ pub fn init_fonts() {
 /// Requires [`init_fonts`] to have been called first.
 #[inline]
 pub fn init_windows() {
-    unsafe { sys::InitWindows() };
+    if once(WINDOWS) {
+        unsafe { sys::InitWindows() };
+    }
 }
 
 /// Initialize the Menu Manager (InitMenus).
@@ -66,7 +108,9 @@ pub fn init_windows() {
 /// Requires [`init_windows`] to have been called first.
 #[inline]
 pub fn init_menus() {
-    unsafe { sys::InitMenus() };
+    if once(MENUS) {
+        unsafe { sys::InitMenus() };
+    }
 }
 
 /// Initialize TextEdit (TEInit).
@@ -74,7 +118,9 @@ pub fn init_menus() {
 /// Requires [`init_menus`] to have been called first.
 #[inline]
 pub fn te_init() {
-    unsafe { sys::TEInit() };
+    if once(TE) {
+        unsafe { sys::TEInit() };
+    }
 }
 
 /// Initialize the Dialog Manager (InitDialogs).
@@ -82,7 +128,9 @@ pub fn te_init() {
 /// Requires [`te_init`] to have been called first.
 #[inline]
 pub fn init_dialogs() {
-    unsafe { sys::InitDialogs(None) };
+    if once(DIALOGS) {
+        unsafe { sys::InitDialogs(None) };
+    }
 }
 
 /// Initialize the cursor to the arrow (InitCursor).

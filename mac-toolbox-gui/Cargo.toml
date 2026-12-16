@@ -12,6 +12,10 @@ crate-type = ["rlib"]
 default = []
 # Enable panic alert: display a stop alert with panic message before exiting
 panic_alert = ["mac-toolbox-core/panic_alert"]
+# The program also uses Rust's standard library: `run_app!` and `run_dialog!`
+# write `#[mac_main(std)]`, and the event loop lets std's threads run and
+# redraws the console window (see mac-toolbox-base's `console`).
+std = ["mac-toolbox-core/std"]
 
 [dependencies]
 mac-toolbox-gui-macros = { path = "../mac-toolbox-gui-macros" }
@@ -33,3 +37,7 @@ name = "counter"
 
 [[example]]
 name = "salt_road"
+
+[[example]]
+name = "std_counter"
+required-features = ["std"]

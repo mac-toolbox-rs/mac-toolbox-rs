@@ -934,10 +934,16 @@ impl Window for &WindowHandle {
 /// Initialize the Window Manager.
 ///
 /// This must be called before creating any windows, typically after
-/// [`init_graf`](crate::quickdraw::init_graf).
+/// [`init_graf`](crate::quickdraw::init_graf). With the feature `std` it is
+/// [`crate::init::init_windows`], which starts the Window Manager once only.
 #[inline]
 pub fn init_windows() {
-    unsafe { sys::InitWindows() }
+    #[cfg(not(feature = "std"))]
+    unsafe {
+        sys::InitWindows()
+    }
+    #[cfg(feature = "std")]
+    crate::init::init_windows()
 }
 
 /// Get the frontmost window.

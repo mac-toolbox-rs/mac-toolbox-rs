@@ -345,3 +345,56 @@ pub fn show_panic_alert_with_message(
         crate::processes::exit_to_shell()
     }
 }
+
+/// With std (feature `std`): make a panic show the alert and end the program,
+/// in place of std's message on standard error. `#[mac_main(std)]` calls it
+/// when the program has the feature `panic_alert`; a plain `fn main` may call
+/// it itself. A panic in any thread shows the alert and ends the program.
+#[cfg(feature = "std")]
+pub fn install_alert_hook() {
+    std::panic::set_hook(std::boxed::Box::new(|info| {
+        let message = match info.payload().downcast_ref::<&str>() {
+            Some(text) => *text,
+            None => match info.payload().downcast_ref::<std::string::String>() {
+                Some(text) => text.as_str(),
+                None => "Box<dyn Any>",
+            },
+        };
+        match info.location() {
+            Some(loc) => show_alert_text(message, loc.file(), loc.line(), loc.column()),
+            None => show_alert_text(message, "<unknown>", 0, 0),
+        }
+    }));
+}
+
+/// The panic alert for std's panic hook: the Toolbox is started only as far
+/// as it is not yet (with std each manager is started once, see `init`).
+#[cfg(feature = "std")]
+fn show_alert_text(message: &str, file: &str, line: u32, col: u32) -> ! {
+    static EMPTY: [u8; 1] = [0];
+    crate::init::init_graf();
+    crate::init::init_fonts();
+    crate::init::init_windows();
+    crate::init::init_menus();
+    crate::init::te_init();
+    crate::init::init_dialogs();
+    let location = 1 + file.len().min(200) + 1 + count_digits(line) + 1 + count_digits(col);
+    let mut buf = Pstr255::new();
+    let _ = buf.write_str(message);
+    let room = Pstr255::MAX_LEN.saturating_sub(location);
+    if buf.len() > room {
+        buf.as_raw_buffer_mut()[0] = room as u8;
+    }
+    let _ = buf.write_str("\r");
+    let mut end = file.len().min(200);
+    while !file.is_char_boundary(end) {
+        end -= 1;
+    }
+    let _ = buf.write_str(&file[..end]);
+    let _ = write!(buf, ":{}:{}", line, col);
+    unsafe {
+        ParamText(buf.as_ptr(), EMPTY.as_ptr(), EMPTY.as_ptr(), EMPTY.as_ptr());
+        StopAlert(PANIC_ALERT_ID, core::ptr::null_mut());
+    }
+    crate::processes::exit_to_shell()
+}

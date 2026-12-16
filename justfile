@@ -9,6 +9,8 @@
 #   just build-gui-example NAME         # Build a mac-toolbox-gui example for PowerPC
 #   just build-gui-example-68k NAME     # The same for 68k
 #   just test-gui                       # Run the mac-toolbox-gui examples on this computer
+#   just build-std-example PKG NAME     # An example that uses std (std_demo, std_counter), PowerPC
+#   just build-std-example-68k PKG NAME # The same for 68k
 #   just release NAME                   # Build and deploy (PowerPC)
 #
 # A build writes two files to target/<target>/release/examples/:
@@ -95,6 +97,21 @@ build-gui-example name features="": (_build "mac-toolbox-gui" name ppc features 
 
 # Build a mac-toolbox-gui example for 68k
 build-gui-example-68k name features="": (_build "mac-toolbox-gui" name m68k features "fat")
+
+# Build an example that uses Rust's standard library (feature std): std is built with it
+# (-Zbuild-std) over the SDK's C library (MAC_CLIB, see tools/mac_link.py).
+# Usage: just build-std-example mac-toolbox-app std_demo
+#        just build-std-example mac-toolbox-gui std_counter
+build-std-example package name features="": (_build_std package name ppc features "off")
+build-std-example-68k package name features="": (_build_std package name m68k features "fat")
+
+_build_std package name target features lto:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    RUSTC_BOOTSTRAP=1 CARGO_PROFILE_RELEASE_LTO="{{lto}}" cargo build --package "{{package}}" --example "{{name}}" --release \
+        --target "{{target}}" --features "std{{ if features != "" { "," + features } else { "" } }}" \
+        -Zbuild-std=std,panic_abort -Zbuild-std-features=compiler-builtins-mem
+    echo "✓ Built target/{{target}}/release/examples/{{name}} and {{name}}.bin"
 
 # Build a mac-toolbox-gui example for A/UX
 build-gui-example-aux name features="": (_build "mac-toolbox-gui" name aux features "fat")

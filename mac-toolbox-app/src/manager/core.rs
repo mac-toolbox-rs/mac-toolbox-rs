@@ -4,7 +4,9 @@
 //! Toolbox subsystems.
 
 use super::traits::Manager;
-use mac_toolbox_core::quickdraw::{init_graf, qd_globals_mut_ptr, qd_rand_seed_ptr};
+#[cfg(not(feature = "std"))]
+use mac_toolbox_core::quickdraw::init_graf;
+use mac_toolbox_core::quickdraw::{qd_globals_mut_ptr, qd_rand_seed_ptr};
 use mac_toolbox_core::sys;
 
 // ============================================================================
@@ -25,7 +27,11 @@ impl Manager for QuickDraw {
     fn init() {
         // Safety: We've ensured single initialization via AppBuilder,
         // and qd_globals_mut_ptr() returns a pointer to static storage.
+        #[cfg(not(feature = "std"))]
         unsafe { init_graf(qd_globals_mut_ptr()) };
+        // With std the console window may have started it already.
+        #[cfg(feature = "std")]
+        mac_toolbox_core::init::init_graf();
     }
 }
 
@@ -43,7 +49,11 @@ impl Manager for FontManager {
     type Dependencies = (QuickDraw, ());
 
     fn init() {
+        #[cfg(not(feature = "std"))]
         unsafe { sys::InitFonts() };
+        // With std the console window may have started it already.
+        #[cfg(feature = "std")]
+        mac_toolbox_core::init::init_fonts();
     }
 }
 
@@ -61,7 +71,11 @@ impl Manager for WindowManager {
     type Dependencies = (FontManager, (QuickDraw, ()));
 
     fn init() {
+        #[cfg(not(feature = "std"))]
         unsafe { sys::InitWindows() };
+        // With std the console window may have started it already.
+        #[cfg(feature = "std")]
+        mac_toolbox_core::init::init_windows();
     }
 }
 
@@ -79,7 +93,11 @@ impl Manager for MenuManager {
     type Dependencies = (WindowManager, (FontManager, (QuickDraw, ())));
 
     fn init() {
+        #[cfg(not(feature = "std"))]
         unsafe { sys::InitMenus() };
+        // With std the console window may have started it already.
+        #[cfg(feature = "std")]
+        mac_toolbox_core::init::init_menus();
     }
 }
 
@@ -97,7 +115,11 @@ impl Manager for TextEdit {
     type Dependencies = (MenuManager, (WindowManager, (FontManager, (QuickDraw, ()))));
 
     fn init() {
+        #[cfg(not(feature = "std"))]
         unsafe { sys::TEInit() };
+        // With std the console window may have started it already.
+        #[cfg(feature = "std")]
+        mac_toolbox_core::init::te_init();
     }
 }
 
@@ -115,7 +137,11 @@ impl Manager for DialogManager {
     type Dependencies = (TextEdit, (MenuManager, (WindowManager, (FontManager, (QuickDraw, ())))));
 
     fn init() {
+        #[cfg(not(feature = "std"))]
         unsafe { sys::InitDialogs(None) };
+        // With std the console window may have started it already.
+        #[cfg(feature = "std")]
+        mac_toolbox_core::init::init_dialogs();
     }
 }
 

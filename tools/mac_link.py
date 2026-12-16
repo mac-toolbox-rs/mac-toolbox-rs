@@ -33,11 +33,37 @@ Options, each given to rustc as `-C link-arg=...`:
     --mac-name=NAME      the application's name (default: the output's name)
     --mac-creator=CCCC   its creator code (default ????)
     --mac-type=TTTT      its file type (default APPL)
-    --mac-size=KB        its memory partition in KiB (default: the SDK linker's)
+    --mac-size=KB        its memory partition in KiB, the SIZE resource's
+                         preferred size (default: the SDK linker's, 1024 on
+                         68k and 2048 on PowerPC)
+    --mac-min-size=KB    the SIZE resource's minimum size (default: --mac-size)
+    --mac-stack=BYTES    the main thread's stack (programs that use std, or
+                         another program linked with the C library; on
+                         PowerPC also any program, through the cfrg). The C
+                         library's start-up makes it; default 64 KiB
+                         (the C library's MAC_STACK_DEFAULT), less when the
+                         partition is small. At least 16384. A K or M
+                         suffix counts KiB or MiB (--mac-stack=256K).
+    --mac-stack-paint    fill the stacks with a pattern at their start, so
+                         that the C library's __mac_stack_peak measures them
+
+Each of these can also come from the environment, for every program cargo
+links: MAC_SIZE, MAC_MIN_SIZE, MAC_STACK and MAC_STACK_PAINT=1. They apply
+to one build (every program it links); an option on the link line wins over
+the environment. MAC_STACK and MAC_STACK_PAINT are left out, with a warning,
+for programs they cannot apply to (A/UX programs; 68k programs without std;
+MAC_STACK_PAINT for PowerPC programs without std); the link-arg forms stop
+the link there instead. The SDK linker stops with a message when the values
+cannot work: a stack under 16 KiB, a minimum above the preferred size, or a
+minimum partition that cannot hold the program, the stack and 32 KiB of
+heap (on PowerPC only the data section counts as the program: the Process
+Manager loads the code outside the partition).
 
 std. On classic Mac OS std is built over the clang-retro Mac SDK's C library
 (picolibc and the SDK's Mac layer), as on a UNIX. When the standard library is
-among the inputs (an rlib named libstd-*), the program is linked as the SDK
+among the inputs (an rlib named libstd-*, or, in a fat LTO build where std
+is inside the program's one object, std's start function in an object), the
+program is linked as the SDK
 links a C program: the C library's start-up (start.S assembled with
 -DMAC_LIBC on 68k, the entry point __crt_main on PowerPC), which calls main,
 and after everything rustc gives, libmacconsole.a, libmacos.a, libc.a and
@@ -125,6 +151,34 @@ def check_clib(libdir):
         fail(f"the C library in {libdir} lacks " + " and ".join(lacking) +
              ": rebuild it with build.sh and the patches in its folder, set "
              "MAC_CLIB to one that has them, or set MAC_CLIB_ANY=1")
+
+
+def memory_options(opts, cpu):
+    """The SDK linker's options for the partition and the stack, from the
+    --mac-size, --mac-min-size, --mac-stack and --mac-stack-paint options
+    (or their environment variables), checked for form; the linker checks
+    that they fit together."""
+    out = []
+    for key in ("size", "min-size"):
+        if key in opts:
+            v = opts[key].strip()
+            if not v.isdigit() or int(v) <= 0:
+                fail(f"--mac-{key}={opts[key]}: give a whole number of KiB")
+            out += [f"--{key}", str(int(v))]
+    if "stack" in opts:
+        v = opts["stack"].strip().upper()
+        scale = {"K": 1024, "M": 1024 * 1024}.get(v[-1:], 1)
+        digits = v[:-1] if scale > 1 else v
+        if not digits.isdigit():
+            fail(f"--mac-stack={opts['stack']}: give bytes, or KiB with K, "
+                 "or MiB with M")
+        out += ["--stack", str(int(digits) * scale)]
+    if opts.get("stack-paint", "0") not in ("0", ""):
+        out.append("--stack-paint")
+    if cpu == "aux" and (opts.get("stack") or opts.get("stack-paint")):
+        fail("--mac-stack and --mac-stack-paint are not for A/UX, whose "
+             "stack is UNIX's")
+    return out
 
 
 def is_object(blob, cpu):
@@ -342,7 +396,8 @@ def link_for_aux(output, plain, files, found, opts):
         # What A/UX's own Toolbox programs have: 32-bit clean, MultiFinder
         # aware, takes suspend and resume events.
         size = int(opts.get("size", 512)) * 1024
-        own[(b"SIZE", -1)] = (0, b"", struct.pack(">HII", 0x5880, size, size))
+        least = int(opts.get("min-size", size // 1024)) * 1024
+        own[(b"SIZE", -1)] = (0, b"", struct.pack(">HII", 0x5880, size, least))
     fork = write_fork([(t, i, a, n, b) for (t, i), (a, n, b) in own.items()])
 
     sys.path.insert(0, AUX_TOOLS)
@@ -386,6 +441,8 @@ def main():
         elif a.startswith("--mac-") and "=" in a:
             k, _, v = a[6:].partition("=")
             opts[k] = v
+        elif a == "--mac-stack-paint":
+            opts["stack-paint"] = "1"
         elif a in ("-L", "-l", "-e", "-m", "-z", "--entry"):
             i += 1                               # an option and its value
         elif cpu == "ppc" and a.endswith(".rustc_link_symbols.rcgu.o"):
@@ -402,13 +459,38 @@ def main():
         fail("no -o")
     if not inputs:
         fail("no input files")
-    unknown = set(opts) - {"name", "creator", "type", "size"}
+    unknown = set(opts) - {"name", "creator", "type", "size", "min-size",
+                           "stack", "stack-paint"}
     if unknown:
         fail("unknown option --mac-" + sorted(unknown)[0])
-
     # A program that uses std runs over the C library, which owns start-up.
+    # With fat LTO (the 68k default) std is inside the program's one object
+    # and no libstd rlib is passed: std's start function names it there.
+    # This decides the stack options below too.
     uses_libc = cpu != "aux" and any(
-        re.match(r"libstd-[0-9a-f]+\.rlib$", os.path.basename(p)) for p in inputs)
+        re.match(r"libstd-[0-9a-f]+\.rlib$", os.path.basename(p)) or
+        (p.endswith(".o") and b"3std2rt10lang_start" in open(p, "rb").read())
+        for p in inputs)
+    for key, env in (("size", "MAC_SIZE"), ("min-size", "MAC_MIN_SIZE"),
+                     ("stack", "MAC_STACK"), ("stack-paint", "MAC_STACK_PAINT")):
+        if key not in opts and os.environ.get(env):
+            # From the environment, a stack option that cannot apply to this
+            # program is left out with a warning, so that the variables can
+            # be set for a build of mixed programs: A/UX has UNIX's stack,
+            # and a 68k program without the C library has no start-up to
+            # make the stack (on PowerPC the cfrg makes it, but the paint is
+            # the C library's).
+            skip = key in ("stack", "stack-paint") and (
+                cpu == "aux" or (not uses_libc and (cpu == "68k" or key == "stack-paint")))
+            if skip:
+                print(f"mac-link: warning: {env} left out for "
+                      f"{os.path.basename(output or '?')}: "
+                      + ("A/UX programs have UNIX's stack" if cpu == "aux"
+                         else "the program does not use the C library"),
+                      file=sys.stderr)
+                continue
+            opts[key] = os.environ[env]
+    memory = memory_options(opts, cpu)
     libs = []
     if uses_libc:
         libdir = os.path.join(CLIB, "m68k" if cpu == "68k" else "ppc")
@@ -463,8 +545,7 @@ def main():
                "-o", linked, "--name", name,
                "--creator", opts.get("creator", "????"),
                "--type", opts.get("type", "APPL")]
-        if "size" in opts:
-            cmd += ["--size", opts["size"]]
+        cmd += memory
         if uses_libc and cpu == "ppc":
             cmd += ["--entry", "__crt_main"]
         cmd += files

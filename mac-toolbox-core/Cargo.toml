@@ -18,6 +18,10 @@ utf8 = ["mac-toolbox-base/utf8"]
 alloc = ["mac-toolbox-base/alloc"]
 # Enable panic alert: display a stop alert with panic message before exiting
 panic_alert = ["mac-toolbox-macros/panic_alert"]
+# The program also uses Rust's standard library (see mac-toolbox-base's
+# feature of the same name): `console`, a panic hook for the panic alert, and
+# Toolbox start-up that the console and the program can share.
+std = ["mac-toolbox-base/std"]
 
 [dependencies]
 mac-toolbox-base = { path = "../mac-toolbox-base" }
@@ -43,3 +47,7 @@ name = "handles"
 
 [[example]]
 name = "allocator"
+
+[[example]]
+name = "std_core"
+required-features = ["std"]

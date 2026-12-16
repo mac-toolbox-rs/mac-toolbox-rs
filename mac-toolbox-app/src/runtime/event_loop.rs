@@ -30,6 +30,10 @@ pub fn run_app<M: ManagerSet, A: Application<M>>(mut app: A, mut ctx: AppContext
     let mut raw_event = EventRecord::new();
 
     loop {
+        // std's threads are cooperative: they run only while this one waits,
+        // and WaitNextEvent does not let them.
+        #[cfg(feature = "std")]
+        mac_toolbox_core::events::yield_to_threads();
         wait_next_event(event_mask::EVERY_EVENT, &mut raw_event, 1);
 
         // Convert raw event to our extended Event enum
@@ -43,6 +47,12 @@ pub fn run_app<M: ManagerSet, A: Application<M>>(mut app: A, mut ctx: AppContext
             Event::Update(id) => {
                 // Automatically handle begin_update/end_update
                 id.begin_update();
+                // The console window (std) draws itself.
+                #[cfg(all(feature = "std", not(target_os = "aux")))]
+                if mac_toolbox_core::console::update(id) {
+                    id.end_update();
+                    continue;
+                }
                 let cmd = app.update(event, &mut ctx);
                 id.end_update();
                 cmd

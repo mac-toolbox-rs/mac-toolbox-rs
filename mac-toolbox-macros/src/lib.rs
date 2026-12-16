@@ -152,6 +152,11 @@ fn is_result_type(ret: &ReturnType) -> bool {
 ///
 /// - `#[mac_main]` - Default, no global allocator (use handle-based types)
 /// - `#[mac_main(with_alloc)]` - Enables global allocator for `alloc` crate types (`Vec`, `Box`, `String`)
+/// - `#[mac_main(std)]` - For a program that uses Rust's standard library (no `#![no_std]`,
+///   no `#![no_main]`; the framework crates with their feature `std`): an ordinary `fn main`
+///   that std's start-up calls, with no panic handler and no allocator (std has both). With
+///   the feature `panic_alert` it installs a panic hook that shows the alert. Returning from
+///   `main` ends the program through `exit_to_shell`, as without std.
 ///
 /// # Example (default - handle-based types)
 ///
@@ -237,16 +242,35 @@ pub fn mac_main(attr: TokenStream, input: TokenStream) -> TokenStream {
     // Check if main returns Result
     let returns_result = is_result_type(ret_type);
 
-    // Parse attribute to check for with_alloc
-    let with_alloc = if attr.is_empty() {
-        false
+    // The attribute: `with_alloc`, `std`, or nothing.
+    let (with_alloc, with_std) = if attr.is_empty() {
+        (false, false)
     } else {
-        let meta = parse_macro_input!(attr as Meta);
-        match meta {
-            Meta::Path(path) => path.is_ident("with_alloc"),
-            _ => false,
+        let metas = parse_macro_input!(
+            attr with syn::punctuated::Punctuated::<Meta, syn::Token![,]>::parse_terminated
+        );
+        let mut flags = (false, false);
+        for meta in &metas {
+            match meta {
+                Meta::Path(path) if path.is_ident("with_alloc") => flags.0 = true,
+                Meta::Path(path) if path.is_ident("std") => flags.1 = true,
+                _ => {
+                    return syn::Error::new_spanned(meta, "expected `with_alloc` or `std`")
+                        .to_compile_error()
+                        .into()
+                }
+            }
         }
+        flags
     };
+    if with_alloc && with_std {
+        return syn::Error::new_spanned(
+            &item_fn.sig,
+            "`#[mac_main(std)]`: std has its global allocator (the C library's malloc); leave out `with_alloc`",
+        )
+        .to_compile_error()
+        .into();
+    }
 
     let allocator_code = if with_alloc {
         quote! {
@@ -444,6 +468,26 @@ pub fn mac_main(attr: TokenStream, input: TokenStream) -> TokenStream {
             ::mac_toolbox_core::processes::exit_to_shell()
         }
     };
+
+    // With std, the entry point is std's: the C library's start-up calls the
+    // `main` that rustc makes, which runs this ordinary `fn main` after std's
+    // own start-up. std has the panic handler and the global allocator; with
+    // the feature `panic_alert` a panic hook shows the alert instead of
+    // std's message.
+    if with_std {
+        let output = quote! {
+            fn main() {
+                #[cfg(feature = "panic_alert")]
+                ::mac_toolbox_core::panic::install_alert_hook();
+                ::mac_toolbox_core::processes::enter();
+                #main_call
+                ::mac_toolbox_core::processes::exit_to_shell()
+            }
+
+            #panic_resources
+        };
+        return TokenStream::from(output);
+    }
 
     // The program's entry point is `main`, as in C:
     // - PowerPC: the Code Fragment Manager calls it (peflink's default entry).

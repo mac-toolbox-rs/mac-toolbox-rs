@@ -379,6 +379,9 @@ pub fn next_event(sleep: i16) -> Event {
     unsafe {
         let wake = sys::TickCount().wrapping_add(sleep as u32);
         loop {
+            // With std: std's threads run while this one waits.
+            #[cfg(feature = "std")]
+            mac_toolbox_core::events::yield_to_threads();
             if has_wait_next_event() {
                 // Up to a quarter of a second for other programs, less if the timer is sooner.
                 let rest = if sleep != 0 { (wake.wrapping_sub(sys::TickCount()) as i32).clamp(0, 15) } else { 15 };
@@ -389,6 +392,18 @@ pub fn next_event(sleep: i16) -> Event {
             }
             let what = (*event).what;
             let character = (*event).message as u8;
+            // With std: the console window (println!) draws itself (not on
+            // A/UX, where standard output is the UNIX one).
+            #[cfg(all(feature = "std", not(target_os = "aux")))]
+            if what == UPDATE {
+                let window = mac_toolbox_core::windows::WindowId::from_ptr((*event).message as usize as sys::WindowPtr);
+                if mac_toolbox_core::console::is_console_window(window) {
+                    sys::BeginUpdate(window.as_ptr());
+                    mac_toolbox_core::console::update(window);
+                    sys::EndUpdate(window.as_ptr());
+                    continue;
+                }
+            }
             match what {
                 MOUSE_DOWN => {
                     let mut window = MaybeUninit::<sys::WindowPtr>::zeroed();

@@ -199,6 +199,11 @@ impl Default for QDGlobals {
 ///     // QuickDraw is now ready for use
 /// }
 /// ```
+///
+/// This is the raw call: it starts QuickDraw every time. With the feature
+/// `std`, where the console window may start QuickDraw first, start it
+/// through [`crate::init::init_graf`] (or `AppBuilder`, `MacApp`,
+/// mac-toolbox-gui), which uses the program's globals and calls this once.
 #[inline]
 pub unsafe fn init_graf(qd: *mut QDGlobals) {
     // InitGraf expects a pointer to thePort field.

@@ -20,6 +20,11 @@ alloc = []
 # shims (as in dlmalloc and hashbrown), and mac-toolbox-sys is built the same
 # way. A normal build ignores it.
 rustc-dep-of-std = ["dep:core", "dep:alloc", "mac-toolbox-sys/rustc-dep-of-std"]
+# The program uses Rust's standard library too (a plain `fn main`, built with
+# -Zbuild-std): the C library std runs on owns start-up, the heap and exit.
+# Adds `console` (where println! goes), makes the `init` calls start each
+# manager once, and `processes::exit_to_shell` ends through `std::process::exit`.
+std = ["mac-toolbox-sys/std"]
 
 [dependencies]
 mac-toolbox-sys = { path = "../mac-toolbox-sys" }

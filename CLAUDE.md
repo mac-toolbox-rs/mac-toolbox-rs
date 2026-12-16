@@ -59,6 +59,8 @@ rustc's linker for both targets is `tools/mac_link.py` (through `tools/mac-link-
 
 It then adds the resources the `mac-toolbox-rsrc` macros defined (see Resources below) and writes `<name>` (a Mac file with both forks) and `<name>.bin` (MacBinary).
 
+A program that uses std (a `libstd-*.rlib` among the inputs, or std's start function in the one object of an LTO build) is linked as the SDK links a C program: the C library's start-up (`start.S -DMAC_LIBC` on 68k, the entry point `__crt_main` on PowerPC) and, after rustc's inputs, `libmacconsole.a`, `libmacos.a`, `libc.a` and `libmacrt.a` from `MAC_CLIB` (default `../toolchain-macos9/test-programs/rust-std/clib/gc`). The framework's `std` feature defines the console functions itself, so `libmacconsole.a`'s window is not used by its programs.
+
 ```bash
 # Show rustc's linker arguments and the SDK linker's command line
 just build-example-verbose <name>
@@ -67,7 +69,7 @@ just build-example-verbose <name>
 rm target/powerpc-unknown-macos9/release/examples/<name>*
 ```
 
-Options go through rustc as `-C link-arg=--mac-name=...`, `--mac-creator=CCCC`, `--mac-type=TTTT`, `--mac-size=KB`.
+Options go through rustc as `-C link-arg=--mac-name=...`, `--mac-creator=CCCC`, `--mac-type=TTTT`, `--mac-size=KB` (the `SIZE` resource's preferred partition), `--mac-min-size=KB` (its minimum; default `--mac-size`), `--mac-stack=BYTES` (the main thread's stack, with a `K` or `M` suffix allowed, at least 16 KiB; made by the C library's start-up, so std programs only on 68k, any program on PowerPC through the `cfrg`) and `--mac-stack-paint` (the C library paints the stacks, for `__mac_stack_peak`). `MAC_SIZE`, `MAC_MIN_SIZE`, `MAC_STACK` and `MAC_STACK_PAINT=1` in the environment do the same for every program of one build; there `MAC_STACK` and `MAC_STACK_PAINT` are left out with a warning for programs they cannot apply to (A/UX, 68k without std), where the link-arg forms stop the link. The SDK linker stops when the values cannot work: a minimum partition that cannot hold the program (on PowerPC its data section: the code is loaded outside the partition), the stack and 32 KiB of heap. Without `--mac-stack` a std program's main stack is 64 KiB, less in a small partition. `tools/mac_link.py`'s docstring has the details.
 
 Things to know:
 
@@ -114,7 +116,7 @@ mac-toolbox-rs/
 
 Sibling folders under `/Users/kirk/repos/classic-mac/projects/`:
 
-- **rustc:** `rust-lang-rust/build/host/stage1/bin/rustc`: upstream Rust plus our patch, on the branch `main` of github.com/kirkbrauer/rust-classic-mac (the remote `fork`; upstream is `origin`), which adds the three targets and `extern "pascal"`; its standard library for A/UX builds against `libc-classic-mac-aux` (the branch `aux` of github.com/kirkbrauer/libc-classic-mac-aux). `core` and `alloc` are built for all three; there is no `std` for the two classic Mac OS targets, and for A/UX cargo builds it with the program (`-Zbuild-std`). After rebuilding the compiler run `cargo clean` here: cargo does not notice that a compiler with the same version has changed. `rustdoc` beside it is for doctests on the host (`cargo test -p <crate> --target aarch64-apple-darwin`). Build everything together, `./x build --stage 1 library src/tools/rustdoc proc-macro-srv-cli` with `LIBRARY_PATH=/opt/homebrew/lib`: `x` rebuilds the sysroot for what it is asked for, so building one alone removes the others (the Mac targets' `core`, `rustdoc`, or rust-analyzer's proc-macro server in `stage1/libexec`).
+- **rustc:** `rust-lang-rust/build/host/stage1/bin/rustc`: upstream Rust plus our patch, on the branch `main` of github.com/kirkbrauer/rust-classic-mac (the remote `fork`; upstream is `origin`), which adds the three targets and `extern "pascal"`; its standard library for A/UX builds against `libc-classic-mac-aux` (the branch `aux` of github.com/kirkbrauer/libc-classic-mac-aux). `core` and `alloc` are built for all three; `std` cargo builds with the program (`-Zbuild-std`): for A/UX over A/UX's C library, for the two classic Mac OS targets over the SDK's C library (see "Rust's standard library"). After rebuilding the compiler run `cargo clean` here: cargo does not notice that a compiler with the same version has changed. `rustdoc` beside it is for doctests on the host (`cargo test -p <crate> --target aarch64-apple-darwin`). Build everything together, `./x build --stage 1 library src/tools/rustdoc proc-macro-srv-cli` with `LIBRARY_PATH=/opt/homebrew/lib`: `x` rebuilds the sysroot for what it is asked for, so building one alone removes the others (the Mac targets' `core`, `rustdoc`, or rust-analyzer's proc-macro server in `stage1/libexec`).
 - **LLVM:** `clang-retro-llvm/build` (clang-retro's fork). rustc is built against it; its `clang` assembles the 68k start code and compiles the 68k glue, two of the SDK's C sources included (`mac-toolbox-sys/build.rs`; `MAC_CLANG` and `MAC_SDK` override the paths).
 - **SDK:** `clang-retro-mac-sdk`: `defs/*.yaml` (the API definitions the bindings are generated from), `tools/link/` (the linkers and `imports.json`, the list of what each shared library exports), and the simulators `tools/simppc.py` and `tools/sim68k.py`.
 - **Targets:** `powerpc-unknown-macos9`, `m68k-unknown-macosclassic` (the name is provisional) and `m68k-unknown-aux`.
@@ -177,6 +179,49 @@ A program that also wants Rust's standard library is an ordinary `fn main()` (no
 
 Tested on A/UX 3.1.1 (a Macintosh IIx in Snow): `toolbox_demo`, with its menus, About dialog, keys, a mouse click, the scroll bar and its action procedure (an `extern "pascal"` callback), and Command-Q; and `resource_check`. The other 16 examples build for A/UX but were not run there; networking was not tried (the Open Transport glue is linked).
 
+## Rust's standard library (feature `std`)
+
+A program for PowerPC or 68k may use std and the framework together. std runs over the clang-retro Mac SDK's C library (see "Linking"), which then owns start-up, the heap and exit; the framework's crates have a feature `std` (`mac-toolbox-sys`, `-base`, `-core`, `-app`, `-gui`; each turns on the one below) that fits them to it. `examples/std_demo.rs` (mac-toolbox-app), `examples/std_counter.rs` (mac-toolbox-gui) and `examples/std_core.rs` (mac-toolbox-core alone, with an event loop of its own) are the programs.
+
+```toml
+[dependencies]
+mac-toolbox-app = { path = "...", features = ["std"] }      # or mac-toolbox-core / mac-toolbox-gui
+mac-toolbox-core = { path = "..." }                          # #[mac_main(std)] writes paths into it
+[features]
+panic_alert = ["mac-toolbox-app/panic_alert"]                # optional: the alert for a panic
+[profile.release]
+panic = "abort"
+```
+
+```rust
+#![forbid(unsafe_code)]                 // no #![no_std], no #![no_main]
+use mac_toolbox_app::prelude::*;
+#[mac_main(std)]                        // or a plain `fn main()`
+fn main() {
+    mac_toolbox_core::console::set_output(console::Output::Window);   // the default; or File, Discard
+    AppBuilder::new().standard().run::<MyApp>();
+}
+```
+
+Build with `RUSTC_BOOTSTRAP=1 cargo build --release --target <triple> -Zbuild-std=std,panic_abort -Zbuild-std-features=compiler-builtins-mem` (`just build-std-example[-68k] PACKAGE NAME`); 68k with `CARGO_PROFILE_RELEASE_LTO=fat` as usual (`mac_link.py` finds std in the one LTO object by its start function). A new compiler, std or C library needs a fresh target folder: cargo does not notice either under `-Zbuild-std`.
+
+What changes with `std`:
+
+- **Start-up and exit.** The C library's start-up (`__crt_main`) calls std's `main`, which calls the program's. `#[mac_main(std)]` writes an ordinary `fn main` with no panic handler and no allocator (std has both; `with_alloc` with `std` is a compile error), installs the panic alert's hook when the program has `panic_alert`, and ends through `exit_to_shell`. `processes::exit_to_shell` (also `Command::Quit` and the panic alert) runs the `at_exit` hooks and then `std::process::exit(0)`: std's and the C library's buffers are flushed, `atexit` functions run, the console is closed, and `ExitToShell` comes last.
+- **Toolbox start-up.** `init::init_graf` and the other `init_*` calls (and `init::init_all`, `windows::init_windows`) start each manager the first time only, and the app framework's managers and `mac-toolbox-gui` go through them. `quickdraw::init_graf(ptr)` is the raw `InitGraf` and is not to be called in a std program. (`mac-toolbox-core/src/app.rs`, the typestate `MacApp`, is not compiled: `lib.rs` has no `mod app`.) The console window may start QuickDraw, the Font and the Window Manager before the program does (a `println!` before `AppBuilder`); either way there is one set of QuickDraw globals, the framework's, and the order stays InitGraf, InitFonts, InitWindows, InitMenus, TEInit, InitDialogs, InitCursor. Memory start-up is the C library's and comes before all of this: `__crt_main` sizes the main stack (`SetApplLimit`), grows the heap to its limit (`MaxApplZone`) and calls `MoreMasters` four times, before std's and the program's `main`; the framework calls none of them.
+- **`println!`** (`mac_toolbox_core::console`, the C library's `__mac_console_write/read/close`, defined in `mac-toolbox-base/src/console.rs`; the program's objects come before the C library on the link line, so the SDK's console window is not linked). The SDK's window started the Toolbox with globals of its own, drew into whatever port was current and was redrawn by nobody: tried with a first version of `std_demo`, the text landed on the Plus's menu bar and the Quadra 800 stopped with a bus error. `set_output` before the first output chooses: `Output::Window` (the default: a window at the bottom of the screen, a third of its height at most; the port is saved and restored around each write; the framework's event loops redraw it), `Output::File` ("NAME Output" in the program's folder, CR line ends, as the SDK's console file) or `Output::Discard`. Standard input is always at its end. The window waits for a key at the end ("[Finished: press a key or click]") only when the program ends some other way than `exit_to_shell` (std's own panic message, `abort`). It is an ordinary window to the program's event loop: a click in it reaches the program's mouse-down code (`std_demo` would drag it like its own; not tried).
+- **Threads.** `std::thread` threads are the Thread Manager's cooperative threads (none on a Plus: `thread::Builder::spawn` gives `WouldBlock`; `thread::spawn` panics). They run only when the running thread waits, and `WaitNextEvent` does not let them, so both event loops call `events::yield_to_threads()` before they ask for an event, as must a program's own loop (`std_core`). mac-toolbox-app's loop sleeps 1 tick in `WaitNextEvent`, so threads get about 60 turns a second; mac-toolbox-gui's sleeps up to 15 ticks when nothing is due, about 4 turns a second while the program is idle. A thread that computes without ever waiting (`sleep`, a lock, a channel's `recv`, I/O) holds the whole program up. Hand results to the event loop with a `std::sync::mpsc` channel and `try_recv` in `idle` (`std_demo`) or in `ui.every(n)` (`std_counter`), then invalidate the window.
+- **Quitting from an idle handler or a timer:** `events::post_app_event(1, message)` comes back as `Event::Unknown { what: 12, message }`, where the program can return `Command::Quit` as its menu does.
+- **Memory.** `Vec`, `Box`, `String` use std's allocator, the C library's `malloc` (`NewPtr` in the application heap; blocks of 64 KB and more from temporary memory when the heap is full). Handles (`Handle`, `HVec`) and `MacAllocator` (`Vec::new_in(MacAllocator)`) work as before, in the same heap. The partition and the main stack are link options (see "Linking"); the C library checks the stack at each `malloc`, thread yield and thread exit and stops the program with "stack overflow" when less than 8 KiB is left (cooperative: a recursion that neither allocates nor yields is not caught). `std_demo` linked with `MAC_SIZE=1024 MAC_MIN_SIZE=768 MAC_STACK=128K` is a row of the std port's `run-all.py` (`tbx-sized-*`).
+- **68k glue.** With `std`, `mac-toolbox-sys` builds only the generated wrappers: `aslm.c`, `otnative.c` and `atexit` come from the C library (`libmacos.a`, `libc.a`), so there is one Shared Library Manager client and the C library's `exit` runs its cleanup. `abort` is the C library's too (without `std` it is `mac-toolbox-sys`'s, a bare `ExitToShell`), so that a panic or `abort` closes the console through `_exit`. On A/UX the feature changes nothing in `mac-toolbox-sys`.
+- **No change without `std`:** `toolbox_demo` and `silly_balls`, both CPUs, built before and after these changes are identical apart from the MacBinary header's dates and CRC.
+
+Tested (`std_demo`, in the std port's runner `toolchain-macos9/test-programs/rust-std/run-std-test.py`, by its marker in RAM and by screenshots): Mac OS 9.2.1 in QEMU as PowerPC and as 68k (file on the runner's `std-test` volume, time, collections, a thread through a channel, a line from the runner's echo server over `std::net`), a Quadra 800 with 7.6.1 (the same without network: `NetworkDown`), a Macintosh Plus with System 3.0 (no threads, no network, both shown in the window); `File > Quit`'s code (from a timed quit) leaves to the Finder with no prompt on all three; `Output::File` read back from the Plus's floppy and the Quadra's disk; `Output::Discard`; the panic alert from std's hook; without `panic_alert`, std's panic message in the console window, which then waits with "[Finished: press a key or click]" (os9 both CPUs, q800, the Plus). `std_counter` (mac-toolbox-gui) and `std_core` (mac-toolbox-core alone, printing before `init_all`) on the same three machines.
+
+A/UX with `std` (where std is over A/UX's own C library and `println!` goes to the terminal; `console` is not there): all five crates check with `--features std`, and `std_counter` links. Run on A/UX 3.1.1 in Snow: `std_counter` opens its window, prints "no thread (Unsupported)" to the CommandShell and quits with Command-Q (status 0). It makes neither a thread nor a channel there: a `std::sync::mpsc` channel made and dropped in a Toolbox program on A/UX takes a bus error (two probes: with a channel, crash; with the same `println!` and `io::Error` but no channel, no crash; not investigated further, a matter for A/UX's std).
+
+Not done yet: the framework's networking (`net`, Open Transport and MacTCP) and `std::net` in one program (both would open Open Transport; on 68k they now share the C library's client, on PowerPC each calls `InitOpenTransport`; not tried); `std::sync::mpsc` on A/UX in a Toolbox program (a bus error, see above); modal dialog loops (`DialogManager::modal`, `run_dialog!`) neither yield to threads nor redraw the console; the panic alert's `ALRT` is at 0,0 before System 7 (as without std); a menu chosen with the mouse in the emulators (the runner cannot click; the timed quit runs the menu's code); clicks in the console window, which reach the program's own mouse-down code.
+
 ## Old 68k systems
 
 `mac_toolbox_core::compat` says whether the Mac has Color QuickDraw and `WaitNextEvent`. Window creation and the event loop fall back to `NewWindow` and `GetNextEvent` when it does not. Other calls are not checked: `Gestalt`, color drawing and anything newer than the machine will crash on a Macintosh Plus.
@@ -238,6 +283,7 @@ An application written on `mac-toolbox-core` and `mac-toolbox-app` should not ne
 - **Volumes:** `mac_toolbox_core::files::default_volume()` (`GetVInfo`), with `error::OsError` for calls that return an `OSErr`.
 - **Menus, dialogs, windows, icons:** `Menu::insert_as_popup()` and `item_count()`; `dialogs::DialogBox::from_resource(id)` for a dialog that stays until dropped; `windows.create_from_template(WINDOW_ID)` with a `WIND` resource's ID; `port.plot_icon(&rect, id)`.
 - **Allocators:** `mac_toolbox_core::alloc::MacAllocator` is always there and is an `Allocator` too: `Vec::new_in(MacAllocator)`.
+- **With std** (see "Rust's standard library"): `console::set_output` for where `println!` goes, `events::post_app_event` to reach `update` from `idle`, `events::yield_to_threads` for an event loop of the program's own.
 
 `mac-toolbox-app/examples/common/network_helpers.rs` is a module of helpers that no example includes yet (`#[path = "common/network_helpers.rs"] mod network_helpers;` would). It is in a subfolder because cargo takes every file directly in `examples/` for a program, and this one has no `main`.
 
