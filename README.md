@@ -16,6 +16,8 @@ Applications written on the framework need no `unsafe`: every example starts wit
 mac-toolbox-sys          Raw bindings, generated from the clang-retro Mac SDK's API definitions
 mac-toolbox-core         Safe types: handles, strings, windows, events, controls, resources, networking
 mac-toolbox-app          Application framework: managers, the event loop, the Application trait
+mac-toolbox-gui          GUI layer written as for egui: windows and menus become resources at compile time
+mac-toolbox-gui-macros   #[window], #[menu_bar] and p_rsrc!() behind it
 mac-toolbox-macros       #[mac_main], p!() and m!()
 mac-toolbox-rsrc         Resource definitions (menus, dialogs, alerts, windows, strings)
 mac-toolbox-rsrc-macros  The macros behind them; they encode each resource at compile time
@@ -70,6 +72,9 @@ just build-app-example toolbox_demo      # PowerPC
 just build-app-example-68k toolbox_demo  # 68k
 just build-app-example-aux toolbox_demo  # A/UX
 
+just build-gui-example-68k salt_road     # a mac-toolbox-gui example (also -example and -example-aux)
+just test-gui                            # run the mac-toolbox-gui examples on this computer
+
 just check                               # type-check every crate for all three targets
 just check-resources                     # check the built resource forks with Apple's Rez and DeRez
 ```
@@ -121,6 +126,36 @@ fn main() {
 ```
 
 `mac-toolbox-app/examples/` has complete programs: `trait_app` (the shape above, in full), `toolbox_demo` (menus, a dialog, a scroll bar, a volume lookup), `all_resources` and `resource_check` (every resource type), and `net_check` (Open Transport and MacTCP).
+
+## A window written as for egui
+
+`mac-toolbox-gui` is a second way to write an application, beside `mac-toolbox-app`. A window is a function that says what is in it and what a click does:
+
+```rust
+#![cfg_attr(any(target_arch = "m68k", target_arch = "powerpc"), no_std, no_main)]
+#![forbid(unsafe_code)]
+
+use mac_toolbox_gui::*;
+
+struct Counter { clicks: u32 }
+
+#[window(id = 128, title = "Counter")]
+impl Counter {
+    fn ui(&mut self, ui: &mut Ui<Self>) {
+        ui.horizontal(|ui| {
+            ui.label("Clicks so far:");
+            ui.label(self.clicks);
+        });
+        if ui.button("Click Me").clicked() {
+            self.clicks += 1;
+        }
+    }
+}
+```
+
+It does not run as egui does. `#[window]` lays the window out when the program is compiled and writes it to `DLOG` and `DITL` resources, which the Dialog Manager draws and tracks. What is left in the program is each widget's item number and its value: `ui` runs once for an event, and the Toolbox is called only for an item whose value has changed. On a Macintosh Plus a click on a check box costs 34 of the program's own instructions and one Toolbox call, against 29 and two for the same dialog in C.
+
+`mac-toolbox-gui/examples/` has a dialog, a small application and a game (`salt_road`). The same sources build for this computer against a pretend Toolbox, which is how `just test-gui` tests them. `CLAUDE.md` has the rules, the measurements and what is not done yet.
 
 ## Editor
 

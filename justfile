@@ -6,6 +6,9 @@
 #   just build-example NAME             # Build a core example for PowerPC
 #   just build-app-example NAME         # Build an app framework example for PowerPC
 #   just build-app-example-68k NAME     # The same for 68k
+#   just build-gui-example NAME         # Build a mac-toolbox-gui example for PowerPC
+#   just build-gui-example-68k NAME     # The same for 68k
+#   just test-gui                       # Run the mac-toolbox-gui examples on this computer
 #   just release NAME                   # Build and deploy (PowerPC)
 #
 # A build writes two files to target/<target>/release/examples/:
@@ -84,12 +87,29 @@ build-example-aux name features="": (_build "mac-toolbox-core" name aux features
 # Build an app framework example for A/UX
 build-app-example-aux name features="": (_build "mac-toolbox-app" name aux features "fat")
 
-# Build all examples from both crates, for both CPUs
+# Build a mac-toolbox-gui example for PowerPC (dialog_sample, counter, salt_road)
+# Usage: just build-gui-example counter
+build-gui-example name features="": (_build "mac-toolbox-gui" name ppc features "off")
+
+# Build a mac-toolbox-gui example for 68k
+build-gui-example-68k name features="": (_build "mac-toolbox-gui" name m68k features "fat")
+
+# Build a mac-toolbox-gui example for A/UX
+build-gui-example-aux name features="": (_build "mac-toolbox-gui" name aux features "fat")
+
+# Run the mac-toolbox-gui examples on this computer, against the pretend Toolbox
+# (mac-toolbox-gui/tests/scripts.rs), and the macro crate's own tests
+test-gui:
+    cargo test -p mac-toolbox-gui -p mac-toolbox-gui-macros
+
+# Build all examples of the three crates that have them, for both CPUs
 build-examples:
     cargo build --package mac-toolbox-core --examples --release --target {{ppc}}
     cargo build --package mac-toolbox-app --examples --release --target {{ppc}}
     cargo build --package mac-toolbox-core --examples --release --target {{m68k}}
     cargo build --package mac-toolbox-app --examples --release --target {{m68k}}
+    cargo build --package mac-toolbox-gui --examples --release --target {{ppc}}
+    CARGO_PROFILE_RELEASE_LTO=fat cargo build --package mac-toolbox-gui --examples --release --target {{m68k}}
     @echo "✓ Built all examples"
 
 # No longer needed: the linker step adds the resource fork (see the top of this file)
@@ -165,12 +185,17 @@ check:
     cargo check -p mac-toolbox-macros
     cargo check -p mac-toolbox-rsrc-macros
     cargo check -p mac-toolbox-rsrc
+    cargo check -p mac-toolbox-gui-macros
+    cargo check -p mac-toolbox-gui --examples
     cargo check -p mac-toolbox-core --target {{ppc}}
     cargo check -p mac-toolbox-app --target {{ppc}}
+    cargo check -p mac-toolbox-gui --target {{ppc}}
     cargo check -p mac-toolbox-core --target {{m68k}}
     cargo check -p mac-toolbox-app --target {{m68k}}
+    cargo check -p mac-toolbox-gui --target {{m68k}}
     cargo check -p mac-toolbox-core --target {{aux}}
     cargo check -p mac-toolbox-app --target {{aux}}
+    cargo check -p mac-toolbox-gui --target {{aux}}
 
 # List available examples
 examples:
@@ -181,3 +206,7 @@ examples:
     @echo "=== App Framework Examples (mac-toolbox-app) ==="
     @echo ""
     @ls -1 mac-toolbox-app/examples/*.rs | xargs -I {} basename {} .rs
+    @echo ""
+    @echo "=== GUI Examples (mac-toolbox-gui) ==="
+    @echo ""
+    @ls -1 mac-toolbox-gui/examples/*.rs | xargs -I {} basename {} .rs

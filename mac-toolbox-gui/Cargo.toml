@@ -1,0 +1,35 @@
+[package]
+name = "mac-toolbox-gui"
+version = "0.1.0"
+edition = "2021"
+description = "A GUI layer over the Macintosh Toolbox, written as for egui: windows and menus are laid out and made into resources at compile time"
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[features]
+default = []
+# Enable panic alert: display a stop alert with panic message before exiting
+panic_alert = ["mac-toolbox-core/panic_alert"]
+
+[dependencies]
+mac-toolbox-gui-macros = { path = "../mac-toolbox-gui-macros" }
+
+# The Toolbox itself is only there on a Mac. Built for the development
+# computer, the crate calls a pretend Toolbox instead (src/toolbox/host.rs),
+# which is what `cargo test` runs the examples against.
+[target.'cfg(any(target_arch = "m68k", target_arch = "powerpc"))'.dependencies]
+mac-toolbox-core = { path = "../mac-toolbox-core" }
+mac-toolbox-sys = { path = "../mac-toolbox-sys" }
+mac-toolbox-macros = { path = "../mac-toolbox-macros" }
+mac-toolbox-rsrc = { path = "../mac-toolbox-rsrc" }
+
+[[example]]
+name = "dialog_sample"
+
+[[example]]
+name = "counter"
+
+[[example]]
+name = "salt_road"
