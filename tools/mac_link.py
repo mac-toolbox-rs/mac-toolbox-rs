@@ -78,6 +78,20 @@ which is how A/UX keeps a resource fork on a UNIX file system). Copy both to
 A/UX. The --mac-name option does not apply; --mac-size sets the 'SIZE' resource
 that this script adds when the program defines none.
 
+Bundled in a Rust toolchain. rustc finds a linker named in the target
+spec (peflink, codelink) in <sysroot>/lib/rustlib/<host>/bin, so a
+toolchain ships this script as <that bin>/mac-link/mac_link.py, the SDK's
+linkers in <that bin>/mac-link/sdk (peflink.py, codelink.py, archive.py,
+macres.py, imports.json) and two small wrappers named peflink and codelink.
+Each target's support files go in <sysroot>/lib/rustlib/<target>/lib/
+self-contained: the C library's archives (and libunwind.a), its headers in
+include/, and on 68k the start code assembled in advance (start.o: calls
+main; start-libc.o: assembled with -DMAC_LIBC). rustc passes -L <sysroot>/
+lib/rustlib/<target>/lib on PowerPC, and this script looks for
+self-contained/ under each -L folder, beside the sysroot's rlibs and beside
+its own folder, so it needs neither the SDK, nor clang, nor any path set.
+The variables below still win over what it finds.
+
 Where the tools are (environment variables, with these defaults):
 
     MAC_SDK     ../clang-retro-mac-sdk             (beside this repository)
@@ -88,11 +102,18 @@ Where the tools are (environment variables, with these defaults):
     MAC_CLIB    ../toolchain-macos9/test-programs/rust-std/clib/gc   (programs
                 that use std only: the SDK's C library, built by build.sh
                 there; gc is the variant whose unused functions the linker
-                drops, .../clib the plain one). It must have that folder's
-                patches 0002 (no Gestalt before System 6.0.4) and 0003 (threads:
-                1024 pthread keys, one per thread_local!, and a heap threads
-                can grow); the link stops when it
-                has not. MAC_CLIB_ANY=1 links with it anyway.
+                drops, .../clib the plain one). It must be built from a
+                clang-retro-mac-sdk that has the std-macosclassic branch's
+                changes (no Gestalt before System 6.0.4; threads: 1024
+                pthread keys, one per thread_local!, and a heap threads can
+                grow); the link stops when it has not. MAC_CLIB_ANY=1 links
+                with it anyway.
+    MAC_UNWIND  where libunwind.a is (MAC_UNWIND/m68k/libunwind.a and
+                MAC_UNWIND/ppc/libunwind.a; default MAC_CLIB, where
+                rust-std/clib/build.sh puts it). Only for a program built with
+                panic=unwind: rustc then asks for it (`-lunwind`, from std's
+                `unwind` crate), and it goes after the program, before the C
+                library. A panic=abort program links exactly as before.
     MAC_LIBC_CONSOLE=file   leave the console window (libmacconsole.a) out
                 of a std program: its output goes to a file instead
     MAC_PEF_LD=PATH   link PowerPC programs with lld's PEF linker (pef-ld of
@@ -110,15 +131,23 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROJECTS = os.path.dirname(os.path.dirname(HERE))
-SDK = os.environ.get("MAC_SDK", os.path.join(PROJECTS, "clang-retro-mac-sdk"))
+# In a toolchain the SDK's linkers are in sdk/ beside this script.
+BUNDLED_LINK = os.path.join(HERE, "sdk")
+if "MAC_SDK" not in os.environ and \
+        os.path.isfile(os.path.join(BUNDLED_LINK, "peflink.py")):
+    SDK = None
+    LINK = BUNDLED_LINK
+else:
+    SDK = os.environ.get("MAC_SDK", os.path.join(PROJECTS, "clang-retro-mac-sdk"))
+    LINK = os.path.join(SDK, "tools", "link")
 CLANG = os.environ.get("MAC_CLANG", os.path.join(
     PROJECTS, "clang-retro-llvm", "build", "bin", "clang"))
-LINK = os.path.join(SDK, "tools", "link")
 CLIB = os.environ.get("MAC_CLIB", os.path.join(
     PROJECTS, "toolchain-macos9", "test-programs", "rust-std", "clib", "gc"))
 AUX_TOOLS = os.environ.get("AUX_TOOLS", os.path.join(
     PROJECTS, "toolchain-classic-mac-aux"))
 VERBOSE = bool(os.environ.get("MAC_LINK_VERBOSE"))
+UNWIND = os.environ.get("MAC_UNWIND")
 
 CPUS = {
     "ppc": {"linker": "peflink.py", "triple": "powerpc-apple-macos9"},
@@ -138,7 +167,9 @@ def check_clib(libdir):
     (without them a program aborts after about 56 thread_local! statics)."""
     with open(os.path.join(libdir, "libmacos.a"), "rb") as f:
         guards = b"__mac_fcb_info" in f.read()
-    header = os.path.join(libdir, "..", "include", "pthread.h")
+    header = os.path.join(libdir, "include", "pthread.h")
+    if not os.path.exists(header):
+        header = os.path.join(libdir, "..", "include", "pthread.h")
     if not os.path.exists(header):
         header = os.path.join(libdir, "..", "..", "include", "pthread.h")
     try:
@@ -148,13 +179,14 @@ def check_clib(libdir):
         keys = None
     lacking = []
     if not guards:
-        lacking.append("the old-systems guards (patch 0002)")
+        lacking.append("the old-systems guards")
     if not keys or int(keys.group(1)) < 1024:
-        lacking.append("the thread changes (patch 0003: 1024 pthread keys)")
+        lacking.append("the thread changes (1024 pthread keys)")
     if lacking:
         fail(f"the C library in {libdir} lacks " + " and ".join(lacking) +
-             ": rebuild it with build.sh and the patches in its folder, set "
-             "MAC_CLIB to one that has them, or set MAC_CLIB_ANY=1")
+             ": rebuild it with build.sh from a clang-retro-mac-sdk with the "
+             "std-macosclassic branch's changes, set MAC_CLIB to one that "
+             "has them, or set MAC_CLIB_ANY=1")
 
 
 def memory_options(opts, cpu):
@@ -313,6 +345,22 @@ def read_fork(rsrc):
     return out
 
 
+def set_finder_info(path, info):
+    """Set a file's Finder info (type, creator, flags: 32 bytes) by calling
+    setxattr(2) directly, so that no xattr command is needed."""
+    if hasattr(os, "setxattr"):          # Linux and other systems Python wraps
+        os.setxattr(path, "com.apple.FinderInfo", info)
+        return
+    import ctypes
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.setxattr.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p,
+                              ctypes.c_size_t, ctypes.c_uint32, ctypes.c_int]
+    if libc.setxattr(os.fsencode(path), b"com.apple.FinderInfo", info,
+                     len(info), 0, 0) != 0:
+        err = ctypes.get_errno()
+        raise OSError(err, os.strerror(err), path)
+
+
 def write_fork(resources):
     """A resource fork that holds resources, a list of (type, id, attributes,
     name, data). The layout is Inside Macintosh's (More Macintosh Toolbox,
@@ -430,15 +478,21 @@ def main():
         print("mac-link: rustc gave:", " ".join(args), file=sys.stderr)
     if not os.path.isdir(LINK):
         fail(f"no clang-retro Mac SDK at {SDK} (set MAC_SDK)")
+    search = []                     # the -L folders rustc gives
     sys.path.insert(0, LINK)
     global archive
     import archive
     import macres
 
     output, inputs, opts = None, [], {}
+    wants_unwind = False                # rustc asked for -lunwind (panic=unwind)
     i = 0
     while i < len(args):
         a = args[i]
+        if a == "-lunwind" or (a == "-l" and args[i + 1:i + 2] == ["unwind"]):
+            wants_unwind = True
+            i += 2 if a == "-l" else 1
+            continue
         if a == "-o":
             output = args[i + 1]
             i += 1
@@ -447,12 +501,20 @@ def main():
             opts[k] = v
         elif a == "--mac-stack-paint":
             opts["stack-paint"] = "1"
-        elif a in ("-L", "-l", "-e", "-m", "-z", "--entry"):
+        elif a == "-L" and i + 1 < len(args):
+            search.append(args[i + 1])
+            i += 1
+        elif a.startswith("-L"):
+            search.append(a[2:])
+        elif a in ("-l", "-e", "-m", "-z", "--entry"):
             i += 1                               # an option and its value
-        elif cpu == "ppc" and a.endswith(".rustc_link_symbols.rcgu.o"):
+        elif cpu == "ppc" and re.search(
+                r"\.rustc_link_symbols\.(?:[^./]+\.)?rcgu\.o$", a):
             # rustc's list of symbols to keep, as undefined symbols. In XCOFF
             # they come out as definitions, which collide with the real ones;
             # peflink keeps what the entry point reaches and needs no list.
+            # (Incremental builds, the dev profile, add a session part:
+            # name.rustc_link_symbols.<session>.rcgu.o.)
             pass
         elif not a.startswith("-") and a.endswith((".o", ".a", ".rlib")):
             inputs.append(a)
@@ -467,6 +529,27 @@ def main():
                            "stack", "stack-paint"}
     if unknown:
         fail("unknown option --mac-" + sorted(unknown)[0])
+    # The target's support files in a toolchain: <the target's library
+    # folder of the sysroot>/self-contained. rustc names that folder with -L
+    # when the target links self-contained (and on PowerPC, as for AIX), and
+    # it is where the sysroot's rlibs (libcore-*.rlib, always linked) are;
+    # last, the folder beside the one this script is bundled in.
+    support = None
+    rustlib = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
+    triple = {"ppc": "powerpc-unknown-macos9",
+              "68k": "m68k-unknown-macosclassic"}.get(cpu)
+    candidates = [os.path.basename(d) == "self-contained" and d or
+                  os.path.join(d, "self-contained") for d in search]
+    candidates += [os.path.join(os.path.dirname(p), "self-contained")
+                   for p in inputs if p.endswith(".rlib")]
+    if triple:
+        candidates.append(os.path.join(rustlib, triple, "lib", "self-contained"))
+    for cand in candidates:
+        if os.path.isfile(os.path.join(cand, "libmacos.a")):
+            support = cand
+            break
+    bundled_clib = support is not None and "MAC_CLIB" not in os.environ
+
     # A program that uses std runs over the C library, which owns start-up.
     # With fat LTO (the 68k default) std is inside the program's one object
     # and no libstd rlib is passed: std's start function names it there.
@@ -497,7 +580,10 @@ def main():
     memory = memory_options(opts, cpu)
     libs = []
     if uses_libc:
-        libdir = os.path.join(CLIB, "m68k" if cpu == "68k" else "ppc")
+        if bundled_clib:
+            libdir = support
+        else:
+            libdir = os.path.join(CLIB, "m68k" if cpu == "68k" else "ppc")
         names = ["libmacos.a", "libc.a", "libmacrt.a"]
         if os.environ.get("MAC_LIBC_CONSOLE", "window") != "file":
             names.insert(0, "libmacconsole.a")
@@ -505,24 +591,47 @@ def main():
         missing = [p for p in libs if not os.path.exists(p)]
         if missing:
             fail(f"no {missing[0]}: build the C library with build.sh in "
-                 f"{CLIB}, or set MAC_CLIB")
+                 f"{os.path.dirname(libdir)}, or set MAC_CLIB")
         if not os.environ.get("MAC_CLIB_ANY"):
             check_clib(libdir)
+    if wants_unwind and cpu != "aux":
+        # LLVM's libunwind, before the C library it calls.
+        if UNWIND:
+            unwind = os.path.join(UNWIND, "m68k" if cpu == "68k" else "ppc",
+                                  "libunwind.a")
+        elif bundled_clib:
+            unwind = os.path.join(support, "libunwind.a")
+        else:
+            unwind = os.path.join(CLIB, "m68k" if cpu == "68k" else "ppc",
+                                  "libunwind.a")
+        if not os.path.exists(unwind):
+            fail(f"no {unwind}: the program unwinds on panic; build "
+                 "libunwind.a with rust-std/clib/build.sh, or set MAC_UNWIND")
+        libs.insert(0, unwind)
 
     with tempfile.TemporaryDirectory(prefix="mac-link-") as tmp:
         files = []
         if cpu == "68k":
             # The start code has to be the first bytes of the program.
             start = os.path.join(tmp, "start.o")
-            if not os.path.exists(CLANG):
-                fail(f"no clang at {CLANG} (set MAC_CLANG)")
-            # With -DMAC_LIBC it calls the C library's __crt_main, not main.
-            r = subprocess.run([CLANG, f"--target={CPUS[cpu]['triple']}", "-c"] +
-                               (["-DMAC_LIBC"] if uses_libc else []) +
-                               [os.path.join(LINK, "start.S"), "-o", start],
-                               capture_output=True, text=True)
-            if r.returncode:
-                fail("assembling the SDK's start.S:\n" + r.stderr)
+            # A toolchain has it assembled in advance; else clang assembles
+            # the SDK's start.S. With -DMAC_LIBC it calls the C library's
+            # __crt_main, not main.
+            prebuilt = support and os.path.join(
+                support, "start-libc.o" if uses_libc else "start.o")
+            if prebuilt and os.path.isfile(prebuilt) and \
+                    "MAC_CLANG" not in os.environ:
+                start = prebuilt
+            else:
+                if not os.path.exists(CLANG):
+                    fail(f"no clang at {CLANG} (set MAC_CLANG)")
+                r = subprocess.run(
+                    [CLANG, f"--target={CPUS[cpu]['triple']}", "-c"] +
+                    (["-DMAC_LIBC"] if uses_libc else []) +
+                    [os.path.join(LINK, "start.S"), "-o", start],
+                    capture_output=True, text=True)
+                if r.returncode:
+                    fail("assembling the SDK's start.S:\n" + r.stderr)
             files.append(start)
         found = []                  # resources, in the link line's order
         for n, p in enumerate(inputs):
@@ -609,10 +718,8 @@ def main():
     try:
         with open(output + "/..namedfork/rsrc", "wb") as f:
             f.write(rsrc)
-        info = (ftype + creator + bytes(24)).hex()
-        subprocess.run(["xattr", "-wx", "com.apple.FinderInfo", info, output],
-                       check=True, capture_output=True)
-    except (OSError, subprocess.CalledProcessError) as e:
+        set_finder_info(output, ftype + creator + bytes(24))
+    except OSError as e:
         print(f"mac-link: warning: {output} has no resource fork ({e}); "
               f"use the .bin file", file=sys.stderr)
     os.chmod(output, 0o755)
