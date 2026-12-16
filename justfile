@@ -24,7 +24,10 @@ default:
     @just --list
 
 # Paths (can be overridden with environment variables)
-projects := "/Users/kirk/repos/classic-mac/projects"
+# The sibling folders (clang-retro-mac-sdk, rust-lang-rust, ...): the folder this
+# repository is in, unless CLASSIC_MAC_PROJECTS says otherwise. A user of an
+# installed classic Mac toolchain needs none of them (see README.md).
+projects := env_var_or_default("CLASSIC_MAC_PROJECTS", parent_directory(justfile_directory()))
 sdk_root := env_var_or_default("MAC_SDK", projects + "/clang-retro-mac-sdk")
 rust_root := env_var_or_default("RUST_ROOT", projects + "/rust-lang-rust")
 shared_dir := env_var_or_default("SHARED_DIR", projects + "/llvm-classic-mac/shared")
@@ -51,6 +54,16 @@ build-all:
 regenerate-bindings:
     python3 mac-toolbox-sys/gen/gen_bindings.py --sdk "{{sdk_root}}" --report mac-toolbox-sys/gen/left-out.txt
     @echo "✓ Bindings regenerated at mac-toolbox-sys/src/generated.rs"
+
+# Rebuild mac-toolbox-sys/prebuilt/m68k/{full,std}/libmtbglue68k.a, the 68k glue that users
+# without clang-retro's clang and the SDK link, from the current sources (after
+# regenerate-bindings or an SDK change). It runs build.rs itself, so the recipe is the same.
+prebuild-glue:
+    MAC_SDK="{{sdk_root}}" python3 tools/prebuild-glue.py --write
+
+# Fail when the prebuilt 68k glue no longer matches the sources (part of `just check`)
+check-glue:
+    MAC_SDK="{{sdk_root}}" python3 tools/prebuild-glue.py --check
 
 # Run the echo server that examples/net_check.rs talks to (127.0.0.1:7007, TCP and UDP).
 net-echo:
@@ -200,7 +213,7 @@ check-resources name="*":
     python3 tools/check-resources.py target/{{ppc}}/release/examples/{{name}}.bin target/{{m68k}}/release/examples/{{name}}.bin
 
 # Check that crates compile
-check:
+check: check-glue
     cargo check -p mac-toolbox-macros
     cargo check -p mac-toolbox-rsrc-macros
     cargo check -p mac-toolbox-rsrc

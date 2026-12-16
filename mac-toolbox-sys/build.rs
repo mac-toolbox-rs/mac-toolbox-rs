@@ -8,6 +8,15 @@
 //!
 //! - `MAC_CLANG`: clang-retro's clang (default: `../../clang-retro-llvm/build/bin/clang`)
 //! - `MAC_SDK`: the clang-retro Mac SDK (default: `../../clang-retro-mac-sdk`)
+//!
+//! Without either (a user of the crate, from crates.io or a git dependency, has
+//! neither clang-retro's clang nor the SDK beside it), the library built in
+//! advance from the same sources is linked instead:
+//! `prebuilt/m68k/full/libmtbglue68k.a`, or `prebuilt/m68k/std/libmtbglue68k.a`
+//! with the feature `std` on classic Mac OS (only the wrappers, as below).
+//! `tools/prebuild-glue.py` makes both by running this script
+//! (`just prebuild-glue`), and `just check-glue` fails when they no longer match
+//! the sources. Set `MAC_CLANG` or `MAC_SDK` to build from source anyway.
 
 use std::env;
 use std::path::PathBuf;
@@ -23,6 +32,22 @@ fn main() {
 
     let here = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     let projects = here.join("../..");
+    // With std (feature `std`) on classic Mac OS the SDK's C library is
+    // linked too, and it has the last three sources below itself: only the
+    // wrappers are built. (On A/UX std's C library is A/UX's own: nothing
+    // changes there.)
+    let std_libc = env::var_os("CARGO_FEATURE_STD").is_some()
+        && env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("aux");
+    let prebuilt = here.join("prebuilt/m68k").join(if std_libc { "std" } else { "full" });
+    let from_source = env::var_os("MAC_CLANG").is_some()
+        || env::var_os("MAC_SDK").is_some()
+        || projects.join("clang-retro-llvm/build/bin/clang").exists();
+    if !from_source && prebuilt.join("libmtbglue68k.a").exists() {
+        println!("cargo:rerun-if-changed={}", prebuilt.join("libmtbglue68k.a").display());
+        println!("cargo:rustc-link-search=native={}", prebuilt.display());
+        println!("cargo:rustc-link-lib=static=mtbglue68k");
+        return;
+    }
     let clang = env::var_os("MAC_CLANG")
         .map(PathBuf::from)
         .unwrap_or_else(|| projects.join("clang-retro-llvm/build/bin/clang"));
@@ -37,11 +62,6 @@ fn main() {
     // own C sources, unchanged: the Apple Shared Library Manager client
     // (aslm.c) and the Open Transport calls made through it (otnative.c).
     let libc = sdk.join("runtime/libc");
-    // With std (feature `std`) on classic Mac OS the SDK's C library is
-    // linked too, and it has the last three itself: only the wrappers are
-    // built. (On A/UX std's C library is A/UX's own: nothing changes there.)
-    let std_libc = env::var_os("CARGO_FEATURE_STD").is_some()
-        && env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("aux");
     let sources: &[PathBuf] = if std_libc {
         &[here.join("src/glue68k.c")]
     } else {
