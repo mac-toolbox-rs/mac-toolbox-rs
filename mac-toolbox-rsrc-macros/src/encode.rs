@@ -389,6 +389,15 @@ pub fn strn(strings: &[String]) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+/// A `STR ` resource: one string. (For `p_rsrc!` of mac-toolbox-gui-macros,
+/// which compiles this file too.)
+#[allow(dead_code)]
+pub fn string(text: &str) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    pstring(&mut out, text, "a string")?;
+    Ok(out)
+}
+
 /// A `vers` resource.
 #[derive(Clone, Debug)]
 pub struct Version {
@@ -619,6 +628,13 @@ mod tests {
         assert_eq!(hex(&strn(&strings).unwrap()), "00030e46696c65206e6f7420666f756e6405526561647900");
         assert!(strn(&["x".repeat(256)]).is_err());
         assert!(strn(&["\u{4e2d}".to_string()]).is_err());
+    }
+
+    // resource 'STR ' (128) { "Hi" };
+    #[test]
+    fn one_string() {
+        assert_eq!(hex(&string("Hi").unwrap()), "024869");
+        assert!(string(&"x".repeat(256)).is_err());
     }
 
     // resource 'vers' (1) { 0x12, 0x34, beta, 0x5, verUS, "12.3.4b5", "12.3.4b5, a test" };

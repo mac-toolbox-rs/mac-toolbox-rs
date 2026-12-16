@@ -1,0 +1,162 @@
+# A journey in Salt Road, played against the pretend Toolbox.
+# Lines that do something: click, type, key, return, tick, menu, pull, update.
+# The other lines check what is on the screen or what the program just did.
+
+# ---- the title ----
+title Salt Road
+see Six hundred miles of desert lie between you and the coast.
+see New Journey
+gone Who leads the caravan?
+timer off
+pull
+menu-dimmed File/Save As...
+menu-checked Options/Sound
+
+# ---- setting out ----
+return
+see Who leads the caravan?
+gone New Journey
+on Merchant: starts with 60 coins
+dimmed To the market
+return
+see Who leads the caravan?
+type Idris
+enabled To the market
+calls 2
+click Guide: draws more water from a well
+on Guide: draws more water from a well
+off Merchant: starts with 60 coins
+calls 2
+return
+
+# ---- the market: a guide has 40 coins ----
+see The market at Tamrit. Buy what the road will ask of you.
+after Coins: = 40
+after Camels, 25 coins = 1
+click -
+did beep
+after Coins: = 40
+quiet on
+click +
+click +
+click +
+click +
+click +
+click +
+click +
+click +
+click +
+quiet off
+click +
+calls 2
+after Water skins, 2 coins = 10
+after Coins: = 20
+quiet on
+click + #2
+click + #2
+click + #2
+click + #2
+click + #2
+quiet off
+after Sacks of dates, 3 coins = 5
+after Coins: = 5
+click + #3
+did beep
+after Camels, 25 coins = 1
+menu Options/Sound
+menu-unchecked Options/Sound
+click + #3
+did-not beep
+menu Options/Sound
+return
+
+# ---- the road ----
+see Rest a day
+timer on
+after Day = 1
+after Water = 10
+on Steady
+tick 10
+after Day = 2
+after Miles = 12
+after Water = 9
+after Dates = 4
+click Hard
+on Hard
+off Steady
+calls 2
+tick 10
+after Day = 3
+after Miles = 30
+update
+calls 1
+menu File/Save As...
+did save dialog
+menu File/New Journey
+answer no
+see Rest a day
+
+# ---- a happening: the dry well ----
+random 5 0
+tick 20
+did stopped asking for the timer after 10
+see The well at Bir Sefar is nearly dry. A rope and a bucket lie beside it.
+buttons 2
+see 1  Lower the bucket
+see 2  Press on without water
+timer off
+key 1
+
+# ---- the well ----
+see Let the bucket go when it hangs over the well.
+after Tries left: = 3
+timer on
+tick 12
+key space
+did beep
+after Tries left: = 2
+click-area
+click-area
+
+# ---- back on the road, with 18 more skins of water ----
+see Rest a day
+after Day = 4
+after Miles = 48
+after Water = 25
+after Dates = 2
+click Rest a day
+after Day = 5
+after Water = 24
+after Dates = 1
+
+# ---- the storm, and the end ----
+random 5 1
+tick 10
+see The sky turns the colour of brass. A sandstorm is coming from the south.
+buttons 3
+click 2  Push through it
+after Camels = 0
+after Day = 6
+tick 10
+see The water skins are empty. The desert keeps what it is given.
+after Score: = 21
+see Best journeys
+timer off
+pull
+menu-dimmed File/Save As...
+
+# ---- the About box, a saved journey, and starting again ----
+menu Apple/About Salt Road...
+title About Salt Road
+see Salt Road 1.0
+return
+title Salt Road
+menu File/Open...
+see Rest a day
+after Day = 3
+after Miles = 30
+menu File/New Journey
+answer yes
+see Who leads the caravan?
+dimmed To the market
+menu File/Quit

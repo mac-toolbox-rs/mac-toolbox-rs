@@ -1,0 +1,20 @@
+screen
+on Radio 1
+off Radio 2
+off Check Box
+click Check Box
+on Check Box
+calls 1
+click Radio 2
+on Radio 2
+off Radio 1
+calls 2
+click Radio 2
+calls 0
+type Hello
+calls 0
+click Check Box
+did-not read its text
+calls 1
+return
+did read its text

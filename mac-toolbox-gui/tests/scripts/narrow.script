@@ -1,0 +1,23 @@
+screen
+click On
+on On
+did item 3: text = "1"
+did text = "1"
+calls 3
+click Add
+did item 4
+did text = "11"
+calls 2
+click Left
+on Left
+did text = "1"
+did Go
+calls 3
+click Right
+did text = "3"
+calls 2
+click On
+off On
+did text = "10"
+calls 4
+return

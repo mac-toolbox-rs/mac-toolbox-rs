@@ -30,6 +30,11 @@ just build-app-example <name>          # e.g., just build-app-example toolbox_de
 just build-app-example-68k <name>
 just build-app-example-aux <name>      # A/UX (also build-example-aux)
 
+# Build a mac-toolbox-gui example, and run all of them on this computer
+just build-gui-example <name>          # e.g., just build-gui-example counter
+just build-gui-example-68k <name>      # also build-gui-example-aux
+just test-gui
+
 # Build with feature flags
 just build-example panic_alert panic_alert
 
@@ -78,7 +83,7 @@ A resource macro (`#[menu_rsrc]`, `#[modal_dialog_rsrc]`, `#[resource(...)]`, an
 - **A library crate's resources come along** whenever the crate is linked, whether or not the program uses that part of it.
 - **Names and attributes:** every resource macro takes `name = "..."` and `purgeable`, `preload`, `locked`, `protected`, `sys_heap` (`= true`). Without them a resource has no name and no attributes.
 - **`ditl: SOME_CONST` in a dialog or alert** names a `DITL` by its constant, in this crate or another, defined before or after. The macro leaves the ID's two bytes empty and rustc writes them when it evaluates the static (`registry::Patch`), so a constant of the wrong resource type is a type error. An ID anywhere else (`mbar_def![FILE_MENU.get(), 129]`, an icon item's `id`) may be a constant expression too.
-- **One encoder:** `mac-toolbox-rsrc-macros/src/encode.rs` holds every layout, and both macro styles go through it. Its tests compare with bytes Apple's Rez produced. `binary_emitter.rs` reads the `#[resource(...)]` style; it reports a field it does not know or a value it cannot read instead of using a default. Text is MacRoman, and a character MacRoman lacks is an error.
+- **One encoder:** `mac-toolbox-rsrc-macros/src/encode.rs` holds every layout, and both macro styles go through it. So do the macros of `mac-toolbox-gui-macros`: a proc-macro crate cannot export functions, so that crate compiles the same `encode.rs`, `registry.rs` and `macroman.rs` with `#[path]`. Its tests compare with bytes Apple's Rez produced. `binary_emitter.rs` reads the `#[resource(...)]` style; it reports a field it does not know or a value it cannot read instead of using a default. Text is MacRoman, and a character MacRoman lacks is an error.
 - **Alerts and dialogs before System 7:** the resource ends with the System 7 position word (alerts: the alert position of the main screen; dialogs: centered), which older systems ignore. There the bounds are used as they are, so give them real screen coordinates and not `[0, 0, height, width]`. An `alert!` without `stages` is silent (`0x4444`); `0x5555` beeps.
 - **Checking a fork:** `just check-resources [name]` (`tools/check-resources.py`) checks a built application's fork on the host: its structure, that Apple's DeRez decodes every resource with Apple's templates, and that Rez compiles the text back to the same bytes, names and attributes. It needs `/usr/bin/Rez` and `/usr/bin/DeRez` and the templates in `../Retro68/InterfacesAndLibraries/Interfaces/RIncludes` (`MAC_RINCLUDES` names another folder). `examples/resource_check.rs` is the same check on the Mac: it defines every type and lists what the Resource Manager finds.
 - **Only the two Mac targets get the statics** (`#[cfg(target_arch = ...)]`), so a host build for rust-analyzer or tests is not affected.
@@ -92,6 +97,8 @@ mac-toolbox-rs/
 ├── mac-toolbox-base     # Safe abstractions over sys alone: handles, strings, windows, QuickDraw, events, files, networking
 ├── mac-toolbox-core     # Re-exports base under the same paths; adds menus, dialogs, controls, TextEdit, resources, sound, p!/m!, prelude
 ├── mac-toolbox-app      # High-level app framework with typestate initialization
+├── mac-toolbox-gui      # GUI layer written as for egui; windows and menus become resources at compile time
+├── mac-toolbox-gui-macros   # #[window], #[menu_bar], p_rsrc!() behind it
 ├── mac-toolbox-macros   # #[mac_main], p!(), m!() proc macros
 ├── mac-toolbox-rsrc     # Resource fork generation
 ├── mac-toolbox-rsrc-macros  # Resource definition macros
@@ -99,7 +106,7 @@ mac-toolbox-rs/
 └── tools                # mac_link.py (rustc's linker for all three targets), check-resources.py (Rez/DeRez check), run-on-plus.py (Snow test), net-echo.py (echo server for net_check)
 ```
 
-**Dependency flow:** sys → base → core → app (macros and rsrc are compile-time support)
+**Dependency flow:** sys → base → core → app (macros and rsrc are compile-time support). `mac-toolbox-gui` stands beside `mac-toolbox-app`, on sys and core; neither needs the other.
 
 **mac-toolbox-base** is the part of core that the standard library port can build on: it depends on `core` and `mac-toolbox-sys` only (no proc-macro crate, no panic handler, no global allocator), and has the feature `rustc-dep-of-std` for a build as a dependency of std (as `libc` has; `mac-toolbox-sys` has it too). core re-exports each of its modules (`pub use mac_toolbox_base::{collections, events, net, quickdraw, strings, ...}`), so `mac_toolbox_core::windows::Window` and every other old path still work; code in base must not use `p!` or `m!`, whose expansion names `::mac_toolbox_core`. Two things stay in core because they need core's other dependencies: `windows::WindowTemplate` (implemented for a `mac_toolbox_rsrc` type; `src/window_template.rs`, re-exported into `windows`) and `alloc::MacAllocator`. The base's `utf8` and `alloc` features are switched on through core's features of the same names.
 
@@ -174,6 +181,51 @@ Tested on A/UX 3.1.1 (a Macintosh IIx in Snow): `toolbox_demo`, with its menus, 
 
 `mac_toolbox_core::compat` says whether the Mac has Color QuickDraw and `WaitNextEvent`. Window creation and the event loop fall back to `NewWindow` and `GetNextEvent` when it does not. Other calls are not checked: `Gestalt`, color drawing and anything newer than the machine will crash on a Macintosh Plus.
 
+## mac-toolbox-gui
+
+A window is an `impl` block with a `ui` function that reads like egui; the program is what is left of it after `#[window]` has taken the fixed parts out. `mac-toolbox-gui/src/lib.rs` has the introduction and `examples/` three programs: `dialog_sample` (one modal dialog, the program the crate is measured with), `counter` (the smallest application) and `salt_road` (a whole game: seven screens, menus, alerts, a timer, drawing, saved files).
+
+```rust
+#[window(id = 128, title = "Counter")]          // also: at = (left, top), modal
+impl Counter {
+    fn ui(&mut self, ui: &mut Ui<Self>) {
+        ui.horizontal(|ui| { ui.label("Clicks so far:"); ui.label(self.clicks); });
+        if ui.button("Click Me").clicked() { self.clicks += 1; }
+        ui.checkbox(&mut self.sound.loud, "Loud");
+    }
+}
+impl App for Counter {
+    fn new() -> Self { .. }
+    #[menu_bar]
+    fn menus(&mut self, ui: &mut Menus<Self>) { ui.apple_menu(|ui| {}); ui.menu_button("File", |ui| { .. }); }
+}
+run_app!(Counter);                               // or run_dialog!(Sample { .. }) for one modal dialog
+```
+
+- **What the macro does** (`mac-toolbox-gui-macros/src/window.rs`): it lays the widgets out, with the real widths of the system font (`chicago.rs`: Chicago 12, read from the Macintosh Plus ROM), and writes a `DLOG`, a `DITL` and a `CNTL` for each slider through the resource encoder. In the program each widget call is replaced by its item number. A click is acted on where the widget is written (`if ui.hit == N`), and at the end of `ui` each value is compared with what its item last showed (the `Shown` tuple); the Toolbox is called only for a difference. Item handles are looked up once and kept (`Handles`).
+- **Widgets cannot come and go.** A widget inside an `if`, a loop or a closure of the program's own is a compile error. A `match` whose arms hold widgets is a set of screens: the other arms' items start off-screen and are swapped with `ShowDialogItem`/`HideDialogItem`. Helper functions of the same `impl` block that take `ui` (`self.stock(ui, ..)`) are written into `ui` by the macro. `ui.buttons(max, list)` is up to `max` buttons titled from a list.
+- **The widgets:** `label` (fixed text, a number, or `Words`), `button`, `add(Button::new(..).default())`, `add_sized([w, h], ..)`, `add_enabled(bool, ..)`, `checkbox`, `radio_value`, `text_edit_singleline` (a `Str<N>`), `Slider::new(&mut value, min..=max)`, `Image::new(Picture)`, `paint([w, h], key, |area, port| ..)`, `horizontal`/`vertical`, `every(ticks)`, `key_pressed()`. In `menus`: `apple_menu`, `menu_button`, `edit_menu`, `button`, `add(Button::new(..).shortcut('Q'))`, `add_enabled`, `checkbox`, `separator`.
+- **What a `ui` or `menus` function may do** (`Shell`; `ui.close()` ends a modal dialog): `quit`, `beep`, `random`, `alert(words)`, `confirm(words)`, `run_dialog(&mut dialog)`, `save_record(prompt, &record)`, `open_record()`. The alerts are `ALRT`/`DITL` 20000 and 20001, which the crate defines, so every program that links it has them. A saved file is a `Record<N>`: the program writes `to_bytes` and `from_bytes`, which returns `None` for a file it does not accept (no `unsafe`, and no trusting a file).
+- **Text:** `p_rsrc!("text")` is a `Words`, the ID of a purgeable `STR ` resource (20000 up, one per distinct text). The IDs are counted for each crate on its own, so use it in the application's crate only. Text the program changes is a `Str<N>`: a Toolbox string with a change stamp, so showing it copies nothing and an unchanged one costs one comparison.
+- **Running:** a modal dialog is `ModalDialog` in a loop with the one call of `ui`. An application has its own loop (`toolbox/mac.rs`, `next_event`): `WaitNextEvent` where the system has it and `GetNextEvent` with `SystemTask` where not, `DialogSelect` for the window, `MenuSelect`/`MenuKey`, desk accessories from the Apple menu, and the standard Edit menu for desk accessories and the window's text field.
+- **Painting** (`ui.paint`): the area is wiped and drawn when the window is redrawn, when it appears and when `key` changes. There is no off-screen buffer, so an area that is animated flickers.
+- **An application's crate** depends on `mac-toolbox-gui` and on `mac-toolbox-core` (what `#[mac_main]` writes names it), declares the feature `panic_alert`, and forbids `unsafe` like any other.
+- **Testing on this computer:** built for anything but a Mac, the crate calls a pretend Toolbox (`toolbox/host.rs`) that keeps what a Mac would show, logs each Toolbox call and takes the user's actions from a script (`click Loud`, `type Hello`, `menu File/Quit`, `on Loud`, `calls 1`, ...; `script_event` has the list). `tests/scripts.rs` runs the three examples and `tests/programs/narrow.rs` that way: `just test-gui`. A check such as `calls 1` pins how many Toolbox calls an action takes.
+- **What it costs.** `dialog_sample` against Retro68's `Samples/Dialog/dialog.c` (clang `-Oz`) and the same program written on the raw bindings, on a Macintosh Plus in Snow, counted with breakpoints after each `ModalDialog` (the program's own instructions · Toolbox calls):
+
+  | Event | C | Rust on the bindings | mac-toolbox-gui |
+  |---|---|---|---|
+  | Check box click | 29 · 2 | 23 · 2 | 34 · 1 (55 · 2 the first time) |
+  | Radio button change | 32 · 2 | 25 · 2 | 50 · 2 (73 · 3 the first time) |
+  | Click on the selected radio button | 32 · 2 | 25 · 2 | 27 · 0 |
+  | Key in the text field | 11 · 0 | 12 · 0 | 18 · 0 |
+  | Open | 72 · 15 | 83 · 15 | 208 · 15 |
+  | Quit | 16 · 1 | 61 · 1 | 182 · 2 |
+
+  `CODE 1` is 912, 968 and 3,348 bytes. The m68k back end's output changes a good deal with small changes to the source, so measure again after touching `runtime.rs` or what the macro writes.
+- **What has been run:** all three examples on the Plus (System 3.0), with every part of `salt_road`: screens, menus by mouse and by Command key, a desk accessory, Cut and Paste in a field, both alerts, the timer, painting, Save As and Open. PowerPC and A/UX builds link and their resources pass `check-resources`, but have not been run.
+- **Not done yet:** `Image`/`Picture` items have not been run on a Mac (nothing in the repo makes a `PICT`); a slider's arrows and page areas do nothing, since the Dialog Manager only tracks the thumb; an application has one window (itself) and its modal dialogs; a window larger than the screen is not reported (the Plus has 512 by 342); there are no Apple events, so the Finder of System 7 cannot ask the program to quit.
+
 ## No `unsafe` in application code
 
 An application written on `mac-toolbox-core` and `mac-toolbox-app` should not need `unsafe`, `sys::` calls or a `static mut`. Every example starts with `#![forbid(unsafe_code)]`, which the compiler enforces (the framework's macros pass it), so an example that needs `unsafe` is a sign that the framework lacks an API: add it to the framework, not to the example. What covers the things examples used to do by hand:
@@ -225,7 +277,7 @@ python3 tools/run-on-plus.py ../snow-harness/fixtures/private/mac-plus-system3.j
     /Users/kirk/repos/classic-mac target/m68k-unknown-macosclassic/release/examples/toolbox_demo.bin out/
 ```
 
-For Mac OS 9 in QEMU, copy the `.bin` files to an HFS image with `hcopy -m` and attach it as a CD. What has been run this way: `toolbox_demo` and `resource_check` on Mac OS 9.2 (both CPUs), on the Plus and on A/UX, and `net_check` on Mac OS 9.2 (both CPUs; 68k code runs there in the system's 68k emulator). Screenshots are not kept in the repository. QEMU's `system_reset` does not revive a guest that has stopped: quit QEMU and start it again.
+For Mac OS 9 in QEMU, copy the `.bin` files to an HFS image with `hcopy -m` and attach it as a CD. The `mac-toolbox-gui` examples were run on the Plus with scripts of clicks and keys through `snow_harness` directly (see that section). What has been run this way: `toolbox_demo` and `resource_check` on Mac OS 9.2 (both CPUs), on the Plus and on A/UX, and `net_check` on Mac OS 9.2 (both CPUs; 68k code runs there in the system's 68k emulator). Screenshots are not kept in the repository. QEMU's `system_reset` does not revive a guest that has stopped: quit QEMU and start it again.
 
 ## Binary Output Location
 

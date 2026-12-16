@@ -1,0 +1,11 @@
+click Click Me
+click Click Me
+after Clicks so far: = 2
+calls 1
+click Loud
+on Loud
+click Cancel
+after Clicks so far: = 0
+click Cancel
+calls 0
+return
