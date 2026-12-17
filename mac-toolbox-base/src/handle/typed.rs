@@ -341,8 +341,8 @@ impl<T> Drop for Handle<T> {
     }
 }
 
-// Handle is Send if T is Send
-unsafe impl<T: Send> Send for Handle<T> {}
+// Not Send and not Sync: the Memory Manager is the main thread's (crate::main_thread).
+impl<T> !Send for Handle<T> {}
 
 /// An immutable reference to locked handle data.
 ///

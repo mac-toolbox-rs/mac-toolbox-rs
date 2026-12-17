@@ -14,6 +14,7 @@ const ROM85: *const u16 = 0x28E as *const u16;
 /// True when the Mac has Color QuickDraw (a Macintosh II or later).
 #[inline]
 pub fn has_color_quickdraw() -> bool {
+    crate::main_thread::assert_main("compat::has_color_quickdraw");
     #[cfg(target_arch = "m68k")]
     {
         // Bit 14 of ROM85 is clear when Color QuickDraw is in the ROM.
@@ -28,6 +29,7 @@ pub fn has_color_quickdraw() -> bool {
 /// True when the system has `WaitNextEvent` (System 6 with MultiFinder, and System 7 on).
 #[inline]
 pub fn has_wait_next_event() -> bool {
+    crate::main_thread::assert_main("compat::has_wait_next_event");
     #[cfg(target_arch = "m68k")]
     {
         const WAIT_NEXT_EVENT: u16 = 0xA860;

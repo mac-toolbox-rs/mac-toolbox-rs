@@ -23,12 +23,33 @@ impl Picture {
 #[repr(C)]
 pub struct Str<const N: usize> { stamp: u32, len: u8, bytes: [u8; N] }
 
-// One thread on a Mac; a test of the development computer has a thread of its own.
-#[cfg(any(target_arch = "m68k", target_arch = "powerpc"))]
+// One thread on a Mac without std; a test of the development computer has a
+// thread of its own.
+#[cfg(all(any(target_arch = "m68k", target_arch = "powerpc"), not(feature = "std")))]
 #[inline(always)]
 fn new_stamp() -> u32 {
     static mut LAST_STAMP: u32 = 0;
     unsafe { LAST_STAMP += 1; LAST_STAMP }
+}
+// With std a `Str` may be made on any thread (it is plain data, and `Send`).
+// PowerPC: preemptive threads, an atomic add. 68k: the threads are
+// cooperative and none runs between the load and the store, and the 68000 has
+// no atomic add.
+#[cfg(all(target_arch = "powerpc", feature = "std"))]
+#[inline(always)]
+fn new_stamp() -> u32 {
+    use core::sync::atomic::{AtomicU32, Ordering};
+    static LAST_STAMP: AtomicU32 = AtomicU32::new(0);
+    LAST_STAMP.fetch_add(1, Ordering::Relaxed).wrapping_add(1)
+}
+#[cfg(all(target_arch = "m68k", feature = "std"))]
+#[inline(always)]
+fn new_stamp() -> u32 {
+    use core::sync::atomic::{AtomicU32, Ordering};
+    static LAST_STAMP: AtomicU32 = AtomicU32::new(0);
+    let stamp = LAST_STAMP.load(Ordering::Relaxed).wrapping_add(1);
+    LAST_STAMP.store(stamp, Ordering::Relaxed);
+    stamp
 }
 #[cfg(not(any(target_arch = "m68k", target_arch = "powerpc")))]
 fn new_stamp() -> u32 {

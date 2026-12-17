@@ -125,6 +125,7 @@ impl ControlId {
     /// Create a ControlId from a raw handle.
     #[inline]
     pub fn from_raw(handle: sys::ControlHandle) -> Self {
+        crate::main_thread::assert_main("controls::ControlId::from_raw");
         Self(handle)
     }
 
@@ -339,6 +340,7 @@ impl ControlHandle {
     /// Create a ControlHandle from a raw pointer.
     #[inline]
     pub fn new(handle: sys::ControlHandle) -> Self {
+        crate::main_thread::assert_main("controls::ControlHandle::new");
         Self(handle)
     }
 

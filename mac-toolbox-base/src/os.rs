@@ -73,6 +73,7 @@ impl SysEnvRec {
 /// ```
 #[inline]
 pub fn sys_environs() -> Option<SysEnvRec> {
+    crate::main_thread::assert_main("os::sys_environs");
     let mut env = sys::SysEnvRec {
         environsVersion: 0,
         machineType: 0,
@@ -98,6 +99,7 @@ pub fn sys_environs() -> Option<SysEnvRec> {
 /// This is the Mac OS epoch.
 #[inline]
 pub fn get_date_time() -> u32 {
+    crate::main_thread::assert_main("os::get_date_time");
     let mut secs: u32 = 0;
     unsafe { sys::GetDateTime(&mut secs) };
     secs
@@ -125,6 +127,7 @@ pub fn get_date_time() -> u32 {
 /// ```
 #[inline(always)]
 pub fn delay(ticks: u32) -> u32 {
+    crate::main_thread::assert_main("os::delay");
     let mut final_ticks: i32 = 0;
     unsafe { mac_toolbox_sys::Delay(ticks as i32, &mut final_ticks) }
     final_ticks as u32
@@ -142,5 +145,6 @@ pub fn delay(ticks: u32) -> u32 {
 /// ```
 #[inline(always)]
 pub fn tick_count() -> u32 {
+    crate::main_thread::assert_main("os::tick_count");
     unsafe { mac_toolbox_sys::TickCount() as u32 }
 }

@@ -20,6 +20,13 @@ pub enum Event {
     Key(u8),
     /// The time the program asked to be woken after has passed.
     Tick,
+    /// With std: a pass of the event loop with nothing to do (each one while
+    /// threads the program made are running or after `main_thread::wake`, a
+    /// quarter of a second apart otherwise): `ui` runs, so that it can read
+    /// what the threads sent.
+    #[cfg(feature = "std")]
+    #[cfg_attr(not(any(target_arch = "m68k", target_arch = "powerpc")), allow(dead_code))]
+    Pass,
     /// The window has been drawn again; what the program draws itself has to follow.
     Update,
     /// The user went to the menus: with the mouse in the menu bar or with a

@@ -215,6 +215,64 @@ it shows text that was written after the program last asked for an event: a "hel
 program that returns from `main` after its event loop does not. `#[mac_main(std)]` is still
 accepted and changes nothing. `run_app!` and `run_dialog!` write a plain `fn main` with `std`.
 
+### Threads
+
+On Mac OS 8.6 and 9 a PowerPC program's `std::thread` threads are preemptive Multiprocessing
+Services tasks, which must not call the Toolbox (QuickDraw, windows, menus, dialogs, events, the
+Memory Manager's handles, resources, networking). Elsewhere (68k, older PowerPC systems) they
+are the Thread Manager's cooperative threads; the framework applies the same rule there, so a
+program behaves the same everywhere. **Only the main thread calls the Toolbox**, and the
+framework enforces it:
+
+- **The compiler.** Every type through which the Toolbox is reached (windows, ports, `Handle`,
+  `HVec`, `MacString`, `QuickDraw`, menus, controls, dialogs, the networking types, the app's
+  context, the gui's `Ui`) is neither `Send` nor `Sync`: moving one into `thread::spawn` or
+  using it from a `thread::scope` thread is a compile error ("cannot be sent between threads
+  safely").
+- **At run time.** A Toolbox function that takes no such value (`sound::sys_beep`,
+  `Handle::new`, the drawing functions, `init::init_all`, `events::wait_next_event`, ...)
+  panics when a thread calls it: "sound::sys_beep called off the main thread: only the main
+  thread may call the Toolbox (send it what to do through a std::sync::mpsc channel)".
+
+A worker hands its results over with plain std: a `std::sync::mpsc` channel (or an
+`Arc<Mutex<..>>`, an atomic). The program keeps the `Receiver` and empties it where its loop
+gives it a turn: in `Application::idle`, in a gui window's `ui` (which runs on each pass of the
+loop while threads are running, and about four times a second when none is, so a thread's last
+result is read too), or before each `wait_next_event` of a loop of its own.
+
+```rust
+fn init(&mut self, ctx: &mut Ctx) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let answer = compute();                     // no Toolbox here
+        let _ = tx.send(answer);
+        mac_toolbox::main_thread::wake();           // optional: no sleep before the next look
+    });
+    self.rx = Some(rx);
+}
+
+fn idle(&mut self, _ctx: &mut Ctx) {
+    if let Some(answer) = self.rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+        self.answer = answer;
+        self.window.inval_rect(&self.bounds);       // drawn at the next update
+    }
+}
+```
+
+While any thread the program made is running, the framework's loops sleep at most one tick in
+`WaitNextEvent` (`main_thread::sleep_ticks`, which a loop of the program's own uses too), so a
+result is read within a tick or so; with no thread running they sleep as long as before.
+`main_thread::wake()` after a send makes the loop's next sleep 0 (it only marks the wake: a Mac OS 9
+task may not call the Process Manager to end a sleep that has begun). Measured on Mac OS 9.2.1 in QEMU:
+a result reaches the main thread 6 ms after it is sent on average with a one-tick sleep (200 ms
+with the 30 ticks a loop with nothing to do might sleep), and a worker computing flat out loses
+nothing measurable to the shorter sleep. `mac-toolbox/examples/threads_window.rs` (a window, a
+worker that spins without ever yielding and one that sends results; `#![forbid(unsafe_code)]`)
+shows it: on Mac OS 9 the window stays live beside the spinner; on a Quadra the cooperative
+spinner holds the Mac until it stops; on a Macintosh Plus `thread::Builder::spawn` fails and the
+window says so. The loop's short sleep needs the C library's `__mac_threads_running`; with a C
+library that lacks it the loops sleep as before (the app framework's loop sleeps one tick anyway).
+
 ## A window written as for egui
 
 `mac-toolbox-gui` is a second way to write an application, beside `mac-toolbox-app`. A window is a function that says what is in it and what a click does:

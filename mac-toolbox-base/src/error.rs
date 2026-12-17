@@ -92,6 +92,7 @@ pub type MemResult<T> = Result<T, MemoryError>;
 /// Note that successful calls typically clear this value to 0.
 #[inline]
 pub fn last_mem_error() -> MemoryError {
+    crate::main_thread::assert_main("error::last_mem_error");
     let err = unsafe { mac_toolbox_sys::MemError() };
     MemoryError::from_os_err(err)
 }

@@ -139,8 +139,8 @@ pub use mac_toolbox_sys as sys;
 // collections and networking live in `mac-toolbox-base` (which the standard
 // library port can depend on) and are re-exported here under their old paths.
 pub use mac_toolbox_base::{
-    collections, compat, error, events, files, handle, init, mem, net, os, processes, quickdraw,
-    strings,
+    collections, compat, error, events, files, handle, init, main_thread, mem, net, os, processes,
+    quickdraw, strings,
 };
 
 // MacRoman encoding support (behind utf8 feature)

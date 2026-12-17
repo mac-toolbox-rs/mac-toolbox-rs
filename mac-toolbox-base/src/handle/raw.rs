@@ -336,6 +336,7 @@ impl RawHandle {
         clear: bool,
         strategy: AllocStrategy,
     ) -> Result<Self, HandleError> {
+        crate::main_thread::assert_main("handle::RawHandle::try_new_with_strategy");
         if size > sys::Size::MAX as usize {
             return Err(HandleError::OutOfMemory);
         }
@@ -560,6 +561,7 @@ impl RawHandle {
     /// from temporary memory.
     #[inline]
     pub fn temp_max_mem() -> usize {
+        crate::main_thread::assert_main("handle::RawHandle::temp_max_mem");
         let mut grow: sys::Size = 0;
         let size = unsafe { sys::TempMaxMem(&mut grow) };
         size.max(0) as usize
@@ -568,6 +570,7 @@ impl RawHandle {
     /// Get the total amount of free temporary memory.
     #[inline]
     pub fn temp_free_mem() -> usize {
+        crate::main_thread::assert_main("handle::RawHandle::temp_free_mem");
         let size = unsafe { sys::TempFreeMem() };
         size.max(0) as usize
     }
@@ -582,6 +585,6 @@ impl Drop for RawHandle {
     }
 }
 
-// Handles can be sent between "threads" (Thread Manager contexts)
-// but the Memory Manager itself isn't thread-safe, so no Sync
-unsafe impl Send for RawHandle {}
+// Not Send and not Sync: the Memory Manager is the main thread's, and a Mac OS 9
+// task (a std thread) must not even dispose of a handle. See crate::main_thread.
+impl !Send for RawHandle {}

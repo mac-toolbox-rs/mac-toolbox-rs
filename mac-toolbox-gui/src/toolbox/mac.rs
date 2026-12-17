@@ -18,6 +18,14 @@ fn rect(r: Rect) -> sys::Rect { sys::Rect { top: r.top, left: r.left, bottom: r.
 /// An empty Toolbox string.
 const NOTHING: *const u8 = &0;
 
+/// With std: panic when the caller is not the main thread (see mac-toolbox-base's
+/// `main_thread`). Nothing without std.
+#[inline(always)]
+#[cfg_attr(feature = "std", track_caller)]
+pub fn assert_main(what: &'static str) {
+    mac_toolbox_core::main_thread::assert_main(what)
+}
+
 /// What a program does first: InitGraf, InitFonts, InitWindows, InitMenus,
 /// TEInit, InitDialogs and InitCursor.
 #[inline]
@@ -199,7 +207,13 @@ pub fn modal_hit() -> i16 {
     #[cfg(all(feature = "std", not(target_os = "aux")))]
     mac_toolbox_core::console::mark_seen();
     let mut item = MaybeUninit::<i16>::uninit();
-    unsafe { sys::ModalDialog(null_mut(), item.as_mut_ptr()); item.assume_init() }
+    // With std, while threads run: a filter that lets them run and ends with
+    // item 0 when the dialog's `ui` should read what they sent.
+    #[cfg(all(feature = "std", not(target_os = "aux")))]
+    let filter = mac_toolbox_core::main_thread::modal_filter(true);
+    #[cfg(not(all(feature = "std", not(target_os = "aux"))))]
+    let filter = null_mut();
+    unsafe { sys::ModalDialog(filter, item.as_mut_ptr()); item.assume_init() }
 }
 
 // ---------------------------------------------------------------------------
@@ -265,7 +279,11 @@ fn stock_alert(words: Words, id: i16) -> i16 {
     let mut item = 0;
     with_words(words, |text| unsafe {
         sys::ParamText(text, NOTHING, NOTHING, NOTHING);
-        item = if id == ALERT_ID { sys::NoteAlert(id, null_mut()) } else { sys::CautionAlert(id, null_mut()) };
+        #[cfg(all(feature = "std", not(target_os = "aux")))]
+        let filter = mac_toolbox_core::main_thread::modal_filter(false);
+        #[cfg(not(all(feature = "std", not(target_os = "aux"))))]
+        let filter = null_mut();
+        item = if id == ALERT_ID { sys::NoteAlert(id, filter) } else { sys::CautionAlert(id, filter) };
     });
     item
 }
@@ -350,6 +368,8 @@ pub fn edit_command(dialog: Dialog, item: i16) -> i16 {
 // Events
 // ---------------------------------------------------------------------------
 
+#[cfg(feature = "std")]
+const NULL: i16 = 0;
 const MOUSE_DOWN: i16 = 1;
 const KEY_DOWN: i16 = 3;
 const AUTO_KEY: i16 = 5;
@@ -360,6 +380,34 @@ const IN_MENU_BAR: i16 = 1;
 const IN_SYSTEM_WINDOW: i16 = 2;
 const IN_CONTENT: i16 = 3;
 const IN_DRAG: i16 = 4;
+
+/// With std: whether a pass of the event loop with no event runs `ui`: after
+/// a worker's `wake`, while any thread the program made is running, and
+/// otherwise a quarter of a second after the last such pass. The last is for
+/// a thread's final result, sent just before it ended (no thread is running
+/// any more when the loop looks), and for threads that the C library does
+/// not count.
+#[cfg(feature = "std")]
+fn threads_pass() -> bool {
+    use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
+    use mac_toolbox_core::main_thread;
+    /// When the last pass was, in ticks. The main thread's only.
+    static LAST_PASS: AtomicU32 = AtomicU32::new(0);
+    let now = unsafe { sys::TickCount() };
+    let pass = main_thread::take_wake()
+        || main_thread::threads_running().is_some_and(|n| n > 0)
+        || now.wrapping_sub(LAST_PASS.load(Relaxed)) >= 15;
+    if pass {
+        LAST_PASS.store(now, Relaxed);
+    }
+    pass
+}
+
+/// With std: the time the program's timer (`ui.wake_every`, `ui.every`) is
+/// due, kept through the passes made for threads, which run `ui` without
+/// ending the timer (0: none). The main thread's only.
+#[cfg(feature = "std")]
+static PASS_DEADLINE: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
 /// Whether the system has `WaitNextEvent`: asked once.
 fn has_wait_next_event() -> bool {
@@ -381,6 +429,14 @@ pub fn next_event(sleep: i16) -> Event {
     let event = record.as_mut_ptr();
     unsafe {
         let wake = sys::TickCount().wrapping_add(sleep as u32);
+        // With std: after a pass for the threads, the timer asked for before it.
+        #[cfg(feature = "std")]
+        let wake = {
+            use core::sync::atomic::Ordering::Relaxed;
+            let kept = PASS_DEADLINE.load(Relaxed);
+            PASS_DEADLINE.store(0, Relaxed);
+            if sleep != 0 && kept != 0 { kept } else { wake }
+        };
         loop {
             // With std: std's threads run while this one waits.
             #[cfg(feature = "std")]
@@ -388,6 +444,9 @@ pub fn next_event(sleep: i16) -> Event {
             if has_wait_next_event() {
                 // Up to a quarter of a second for other programs, less if the timer is sooner.
                 let rest = if sleep != 0 { (wake.wrapping_sub(sys::TickCount()) as i32).clamp(0, 15) } else { 15 };
+                // With std: a tick while threads are running, none after a `wake`.
+                #[cfg(feature = "std")]
+                let rest = mac_toolbox_core::main_thread::loop_sleep_ticks(rest as u32) as i32;
                 sys::WaitNextEvent(-1, event, rest, null_mut());
             } else {
                 sys::SystemTask();
@@ -446,6 +505,15 @@ pub fn next_event(sleep: i16) -> Event {
             // A key no text field took.
             if what == KEY_DOWN || what == AUTO_KEY { return Event::Key(character) }
             if sleep != 0 && (sys::TickCount().wrapping_sub(wake) as i32) >= 0 { return Event::Tick }
+            // With std: a pass of the loop with nothing to do runs `ui`,
+            // which reads what the program's threads sent: each pass while
+            // any is running or after a `wake`, a quarter of a second apart
+            // otherwise. A timer the program asked for stays due when it was.
+            #[cfg(feature = "std")]
+            if what == NULL && threads_pass() {
+                if sleep != 0 { PASS_DEADLINE.store(wake, core::sync::atomic::Ordering::Relaxed) }
+                return Event::Pass;
+            }
         }
     }
 }

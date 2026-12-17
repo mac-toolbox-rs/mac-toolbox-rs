@@ -118,6 +118,7 @@ pub use types::{Pattern, RGBColor};
 /// ```
 #[inline]
 pub fn random() -> i16 {
+    crate::main_thread::assert_main("quickdraw::random");
     unsafe { sys::Random() }
 }
 
@@ -194,6 +195,7 @@ impl CursorHandle {
 /// ```
 #[inline]
 pub fn get_cursor(id: i16) -> Option<CursorHandle> {
+    crate::main_thread::assert_main("quickdraw::get_cursor");
     let handle = unsafe { sys::GetCursor(id) };
     if handle.is_null() {
         None
@@ -213,6 +215,7 @@ pub fn get_cursor(id: i16) -> Option<CursorHandle> {
 /// ```
 #[inline]
 pub fn set_cursor(cursor: &CursorHandle) {
+    crate::main_thread::assert_main("quickdraw::set_cursor");
     unsafe {
         // Dereference the handle to get the Cursor pointer
         let cursor_ptr = *cursor.0;
@@ -228,6 +231,7 @@ pub fn set_cursor(cursor: &CursorHandle) {
 /// stored in QDGlobals after QuickDraw initialization.
 #[inline]
 pub fn set_arrow_cursor() {
+    crate::main_thread::assert_main("quickdraw::set_arrow_cursor");
     unsafe {
         let qd = qd_globals_ptr();
         // Get the arrow cursor from QDGlobals and set it
@@ -242,6 +246,7 @@ pub fn set_arrow_cursor() {
 /// balanced by a call to `show_cursor`.
 #[inline]
 pub fn hide_cursor() {
+    crate::main_thread::assert_main("quickdraw::hide_cursor");
     unsafe { sys::HideCursor() }
 }
 
@@ -250,6 +255,7 @@ pub fn hide_cursor() {
 /// Makes the cursor visible again after `hide_cursor`.
 #[inline]
 pub fn show_cursor() {
+    crate::main_thread::assert_main("quickdraw::show_cursor");
     unsafe { sys::ShowCursor() }
 }
 
@@ -258,6 +264,7 @@ pub fn show_cursor() {
 /// Hides the cursor until the mouse moves. Useful when the user is typing.
 #[inline]
 pub fn obscure_cursor() {
+    crate::main_thread::assert_main("quickdraw::obscure_cursor");
     unsafe { sys::ObscureCursor() }
 }
 
@@ -295,6 +302,7 @@ pub fn obscure_cursor() {
 pub struct QuickDraw {
     // Zero-sized type - just a namespace for QD globals access
     _private: (),
+    _main_only: crate::main_thread::MainThreadOnly,
 }
 
 impl QuickDraw {
@@ -303,7 +311,8 @@ impl QuickDraw {
     /// This should only be called after MacApp has initialized QuickDraw.
     #[inline]
     pub fn new() -> Self {
-        Self { _private: () }
+        crate::main_thread::assert_main("quickdraw::QuickDraw::new");
+        Self { _private: (), _main_only: crate::main_thread::MainThreadOnly }
     }
 
     // ========================================================================

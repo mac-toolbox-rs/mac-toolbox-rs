@@ -13,7 +13,8 @@
 //! - **The root** is `mac-toolbox-core`'s: `windows`, `quickdraw`, `events`,
 //!   `menus`, `dialogs`, `controls`, `textedit`, `resources`, `files`, `net`,
 //!   `strings`, `collections`, `handle`, `init`, `os`, `processes`, `sound`,
-//!   `sys` (the raw bindings), `console` (feature `std`), `encoding` (`utf8`),
+//!   `sys` (the raw bindings), `main_thread` (what only the main thread may
+//!   do, and the threads' side of the event loop), `console` (feature `std`), `encoding` (`utf8`),
 //!   `panic` (`panic_alert`), and the macros `p!`, `m!`, `hvec!` and
 //!   `#[mac_main]` (the entry point of a program without std; with the
 //!   feature `std` the program's `main` is an ordinary `fn main`), and
@@ -67,6 +68,12 @@
 //! its environment, and the `processes::at_exit` hooks (open network
 //! streams released) run when `main` returns or the program calls
 //! `std::process::exit`. `run_app!` and `run_dialog!` write a plain `fn main`.
+//!
+//! Threads (`std::thread`) never touch the Toolbox: the types that reach it
+//! cannot be moved into one, and the functions panic when a thread calls
+//! them. A worker sends its results through a plain `std::sync::mpsc`
+//! channel, and the program reads them in `Application::idle` (or in a gui
+//! window's `ui`); see `main_thread` and `examples/threads_window.rs`.
 //!
 //! On the development computer (anything but the two Mac CPUs) only `rsrc`,
 //! the macros and `gui` (with its pretend Toolbox) are there.

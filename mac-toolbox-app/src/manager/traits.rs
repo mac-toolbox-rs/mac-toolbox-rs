@@ -156,6 +156,7 @@ pub struct AppContextBase {
     pub(crate) screen_bounds: mac_toolbox_core::quickdraw::Rect,
     /// Reserved for future network availability tracking.
     pub(crate) _network_available: bool,
+    pub(crate) _main_only: mac_toolbox_core::main_thread::MainThreadOnly,
 }
 
 /// Generic AppContext that tracks installed managers at the type level.

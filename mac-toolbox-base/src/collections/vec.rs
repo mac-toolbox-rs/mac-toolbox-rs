@@ -543,7 +543,7 @@ impl<T> Drop for HVec<T> {
     }
 }
 
-unsafe impl<T: Send> Send for HVec<T> {}
+impl<T> !Send for HVec<T> {} // nor Sync: the Memory Manager is the main thread's (crate::main_thread)
 
 // ============================================================================
 // HVecBuilder - Safe initialization pattern

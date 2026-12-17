@@ -85,6 +85,15 @@ pub fn quickdraw_started() -> bool {
 /// [`crate::panic_alert`]).
 #[inline]
 pub fn init_graf() {
+    crate::main_thread::assert_main("init::init_graf");
+    init_graf_any_thread()
+}
+
+/// [`init_graf`] without the main-thread check, for the console, which the C
+/// library's proxy threads (Thread Manager threads of the main task, which
+/// may call the Toolbox) call.
+#[inline]
+pub(crate) fn init_graf_any_thread() {
     if once(GRAF) {
         #[cfg(all(feature = "std", target_os = "aux"))]
         crate::processes::enter();
@@ -99,6 +108,12 @@ pub fn init_graf() {
 /// Requires [`init_graf`] to have been called first.
 #[inline]
 pub fn init_fonts() {
+    crate::main_thread::assert_main("init::init_fonts");
+    init_fonts_any_thread()
+}
+
+#[inline]
+pub(crate) fn init_fonts_any_thread() {
     if once(FONTS) {
         unsafe { sys::InitFonts() };
     }
@@ -109,6 +124,12 @@ pub fn init_fonts() {
 /// Requires [`init_fonts`] to have been called first.
 #[inline]
 pub fn init_windows() {
+    crate::main_thread::assert_main("init::init_windows");
+    init_windows_any_thread()
+}
+
+#[inline]
+pub(crate) fn init_windows_any_thread() {
     if once(WINDOWS) {
         unsafe { sys::InitWindows() };
     }
@@ -119,6 +140,7 @@ pub fn init_windows() {
 /// Requires [`init_windows`] to have been called first.
 #[inline]
 pub fn init_menus() {
+    crate::main_thread::assert_main("init::init_menus");
     if once(MENUS) {
         unsafe { sys::InitMenus() };
     }
@@ -129,6 +151,7 @@ pub fn init_menus() {
 /// Requires [`init_menus`] to have been called first.
 #[inline]
 pub fn te_init() {
+    crate::main_thread::assert_main("init::te_init");
     if once(TE) {
         unsafe { sys::TEInit() };
     }
@@ -139,6 +162,7 @@ pub fn te_init() {
 /// Requires [`te_init`] to have been called first.
 #[inline]
 pub fn init_dialogs() {
+    crate::main_thread::assert_main("init::init_dialogs");
     if once(DIALOGS) {
         unsafe { sys::InitDialogs(None) };
     }
@@ -150,6 +174,7 @@ pub fn init_dialogs() {
 /// This also seeds the random number generator from the system time.
 #[inline]
 pub fn init_cursor() {
+    crate::main_thread::assert_main("init::init_cursor");
     unsafe {
         // Seed the random number generator from system time
         sys::GetDateTime(crate::quickdraw::qd_rand_seed_ptr(qd_globals_mut_ptr()));
@@ -178,6 +203,7 @@ pub fn init_cursor() {
 /// // All managers are now initialized
 /// ```
 pub fn init_all() {
+    crate::main_thread::assert_main("init::init_all");
     init_graf();
     init_fonts();
     init_windows();

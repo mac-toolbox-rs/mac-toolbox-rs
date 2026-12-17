@@ -100,6 +100,7 @@ impl Resource {
     /// file: the application's first, then the System's.
     #[inline]
     pub fn get(res_type: ResType, id: i16) -> Option<Self> {
+        crate::main_thread::assert_main("resources::Resource::get");
         Self::found(unsafe { sys::GetResource(res_type.0, id) })
     }
 
@@ -107,12 +108,14 @@ impl Resource {
     /// which is the application's own unless the program has opened another.
     #[inline]
     pub fn get_in_current_file(res_type: ResType, id: i16) -> Option<Self> {
+        crate::main_thread::assert_main("resources::Resource::get_in_current_file");
         Self::found(unsafe { sys::Get1Resource(res_type.0, id) })
     }
 
     /// The resource of this type with this name.
     #[inline]
     pub fn get_named(res_type: ResType, name: &pstr) -> Option<Self> {
+        crate::main_thread::assert_main("resources::Resource::get_named");
         Self::found(unsafe { sys::GetNamedResource(res_type.0, name.as_ptr()) })
     }
 
@@ -185,24 +188,28 @@ pub mod attrs {
 /// application's own unless the program has opened another.
 #[inline]
 pub fn types() -> Types {
-    Types { next: 1, count: unsafe { sys::Count1Types() } }
+    crate::main_thread::assert_main("resources::types");
+    Types { _main_only: crate::main_thread::MainThreadOnly, next: 1, count: unsafe { sys::Count1Types() } }
 }
 
 /// The resources of one type in the current resource file.
 #[inline]
 pub fn of_type(res_type: ResType) -> Resources {
-    Resources { res_type, next: 1, count: unsafe { sys::Count1Resources(res_type.0) } }
+    crate::main_thread::assert_main("resources::of_type");
+    Resources { _main_only: crate::main_thread::MainThreadOnly, res_type, next: 1, count: unsafe { sys::Count1Resources(res_type.0) } }
 }
 
 /// The error code of the last Resource Manager call; 0 when it succeeded.
 #[inline]
 pub fn last_error() -> i16 {
+    crate::main_thread::assert_main("resources::last_error");
     unsafe { sys::ResError() }
 }
 
 /// One string of a string list (`STR#`) resource. `index` counts from 1.
 /// The string is empty if there is no such list or no such string.
 pub fn string_from_list(list_id: i16, index: i16) -> Pstr255 {
+    crate::main_thread::assert_main("resources::string_from_list");
     let mut s = Pstr255::new();
     unsafe { sys::GetIndString(s.as_mut_ptr(), list_id, index) };
     s
@@ -211,6 +218,7 @@ pub fn string_from_list(list_id: i16, index: i16) -> Pstr255 {
 /// Iterator over resource types; see [`types`].
 #[derive(Clone, Debug)]
 pub struct Types {
+    _main_only: crate::main_thread::MainThreadOnly,
     next: i16,
     count: i16,
 }
@@ -232,6 +240,7 @@ impl Iterator for Types {
 /// Iterator over the resources of a type; see [`of_type`].
 #[derive(Clone, Debug)]
 pub struct Resources {
+    _main_only: crate::main_thread::MainThreadOnly,
     res_type: ResType,
     next: i16,
     count: i16,

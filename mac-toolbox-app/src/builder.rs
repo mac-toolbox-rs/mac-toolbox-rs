@@ -49,6 +49,8 @@ static mut APP_BUILDER_CREATED: bool = false;
 /// ```
 pub struct AppBuilder<Managers: ManagerSet = ()> {
     _managers: PhantomData<Managers>,
+    // Neither `Send` nor `Sync`: it starts the Toolbox, on the main thread.
+    _main_only: mac_toolbox_core::main_thread::MainThreadOnly,
 }
 
 impl AppBuilder<()> {
@@ -63,6 +65,7 @@ impl AppBuilder<()> {
     /// instance can exist per program.
     #[inline]
     pub fn new() -> Self {
+        mac_toolbox_core::main_thread::assert_main("AppBuilder::new");
         // Ensure only one AppBuilder is ever created.
         // Safety: Classic Mac OS is single-threaded, so no synchronization needed.
         unsafe {
@@ -76,6 +79,7 @@ impl AppBuilder<()> {
 
         AppBuilder {
             _managers: PhantomData,
+            _main_only: mac_toolbox_core::main_thread::MainThreadOnly,
         }
     }
 }
@@ -120,6 +124,7 @@ impl<M: ManagerSet> AppBuilder<M> {
         N::init();
         AppBuilder {
             _managers: PhantomData,
+            _main_only: mac_toolbox_core::main_thread::MainThreadOnly,
         }
     }
 
@@ -140,6 +145,7 @@ impl<M: ManagerSet> AppBuilder<M> {
         MinimalManagers::init_all();
         AppBuilder {
             _managers: PhantomData,
+            _main_only: mac_toolbox_core::main_thread::MainThreadOnly,
         }
     }
 
@@ -161,6 +167,7 @@ impl<M: ManagerSet> AppBuilder<M> {
         StandardManagers::init_all();
         AppBuilder {
             _managers: PhantomData,
+            _main_only: mac_toolbox_core::main_thread::MainThreadOnly,
         }
     }
 
@@ -181,6 +188,7 @@ impl<M: ManagerSet> AppBuilder<M> {
         NetworkManagers::init_all();
         AppBuilder {
             _managers: PhantomData,
+            _main_only: mac_toolbox_core::main_thread::MainThreadOnly,
         }
     }
 }

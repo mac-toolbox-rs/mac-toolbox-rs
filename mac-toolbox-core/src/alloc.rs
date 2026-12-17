@@ -42,11 +42,25 @@ use core::ptr::NonNull;
 /// The `realloc` implementation first attempts to resize the block in-place
 /// using `SetPtrSize`. If that fails (e.g., due to fragmentation), it falls
 /// back to allocating a new block, copying data, and freeing the old block.
+///
+/// # Threads (feature `std`)
+///
+/// The Memory Manager is the main thread's (see `main_thread`). As the
+/// allocator of one collection (`Vec::new_in(MacAllocator)`), allocating or
+/// freeing on another thread panics. As a program's `#[global_allocator]`,
+/// where a panic is not allowed, an allocation on another thread fails (the
+/// program then ends with std's "memory allocation failed") and a block freed
+/// there is left allocated: a std program with threads keeps std's own
+/// allocator, which every thread may use.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct MacAllocator;
 
 unsafe impl GlobalAlloc for MacAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        #[cfg(feature = "std")]
+        if !crate::main_thread::is_current() {
+            return core::ptr::null_mut();
+        }
         // NewPtr guarantees 4-byte alignment (word-aligned on PPC)
         // For higher alignment, we allocate extra and align manually
         if layout.align() <= 4 {
@@ -68,6 +82,10 @@ unsafe impl GlobalAlloc for MacAllocator {
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        #[cfg(feature = "std")]
+        if !crate::main_thread::is_current() {
+            return;
+        }
         let raw = if layout.align() <= 4 {
             ptr
         } else {
@@ -79,6 +97,10 @@ unsafe impl GlobalAlloc for MacAllocator {
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        #[cfg(feature = "std")]
+        if !crate::main_thread::is_current() {
+            return core::ptr::null_mut();
+        }
         if layout.align() <= 4 {
             mac_toolbox_sys::NewPtrClear(layout.size() as mac_toolbox_sys::Size) as *mut u8
         } else {
@@ -92,6 +114,10 @@ unsafe impl GlobalAlloc for MacAllocator {
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        #[cfg(feature = "std")]
+        if !crate::main_thread::is_current() {
+            return core::ptr::null_mut();
+        }
         // For simple 4-byte aligned allocations, try in-place resize first
         if layout.align() <= 4 {
             // Clear MemError and try SetPtrSize
@@ -135,6 +161,9 @@ fn align_ptr(ptr: *mut u8, align: usize) -> *mut u8 {
 /// allocator.
 unsafe impl Allocator for MacAllocator {
     fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+        // The Memory Manager is the main thread's (a `Vec<T, MacAllocator>`
+        // is `Send`, so this is checked here and not by the compiler).
+        crate::main_thread::assert_main("alloc::MacAllocator::allocate");
         if layout.size() == 0 {
             // Nothing to allocate: any well-aligned address will do.
             let dangling = layout.align() as *mut u8;
@@ -145,6 +174,7 @@ unsafe impl Allocator for MacAllocator {
     }
 
     unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: Layout) {
+        crate::main_thread::assert_main("alloc::MacAllocator::deallocate");
         if layout.size() != 0 {
             GlobalAlloc::dealloc(self, ptr.as_ptr(), layout);
         }

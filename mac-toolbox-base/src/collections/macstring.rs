@@ -476,7 +476,7 @@ impl Drop for MacString {
     }
 }
 
-unsafe impl Send for MacString {}
+impl !Send for MacString {} // nor Sync: the Memory Manager is the main thread's (crate::main_thread)
 
 // ============================================================================
 // MacStringRef - Immutable locked access

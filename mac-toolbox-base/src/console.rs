@@ -117,6 +117,7 @@ fn console() -> &'static mut Console {
 /// before the first output; after that it is ignored and `false` is the
 /// answer.
 pub fn set_output(output: Output) -> bool {
+    crate::main_thread::assert_main("console::set_output");
     let c = console();
     if c.state != 0 {
         return false;
@@ -127,11 +128,13 @@ pub fn set_output(output: Output) -> bool {
 
 /// Where standard output and standard error go.
 pub fn output() -> Output {
+    crate::main_thread::assert_main("console::output");
     console().output
 }
 
 /// True when the console window is open.
 pub fn window_is_open() -> bool {
+    crate::main_thread::assert_main("console::window_is_open");
     let c = console();
     c.output == Output::Window && c.state > 0
 }
@@ -149,6 +152,7 @@ pub(crate) fn ending_cleanly() {
 /// loop calls the Toolbox directly calls it before each `WaitNextEvent`.
 #[inline]
 pub fn mark_seen() {
+    crate::main_thread::assert_main("console::mark_seen");
     console().unseen = false;
 }
 
@@ -156,6 +160,7 @@ pub fn mark_seen() {
 /// `EndUpdate` (which the caller makes) and give `true`. The framework's
 /// event loop calls this for every update event.
 pub fn update(window: crate::windows::WindowId) -> bool {
+    crate::main_thread::assert_main("console::update");
     let c = console();
     if c.state <= 0 || c.output != Output::Window || window.as_ptr() != c.win {
         return false;
@@ -167,6 +172,7 @@ pub fn update(window: crate::windows::WindowId) -> bool {
 
 /// True if `window` is the console window.
 pub fn is_console_window(window: crate::windows::WindowId) -> bool {
+    crate::main_thread::assert_main("console::is_console_window");
     let c = console();
     c.state > 0 && c.output == Output::Window && window.as_ptr() == c.win
 }
@@ -204,9 +210,9 @@ fn open_window(c: &mut Console) {
     c.state = -1;
     // The Toolbox, each manager once: the program may have started it
     // already, or start it later, through the same functions.
-    crate::init::init_graf();
-    crate::init::init_fonts();
-    crate::init::init_windows();
+    crate::init::init_graf_any_thread();
+    crate::init::init_fonts_any_thread();
+    crate::init::init_windows_any_thread();
     unsafe {
         let gray = sys::GetGrayRgn();
         let mut screen = if gray.is_null() { rect(0, 0, 342, 512) } else { (**gray).rgnBBox };

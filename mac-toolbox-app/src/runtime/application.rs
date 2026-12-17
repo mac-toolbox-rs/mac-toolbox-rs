@@ -280,6 +280,13 @@ pub trait Application<M: ManagerSet = StandardManagers>: Sized {
     ///
     /// Use this for background tasks like cursor blinking, auto-save, etc.
     /// The default implementation does nothing.
+    ///
+    /// The loop sleeps one tick at most, so this runs about 60 times a
+    /// second when nothing else happens. With std it is also where results
+    /// from worker threads are read: keep the `std::sync::mpsc::Receiver` in
+    /// the application and empty it here with `try_iter()` (a worker may call
+    /// `main_thread::wake()` after sending, so that the loop does not sleep
+    /// before its next look).
     #[allow(unused_variables)]
     fn idle(&mut self, ctx: &mut AppContext<M>) {}
 

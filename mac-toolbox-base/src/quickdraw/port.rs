@@ -60,6 +60,7 @@ use core::marker::PhantomData;
 /// ensuring only one port exists at a time.
 pub struct BWGraphicsPen<'a> {
     _marker: PhantomData<&'a ()>,
+    _main_only: crate::main_thread::MainThreadOnly,
 }
 
 impl<'a> BWGraphicsPen<'a> {
@@ -72,6 +73,7 @@ impl<'a> BWGraphicsPen<'a> {
     pub unsafe fn new() -> Self {
         Self {
             _marker: PhantomData,
+            _main_only: crate::main_thread::MainThreadOnly,
         }
     }
 }
@@ -108,6 +110,7 @@ impl<'a> BWGraphicsPen<'a> {
 /// ```
 pub struct GraphicsPen<'a> {
     _marker: PhantomData<&'a ()>,
+    _main_only: crate::main_thread::MainThreadOnly,
 }
 
 impl<'a> GraphicsPen<'a> {
@@ -120,6 +123,7 @@ impl<'a> GraphicsPen<'a> {
     pub unsafe fn new() -> Self {
         Self {
             _marker: PhantomData,
+            _main_only: crate::main_thread::MainThreadOnly,
         }
     }
 }
@@ -406,6 +410,7 @@ use crate::windows::Window;
 /// ```
 #[inline]
 pub fn set_port<'a>(window: &'a impl Window) -> GraphicsPen<'a> {
+    crate::main_thread::assert_main("quickdraw::set_port");
     unsafe {
         sys::SetPort(window.as_ptr());
         GraphicsPen::new()

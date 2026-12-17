@@ -53,3 +53,7 @@ name = "facade_demo"
 [[example]]
 name = "facade_counter"
 required-features = ["gui"]
+
+[[example]]
+name = "threads_window"
+required-features = ["std"]

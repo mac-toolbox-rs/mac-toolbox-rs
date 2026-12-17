@@ -212,6 +212,9 @@ pub fn draw_text<const N: usize>(_text: &Str<N>) { drew() }
 pub fn draw_number(_number: i16) { drew() }
 pub fn beep() { note("beep".into()) }
 pub fn init() {}
+/// The pretend Toolbox has no main-thread rule.
+#[inline(always)]
+pub fn assert_main(_what: &'static str) {}
 pub fn flush_events() {}
 pub fn select_item_text(_dialog: Dialog, item: i16) { note(format!("item {item}: select its text")) }
 pub fn install_outline(_dialog: Dialog, _item: i16) {}

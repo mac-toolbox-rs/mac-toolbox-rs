@@ -17,6 +17,7 @@
 /// ```
 #[inline(always)]
 pub fn compact_mem(needed: usize) -> usize {
+    crate::main_thread::assert_main("mem::compact_mem");
     unsafe { mac_toolbox_sys::CompactMem(needed as mac_toolbox_sys::Size) as usize }
 }
 
@@ -33,6 +34,7 @@ pub fn compact_mem(needed: usize) -> usize {
 /// ```
 #[inline(always)]
 pub fn free_mem() -> usize {
+    crate::main_thread::assert_main("mem::free_mem");
     unsafe { mac_toolbox_sys::FreeMem() as usize }
 }
 
@@ -55,6 +57,7 @@ pub fn free_mem() -> usize {
 /// ```
 #[inline(always)]
 pub fn max_mem(grow: Option<&mut usize>) -> usize {
+    crate::main_thread::assert_main("mem::max_mem");
     let mut grow_val: mac_toolbox_sys::Size = 0;
     let result = unsafe { mac_toolbox_sys::MaxMem(&mut grow_val) };
     if let Some(g) = grow {

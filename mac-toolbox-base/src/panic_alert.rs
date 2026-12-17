@@ -51,7 +51,11 @@ pub fn install_alert_hook() {
     INSTALLED.store(true, Relaxed);
     let previous = std::panic::take_hook();
     std::panic::set_hook(std::boxed::Box::new(move |info| {
-        if !program_has_alert() {
+        // Another thread may not call the Toolbox, not even the Resource
+        // Manager to look for the alert: std's message (which the C library
+        // writes to the console through the main thread), then `abort`; with
+        // panic=unwind only that thread ends.
+        if !crate::main_thread::is_current() || !program_has_alert() {
             return previous(info);
         }
         let message = match info.payload().downcast_ref::<&str>() {
@@ -137,6 +141,9 @@ fn show_alert_text(message: &str, file: &str, line: u32, col: u32) -> ! {
 
 #[cfg(not(target_os = "aux"))]
 extern "C" fn install_at_start() {
+    // On the main thread, before `main`: the bounds of its stack, which tell
+    // it apart from the other threads (see `main_thread`).
+    crate::main_thread::record_main_stack();
     install_once();
 }
 

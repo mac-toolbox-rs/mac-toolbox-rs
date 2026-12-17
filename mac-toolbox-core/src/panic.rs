@@ -34,6 +34,7 @@ pub const PANIC_ALERT_ID: i16 = 32100;
 ///
 /// This function never returns - it displays the alert and then exits.
 pub fn show_panic_alert_with_line(line: u32) -> ! {
+    crate::main_thread::assert_main("panic::show_panic_alert_with_line");
     // Use static mutable buffers for Pascal strings
     // Pre-initialize with "panic at line " prefix (14 bytes)
     static mut PSTR_BUF: [u8; 256] = [0; 256];
@@ -139,6 +140,7 @@ pub fn show_panic_alert_with_location(
     line: u32,
     col: u32,
 ) -> ! {
+    crate::main_thread::assert_main("panic::show_panic_alert_with_location");
     static mut PSTR_BUF: [u8; 256] = [0; 256];
     static EMPTY: [u8; 1] = [0];
 
@@ -286,6 +288,7 @@ pub fn show_panic_alert_with_message(
     line: u32,
     col: u32,
 ) -> ! {
+    crate::main_thread::assert_main("panic::show_panic_alert_with_message");
     static EMPTY: [u8; 1] = [0];
 
     unsafe {

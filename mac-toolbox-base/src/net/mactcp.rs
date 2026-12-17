@@ -132,18 +132,20 @@ fn release_all() {
 #[derive(Clone, Copy)]
 pub struct MacTcp {
     refnum: i16,
+    _main_only: crate::main_thread::MainThreadOnly,
 }
 
 impl MacTcp {
     /// Open the `.IPP` driver. It stays open: a program does not close it.
     pub fn open() -> MacTcpResult<Self> {
+        crate::main_thread::assert_main("net::mactcp::MacTcp::open");
         let mut refnum: i16 = 0;
         let err = unsafe { sys::OpenDriver(b"\x04.IPP".as_ptr() as sys::ConstStringPtr, &mut refnum) };
         if err != 0 {
             return Err(err);
         }
         crate::processes::at_exit(release_all);
-        Ok(Self { refnum })
+        Ok(Self { refnum, _main_only: crate::main_thread::MainThreadOnly })
     }
 
     /// The driver's reference number.

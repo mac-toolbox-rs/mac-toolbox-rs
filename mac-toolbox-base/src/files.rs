@@ -30,12 +30,14 @@ pub struct VolumeInfo {
 /// The default volume: the one the application was started from, unless the
 /// program has chosen another.
 pub fn default_volume() -> OsResult<VolumeInfo> {
+    crate::main_thread::assert_main("files::default_volume");
     volume_on_drive(0)
 }
 
 /// The volume in a drive, by drive number (1 is the first floppy drive; 0
 /// means the default volume).
 pub fn volume_on_drive(drive: i16) -> OsResult<VolumeInfo> {
+    crate::main_thread::assert_main("files::volume_on_drive");
     // The Toolbox is given room for the longest string, whatever it writes.
     let mut name = Pstr255::new();
     let mut ref_num = 0i16;

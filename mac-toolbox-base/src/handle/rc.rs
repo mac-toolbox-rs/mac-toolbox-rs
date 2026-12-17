@@ -276,9 +276,9 @@ impl<T> Drop for Hrc<T> {
     }
 }
 
-// Safety: Hrc can be sent between threads if T can be sent.
-// (Though Classic Mac OS is single-threaded, this is correct for Rust's model)
-unsafe impl<T: Send> Send for Hrc<T> {}
+// Not Send and not Sync: the Memory Manager is the main thread's
+// (see crate::main_thread).
+impl<T> !Send for Hrc<T> {}
 
 // Note: Hrc is NOT Sync because the reference count uses Cell (not atomic)
 // and the Memory Manager is not thread-safe anyway.

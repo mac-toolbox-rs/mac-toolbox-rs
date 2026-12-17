@@ -418,6 +418,7 @@ impl TextEditId {
     #[inline]
     #[allow(dead_code)]
     pub fn from_raw(handle: sys::TEHandle) -> Self {
+        crate::main_thread::assert_main("textedit::TextEditId::from_raw");
         Self(handle)
     }
 
@@ -975,6 +976,7 @@ impl TextEditHandle {
     /// Create a TextEditHandle from a raw pointer.
     #[inline]
     pub fn new(handle: sys::TEHandle) -> Self {
+        crate::main_thread::assert_main("textedit::TextEditHandle::new");
         Self(handle)
     }
 

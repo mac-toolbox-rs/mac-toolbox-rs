@@ -57,6 +57,7 @@ impl Menu {
     /// ```
     #[inline]
     pub fn from_resource(id: ResourceId<MenuMarker>) -> Option<Self> {
+        crate::main_thread::assert_main("menus::Menu::from_resource");
         let handle = unsafe { sys::GetMenu(id.get()) };
         if handle.is_null() {
             None
@@ -180,7 +181,7 @@ impl MenuSelection {
 ///     menus.draw();
 /// }
 /// ```
-pub struct MenuBar;
+pub struct MenuBar(crate::main_thread::MainThreadOnly);
 
 impl MenuBar {
     /// Create a new MenuBar handle.
@@ -188,7 +189,8 @@ impl MenuBar {
     /// Typically obtained via `EventContext::menu_bar()` rather than directly.
     #[inline]
     pub fn new() -> Self {
-        Self
+        crate::main_thread::assert_main("menus::MenuBar::new");
+        Self(crate::main_thread::MainThreadOnly)
     }
 
     /// Append a menu to the end of the menu bar.

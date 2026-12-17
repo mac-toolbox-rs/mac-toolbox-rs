@@ -176,6 +176,7 @@ impl RGBColor {
     /// This calls the Toolbox InvertColor function.
     #[inline]
     pub fn invert(&mut self) {
+        crate::main_thread::assert_main("quickdraw::RGBColor::invert");
         unsafe { sys::InvertColor(&mut self.0) };
     }
 

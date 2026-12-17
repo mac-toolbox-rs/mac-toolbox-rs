@@ -80,7 +80,7 @@ const CLOSE: u8 = 1;
 const QUIT: u8 = 2;
 /// The window has just been made and has not had its first run of `ui`.
 const OPENING: u8 = 4;
-pub struct Cx { state: u8, wake: i16 }
+pub struct Cx { state: u8, wake: i16, _main_only: core::marker::PhantomData<*const ()> }
 
 /// The item `$n` of the window `$ui` is for.
 #[macro_export]
@@ -269,9 +269,9 @@ fn title_buttons<T: Titled>(dialog: Dialog, first: i16, max: i16, list: &[T]) {
 
 /// QuickDraw, into one area of a window. Drawing is kept to the area, which
 /// starts out wiped.
-pub struct Port { dialog: Dialog, saved: usize }
+pub struct Port { dialog: Dialog, saved: usize, _main_only: core::marker::PhantomData<*const ()> }
 impl Port {
-    #[doc(hidden)] pub fn begin(dialog: Dialog, item: i16) -> Port { Port { dialog, saved: toolbox::begin_paint(dialog, item) } }
+    #[doc(hidden)] pub fn begin(dialog: Dialog, item: i16) -> Port { toolbox::assert_main("Port::begin"); Port { dialog, saved: toolbox::begin_paint(dialog, item), _main_only: core::marker::PhantomData } }
     #[doc(hidden)] pub fn end(self) { toolbox::end_paint(self.dialog, self.saved) }
     pub fn move_to(&mut self, x: i16, y: i16) { toolbox::move_to(x, y) }
     pub fn line_to(&mut self, x: i16, y: i16) { toolbox::line_to(x, y) }
@@ -322,6 +322,8 @@ fn handle<V: Window>(window: &mut V, record: &mut Open<V>, cx: &mut Cx, event: E
         }
         Event::Key(key) => deliver(window, record, cx, 0, key, 0),
         Event::Tick => deliver(window, record, cx, 0, 0, TICKED),
+        #[cfg(feature = "std")]
+        Event::Pass => deliver(window, record, cx, 0, 0, 0),
         Event::Update => deliver(window, record, cx, 0, 0, UPDATING),
         other => return Some(other),
     }
@@ -370,10 +372,12 @@ fn opened<D: Window>(cx: &mut Cx, dialog: Dialog) -> bool {
 /// program is to quit. The loop has the one call of `ui` there is, so the
 /// compiler puts the function's code here and nothing is called.
 fn run_modal<D: Window>(dialog: &mut D, dispose: bool) -> bool {
-    let mut cx = Cx { state: OPENING, wake: 0 };
+    let mut cx = Cx { state: OPENING, wake: 0, _main_only: core::marker::PhantomData };
     let mut record = new_record::<D>();
     let mut hit = 0;
     loop {
+        // With std, item 0 after the first run is also a pass of the loop made
+        // for the program's threads (see `toolbox::modal_hit`).
         deliver(dialog, &mut record, &mut cx, hit, 0, 0);
         if cx.state != 0 && !opened::<D>(&mut cx, record.dialog) { break }
         hit = modal_hit(dialog, &mut record, &mut cx);
@@ -385,6 +389,7 @@ fn run_modal<D: Window>(dialog: &mut D, dispose: bool) -> bool {
 
 /// Run a program that is one modal dialog and nothing else.
 pub fn run_one_dialog<D: Window>(dialog: &mut D) {
+    toolbox::assert_main("mac_toolbox_gui::run_dialog");
     toolbox::init();
     #[cfg(not(any(target_arch = "m68k", target_arch = "powerpc")))]
     toolbox::load_script();
@@ -396,12 +401,13 @@ pub fn run_one_dialog<D: Window>(dialog: &mut D) {
 
 /// Run an application whose one window is itself.
 pub fn run<A: App>() {
+    toolbox::assert_main("mac_toolbox_gui::run_app");
     toolbox::init();
     #[cfg(not(any(target_arch = "m68k", target_arch = "powerpc")))]
     { toolbox::load_script(); toolbox::register_menus(A::HOST_MENUS); }
     toolbox::install_menus(A::APPLE_MENU);
     let mut app = A::new();
-    let mut cx = Cx { state: 0, wake: 0 };
+    let mut cx = Cx { state: 0, wake: 0, _main_only: core::marker::PhantomData };
     let mut menu_shown = A::MENU_SHOWN;
     let mut record = open(&mut app, &mut cx);
     while cx.state & QUIT == 0 {

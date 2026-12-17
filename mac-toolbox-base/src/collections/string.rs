@@ -322,7 +322,7 @@ impl Drop for StringHandle {
     }
 }
 
-unsafe impl Send for StringHandle {}
+impl !Send for StringHandle {} // nor Sync: the Memory Manager is the main thread's (crate::main_thread)
 
 // ============================================================================
 // StringHandleRef - Immutable locked access

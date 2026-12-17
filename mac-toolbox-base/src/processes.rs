@@ -28,6 +28,7 @@ static mut EXIT_HOOKS: [Option<fn()>; MAX_EXIT_HOOKS] = [None; MAX_EXIT_HOOKS];
 /// through `exit`, so the hooks run; a panic of another thread ends only
 /// that thread.
 pub fn at_exit(hook: fn()) {
+    crate::main_thread::assert_main("processes::at_exit");
     // Safety: Classic Mac OS programs have one thread.
     unsafe {
         let hooks = &mut *(&raw mut EXIT_HOOKS);
@@ -127,6 +128,14 @@ pub fn enter() {
 /// ```
 #[allow(unreachable_code)]
 pub fn exit_to_shell() -> ! {
+    // Another thread: the hooks must run on the main thread. The C library's
+    // `exit` has the main thread end the program (Mac OS 9's preemptive
+    // tasks) or ends it from here (cooperative threads); either way the
+    // hooks run as a static destructor.
+    #[cfg(all(feature = "std", not(target_os = "aux")))]
+    if !crate::main_thread::is_current() {
+        std::process::exit(0)
+    }
     unsafe {
         let hooks = &mut *(&raw mut EXIT_HOOKS);
         for hook in hooks.iter_mut().rev() {

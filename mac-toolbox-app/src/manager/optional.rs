@@ -24,7 +24,9 @@ use core::cell::UnsafeCell;
 /// through [`AppContext`](crate::AppContext) methods.
 struct OpenTransportStorage(UnsafeCell<Option<mac_toolbox_core::net::OpenTransport>>);
 
-// Safety: Classic Mac OS is single-threaded
+// Safety: only the main thread touches it: `OpenTransport::init` and
+// `shutdown` check that they run there (with std), and the rest of the
+// framework reaches it through `AppContext`, which is neither `Send` nor `Sync`.
 unsafe impl Sync for OpenTransportStorage {}
 
 static OPEN_TRANSPORT: OpenTransportStorage = OpenTransportStorage(UnsafeCell::new(None));
@@ -60,6 +62,7 @@ impl Manager for OpenTransport {
     );
 
     fn init() {
+        mac_toolbox_core::main_thread::assert_main("OpenTransport::init");
         match mac_toolbox_core::net::OpenTransport::init() {
             Ok(ot) => {
                 // Safety: Single-threaded Mac OS, framework controls lifecycle
@@ -80,6 +83,7 @@ impl Manager for OpenTransport {
     /// This is called automatically by the framework when the event loop exits.
     /// It must be called before `exit_to_shell()` to prevent crashes.
     fn shutdown() {
+        mac_toolbox_core::main_thread::assert_main("OpenTransport::shutdown");
         // Safety: Single-threaded Mac OS, framework controls lifecycle
         unsafe {
             if let Some(ot) = (*OPEN_TRANSPORT.0.get()).take() {

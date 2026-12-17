@@ -25,6 +25,13 @@
 //!   allocator.)
 
 #![no_std]
+// `main_thread::MainThreadOnly`: neither `Send` nor `Sync`, said in so many words.
+#![feature(negative_impls)]
+// With std: the weak fallback of `main_thread::threads_running` (the C
+// library's count of threads, when it has one).
+#![cfg_attr(all(feature = "std", not(target_os = "aux")), feature(linkage))]
+// With std: the modal dialogs' filter while threads run (`main_thread`).
+#![cfg_attr(all(feature = "std", not(target_os = "aux")), feature(abi_pascal))]
 
 // With the feature `std` the program also uses Rust's standard library (see
 // `console` and `processes::exit_to_shell`).
@@ -74,6 +81,9 @@ pub mod windows;
 
 // Standalone Toolbox initialization
 pub mod init;
+
+// Which thread may call the Toolbox, and how other threads reach it
+pub mod main_thread;
 
 pub use quickdraw::QuickDraw;
 

@@ -13,6 +13,7 @@ impl AppContextBase {
             in_background: false,
             screen_bounds: QuickDraw::new().screen_bounds(),
             _network_available: network_available,
+            _main_only: mac_toolbox_core::main_thread::MainThreadOnly,
         }
     }
 }
