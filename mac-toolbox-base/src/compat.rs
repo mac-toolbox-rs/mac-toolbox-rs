@@ -91,3 +91,37 @@ pub unsafe fn get_new_cwindow(
         sys::GetNewWindow(id, storage, behind)
     }
 }
+
+/// True when the system has real temporary memory that it tracks (Gestalt
+/// `'os  '` with `gestaltTempMemSupport`, `gestaltRealTempMemory` and
+/// `gestaltTempStrongMem`: System 7 and later), so that `TempNewHandle`
+/// gives an ordinary handle and the Process Manager releases what a program
+/// still holds when it quits. False on systems without Gestalt (before
+/// System 6.0.4: a Macintosh Plus with System 3) and with MultiFinder's older
+/// temporary memory. [`crate::handle::RawHandle::try_new_large`] uses it.
+#[inline]
+pub fn has_temp_memory() -> bool {
+    crate::main_thread::assert_main("compat::has_temp_memory");
+    const OS_ATTR: u32 = u32::from_be_bytes(*b"os  ");
+    /// gestaltTempMemSupport (4), gestaltRealTempMemory (5), gestaltTempStrongMem (6).
+    const NEEDED: i32 = (1 << 4) | (1 << 5) | (1 << 6);
+    #[cfg(target_arch = "m68k")]
+    {
+        const GESTALT: u16 = 0xA1AD;
+        const UNIMPLEMENTED: u16 = 0xA89F;
+        unsafe {
+            // The 64K ROM (bit 15 set) has no way to ask, and no Gestalt.
+            if *ROM85 & 0x8000 != 0 {
+                return false;
+            }
+            let gestalt = core::mem::transmute::<sys::ProcPtr, usize>(sys::GetOSTrapAddress(GESTALT));
+            let unimplemented = core::mem::transmute::<sys::ProcPtr, usize>(sys::GetToolTrapAddress(UNIMPLEMENTED));
+            if gestalt == unimplemented {
+                return false;
+            }
+        }
+    }
+    let mut response: i32 = 0;
+    let err = unsafe { sys::Gestalt(OS_ATTR, &mut response) };
+    err == 0 && response & NEEDED == NEEDED
+}

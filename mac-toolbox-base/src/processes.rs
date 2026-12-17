@@ -75,6 +75,10 @@ extern "C" fn run_hooks_at_exit() {
         // classic Mac OS, where the C library runs that list itself).
         mac_toolbox_sys::run_exit_functions();
     }
+    // The handles that workers gave back (dropped `Pinned` values), when the
+    // main thread ends the program (`reclaim_returned` does nothing on
+    // another thread, which must not call the Memory Manager).
+    crate::handle::reclaim_returned();
 }
 
 // The destructor (classic Mac OS with std). 68k: `codelink` takes a writable
@@ -95,7 +99,7 @@ pub extern "C" fn __sterm80000000_mac_toolbox_exit_hooks() {
 
 #[cfg(all(feature = "std", not(target_os = "aux")))]
 #[inline(always)]
-fn keep_exit_destructor() {
+pub(crate) fn keep_exit_destructor() {
     #[cfg(target_arch = "m68k")]
     core::hint::black_box(&raw const RUN_HOOKS_AT_EXIT);
     #[cfg(target_arch = "powerpc")]

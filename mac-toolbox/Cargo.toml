@@ -65,3 +65,7 @@ required-features = ["std"]
 [[example]]
 name = "interop_window"
 required-features = ["std"]
+
+[[example]]
+name = "pin_lend"
+required-features = ["std"]

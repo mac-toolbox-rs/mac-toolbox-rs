@@ -65,3 +65,14 @@ pub fn max_mem(grow: Option<&mut usize>) -> usize {
     }
     result as usize
 }
+
+/// Purge the application heap: every unlocked purgeable block is released
+/// (`PurgeMem`), until `needed` contiguous bytes are free (`usize::MAX` for
+/// all). A pinned block (`handle::Pinned`) or a lent one is locked and
+/// unpurgeable, and stays.
+#[inline]
+pub fn purge_mem(needed: usize) {
+    crate::main_thread::assert_main("mem::purge_mem");
+    let needed = needed.min(mac_toolbox_sys::Size::MAX as usize) as mac_toolbox_sys::Size;
+    unsafe { mac_toolbox_sys::PurgeMem(needed) }
+}

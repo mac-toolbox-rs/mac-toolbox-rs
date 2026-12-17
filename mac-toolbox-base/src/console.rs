@@ -154,6 +154,9 @@ pub(crate) fn ending_cleanly() {
 pub fn mark_seen() {
     crate::main_thread::assert_main("console::mark_seen");
     console().unseen = false;
+    // Every wait of the framework comes through here: the handles that
+    // workers gave back (dropped `Pinned` values) are disposed of now.
+    crate::handle::reclaim_returned();
 }
 
 /// If `window` is the console window, redraw it between `BeginUpdate` and

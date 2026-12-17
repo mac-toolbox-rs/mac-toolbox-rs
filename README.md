@@ -339,6 +339,43 @@ The Toolbox's text is Mac OS Roman, one byte a character, 255 at most in a Pasca
 `std` the feature `utf8` is on, so every Mac OS Roman character converts both ways. The full list
 is in `strings::toolbox_interop`; `mac-toolbox/examples/interop_window.rs` uses each one.
 
+### Handles and threads: lend or pin
+
+**Pool memory or handles.** With `std`, `Vec`, `Box` and `String` come from the C library's
+`malloc` (the pool): fixed blocks, any thread may use them, and they are the right thing for most
+data. Handles (`RawHandle`, `Handle<T>`, `HVec<T>`, resources) are the Memory Manager's
+relocatable blocks: the main thread owns them (they are not `Send`), they can move whenever memory
+is allocated, and they are what the Toolbox takes and gives. A large buffer (`RawHandle::try_new_large`)
+comes from temporary memory when the system has it (System 7 and later; the application heap
+otherwise), so it does not need a bigger `SIZE` partition. There are two ways to let threads work
+on a handle's bytes:
+
+- **Lend** (borrow, scoped): `lend()` / `lend_mut()` on `RawHandle`, `Handle<T>` and `HVec<T>`.
+  The guard moves the block high and locks it, and dereferences to a slice that
+  `std::thread::scope` workers can borrow. The guard and the handle stay on the main thread. It
+  takes `&mut` of the handle, so the borrow checker stops anything that would resize, unlock,
+  purge or dispose of it while the guard lives. The scope ends the workers before the guard
+  unlocks. A resource's own handle belongs to the Resource Manager and is not lent:
+  `Resource::to_handle()` copies its data into a handle the program owns, to lend or pin.
+- **Pin** (hand over): `pin()` consumes a `RawHandle`, `HVec<T>` or `Handle<T>` (`T: Send +
+  'static`) and gives a `Pinned<[u8]>`, `Pinned<[T]>` or `Pinned<T>`. It moves the block high,
+  locks it and makes it unpurgeable. `Pinned` is `Send` (and `Sync` when `T` is), has a fixed
+  length and no Memory Manager methods, so a long-running worker can own it while the window
+  stays live. `unpin()` (main thread only) gives the handle back with its old state.
+  `Pinned::<[u8]>::try_new_buffer(len)` does both steps for a large buffer. A `Pinned` dropped on
+  another thread (or by a panic there, with `panic=unwind`) is handed back to the main thread.
+  That needs no allocation and no Toolbox call. The main thread disposes of it at its next wait
+  (the framework's event calls and loops, the console's waits), and at exit. One still held by a
+  worker at exit is not disposed of by the program: the application heap goes with it, and the
+  Process Manager frees its temporary memory.
+
+**Lock high, briefly.** A locked block in the middle of the heap splits the free space, and later
+allocations may fail. Lend for the length of one job; pin only while a worker really holds the
+data. Both move the block to the top of the heap first (`MoveHHi`; not for temporary memory,
+which is in another heap), so a lock leaves the rest of the heap free to compact.
+`mac-toolbox/examples/pin_lend.rs` does all three (four scoped workers, a pinned buffer handed to a
+worker and back, a resource's copy checksummed on a worker).
+
 ## A window written as for egui
 
 `mac-toolbox-gui` is a second way to write an application, beside `mac-toolbox-app`. A window is a function that says what is in it and what a click does:

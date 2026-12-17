@@ -683,3 +683,46 @@ mod interop_impls {
     #[cfg(feature = "std")]
     impl std::error::Error for HandleError {}
 }
+
+// ============================================================================
+// Large blocks: temporary memory where the system has it. In a module of
+// their own, at the end, as above.
+// ============================================================================
+
+mod large_impls {
+    use super::*;
+
+    impl RawHandle {
+        /// A zero-filled handle of `size` bytes for a large work buffer: from
+        /// temporary memory (`TempNewHandle`, outside the application's
+        /// partition) where the system has it and it has room, otherwise from
+        /// the application heap (`NewHandleClear`). Main thread only.
+        ///
+        /// Temporary memory is used only where Gestalt says the system has
+        /// real, tracked temporary memory (System 7: the Process Manager
+        /// releases what a program still holds when it quits); see
+        /// [`crate::compat::has_temp_memory`]. On older systems (a Macintosh
+        /// Plus with System 3 has no Gestalt) and when temporary memory is
+        /// short, the block comes from the application heap: a handle either
+        /// way, with every Memory Manager call, to lend or pin.
+        #[inline]
+        pub fn try_new_large(size: usize) -> Result<Self, HandleError> {
+            crate::main_thread::assert_main("handle::RawHandle::try_new_large");
+            if crate::compat::has_temp_memory() {
+                if let Ok(mut h) = Self::try_new_with_strategy(size, false, AllocStrategy::Temporary) {
+                    h.with_bytes_mut(|bytes| bytes.fill(0));
+                    return Ok(h);
+                }
+            }
+            Self::try_new_with_strategy(size, true, AllocStrategy::Application)
+        }
+
+        /// True when the block is in the application heap (and not in
+        /// temporary memory or the system heap).
+        #[inline]
+        pub fn in_application_heap(&self) -> bool {
+            crate::main_thread::assert_main("handle::RawHandle::in_application_heap");
+            unsafe { sys::HandleZone(self.as_raw()) == sys::ApplicationZone() }
+        }
+    }
+}

@@ -283,3 +283,54 @@ mod interop_impls {
         }
     }
 }
+
+// ============================================================================
+// A resource's data in a handle of the program's own, to lend or pin (see
+// mac-toolbox-base's `handle::Lent`). In a module of its own, at the end, as
+// above.
+// ============================================================================
+
+mod handle_impls {
+    use super::*;
+    use crate::handle::RawHandle;
+
+    impl Resource {
+        /// A copy of the resource's data in a new handle that the program
+        /// owns: from temporary memory where the system has it and has room,
+        /// otherwise from the application heap
+        /// ([`RawHandle::try_new_large`]). `None` when the data cannot be
+        /// loaded or there is no memory for the copy. Main thread only.
+        ///
+        /// This is how a resource's data goes to threads: lend the copy
+        /// (`lend()`, for `std::thread::scope` workers) or pin it (`pin()`,
+        /// feature `std`), which the borrow checker guards as for any other
+        /// handle. The resource's own handle is never lent: the Resource
+        /// Manager owns it, `Resource` is `Copy`, and the Toolbox and other
+        /// code may lock and unlock it, so no guard over it could keep it
+        /// from moving.
+        #[inline]
+        pub fn to_handle(&self) -> Option<RawHandle> {
+            crate::main_thread::assert_main("resources::Resource::to_handle");
+            unsafe {
+                sys::LoadResource(self.0);
+                if (*self.0).is_null() {
+                    return None;
+                }
+            }
+            let size = unsafe { sys::GetHandleSize(self.0) }.max(0) as usize;
+            // Allocated before the resource is locked, so the copy does not
+            // land below a locked block.
+            let mut copy = RawHandle::try_new_large(size).ok()?;
+            // `with_data` loads the resource again if the allocation purged
+            // it; a size that changed meanwhile is not copied.
+            let same = self.with_data(|data| {
+                if data.len() != size {
+                    return false;
+                }
+                copy.with_bytes_mut(|block| block.copy_from_slice(data));
+                true
+            });
+            same.then_some(copy)
+        }
+    }
+}
