@@ -8,6 +8,12 @@ use proc_macro::TokenStream;
 use quote::{format_ident, quote};
 use syn::{parse_macro_input, ItemFn, ItemStruct, LitStr, Meta, ReturnType, Type};
 
+// Where the output finds the framework when the program depends on the
+// `mac-toolbox` facade alone (shared with the other two macro crates).
+#[allow(dead_code)]
+#[path = "../../mac-toolbox-rsrc-macros/src/root.rs"]
+mod root;
+
 
 // ============================================================================
 // Panic Alert Resources
@@ -234,6 +240,15 @@ fn is_result_type(ret: &ReturnType) -> bool {
 /// ```
 #[proc_macro_attribute]
 pub fn mac_main(attr: TokenStream, input: TokenStream) -> TokenStream {
+    mac_main_impl(attr, input, None)
+}
+
+/// `#[mac_main]`. `facade` is the root of the `mac-toolbox` facade's hidden
+/// module when the program depends on the facade: the panic handler and the
+/// std prologue are then the facade's (chosen by the facade's feature
+/// `panic_alert`, not by one of the program's own), and the caller rewrites
+/// the paths. Without it the output is that of `#[mac_main]` as it always was.
+fn mac_main_impl(attr: TokenStream, input: TokenStream, facade: Option<&proc_macro2::TokenStream>) -> TokenStream {
     let item_fn = parse_macro_input!(input as ItemFn);
     let fn_name = &item_fn.sig.ident;
     let block = &item_fn.block;
@@ -436,7 +451,9 @@ pub fn mac_main(attr: TokenStream, input: TokenStream) -> TokenStream {
     // Generate panic handler - feature check happens in the GENERATED code,
     // not at proc-macro compile time. This allows the user's crate features
     // to control the behavior.
-    let panic_handler = quote! {
+    let panic_handler = if let Some(root) = facade {
+        quote! { #root::panic_handler! {} }
+    } else { quote! {
         // Panic handler: The cfg check happens at the user crate's compile time
         #[cfg(feature = "panic_alert")]
         #[panic_handler]
@@ -467,7 +484,7 @@ pub fn mac_main(attr: TokenStream, input: TokenStream) -> TokenStream {
         fn _panic(_: &::core::panic::PanicInfo) -> ! {
             ::mac_toolbox_core::processes::exit_to_shell()
         }
-    };
+    } };
 
     // With std, the entry point is std's: the C library's start-up calls the
     // `main` that rustc makes, which runs this ordinary `fn main` after std's
@@ -475,10 +492,17 @@ pub fn mac_main(attr: TokenStream, input: TokenStream) -> TokenStream {
     // the feature `panic_alert` a panic hook shows the alert instead of
     // std's message.
     if with_std {
-        let output = quote! {
-            fn main() {
+        let prologue = if let Some(root) = facade {
+            quote! { #root::std_prologue! {} }
+        } else {
+            quote! {
                 #[cfg(feature = "panic_alert")]
                 ::mac_toolbox_core::panic::install_alert_hook();
+            }
+        };
+        let output = quote! {
+            fn main() {
+                #prologue
                 ::mac_toolbox_core::processes::enter();
                 #main_call
                 ::mac_toolbox_core::processes::exit_to_shell()
@@ -1029,4 +1053,51 @@ pub fn manager(attr: TokenStream, input: TokenStream) -> TokenStream {
     };
 
     output.into()
+}
+
+// ============================================================================
+// Entry points for the `mac-toolbox` facade
+// ============================================================================
+//
+// The macros above again, for a program that depends on the `mac-toolbox`
+// facade alone: the same output with its paths rewritten to the facade's
+// hidden module (see `root.rs` in mac-toolbox-rsrc-macros). The facade
+// re-exports them under the ordinary names; they are not for use by name.
+
+/// `#[mac_main]` of the facade: `#[mac_main(crate = path, with_alloc | std)]`.
+/// The panic alert follows the facade's feature `panic_alert`.
+#[doc(hidden)]
+#[proc_macro_attribute]
+pub fn __facade_mac_main(attr: TokenStream, input: TokenStream) -> TokenStream {
+    root::facade_attribute(attr.into(), input.into(), |root, attr, item| {
+        mac_main_impl(attr.into(), item.into(), Some(root)).into()
+    })
+    .into()
+}
+
+/// `#[manager]` of the facade (feature `app`).
+#[doc(hidden)]
+#[proc_macro_attribute]
+pub fn __facade_manager(attr: TokenStream, input: TokenStream) -> TokenStream {
+    root::facade_attribute(attr.into(), input.into(), |_, attr, item| manager(attr.into(), item.into()).into()).into()
+}
+
+/// `p!` of the facade, which writes `__facade_p!(($crate::__private) "text")`.
+#[doc(hidden)]
+#[proc_macro]
+pub fn __facade_p(input: TokenStream) -> TokenStream {
+    match root::split_root_group(input.into()) {
+        Ok((root, rest)) => root::rebase(p(rest.into()).into(), &root).into(),
+        Err(e) => e.to_compile_error().into(),
+    }
+}
+
+/// `m!` of the facade, as `__facade_p`.
+#[doc(hidden)]
+#[proc_macro]
+pub fn __facade_m(input: TokenStream) -> TokenStream {
+    match root::split_root_group(input.into()) {
+        Ok((root, rest)) => root::rebase(m(rest.into()).into(), &root).into(),
+        Err(e) => e.to_compile_error().into(),
+    }
 }

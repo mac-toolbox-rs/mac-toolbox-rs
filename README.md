@@ -13,6 +13,7 @@ Applications written on the framework need no `unsafe`: every example starts wit
 ## Crates
 
 ```text
+mac-toolbox              The one dependency a program needs: re-exports the crates below and their macros
 mac-toolbox-sys          Raw bindings, generated from the clang-retro Mac SDK's API definitions
 mac-toolbox-base         Safe types over mac-toolbox-sys alone: handles, strings, windows, QuickDraw,
                          events, files, networking (what the standard library port builds on)
@@ -27,28 +28,58 @@ macpak                   Host tool: gives a PEF binary made some other way its c
 tools/                   mac_link.py (rustc's linker for all three targets) and test helpers
 ```
 
-## With an installed toolchain
+## Quick start: one dependency
 
-A classic Mac Rust toolchain (rustc with the targets built in, std prebuilt for both CPUs, and
-the linkers, C library and start code inside it) needs none of the folders below and no
-`.cargo/config.toml`:
+A program depends on `mac-toolbox` alone; it re-exports the other crates and their macros
+(`#[mac_main]`, `p!`, the resource attributes, `run_app!`, ...), and every macro works with
+it as the only dependency. Today it is used **by path**, from a clone of this repository:
 
 ```bash
-rustup toolchain link classic-mac /path/to/the/toolchain
 cargo new myapp && cd myapp
-cargo add --git https://github.com/kirkbrauer/mac-toolbox-rs mac-toolbox-app mac-toolbox-core mac-toolbox-macros mac-toolbox-rsrc
-cargo +classic-mac build --release --target powerpc-unknown-macos9      # or m68k-unknown-macosclassic
+cargo add --path ../mac-toolbox-rs/mac-toolbox                    # a no_std program (System 3 and up)
+cargo add --path ../mac-toolbox-rs/mac-toolbox --features std     # or: one that uses Rust's std
+cargo +classic-mac build --release --target powerpc-unknown-macos9   # or m68k-unknown-macosclassic
 ```
 
-That is a `#![no_std]` program with `#[mac_main]` (see "An application" below). For one that
-also uses Rust's standard library (an ordinary `fn main`, `println!`, `std::fs`, `std::thread`,
-`std::net`), give the framework its feature `std`; `mac-toolbox-core` is needed beside it because
-the resource macros and `p!` name it:
-
-```bash
-cargo add --git https://github.com/kirkbrauer/mac-toolbox-rs mac-toolbox-app --features std
-cargo add --git https://github.com/kirkbrauer/mac-toolbox-rs mac-toolbox-core mac-toolbox-rsrc
+```toml
+[dependencies]
+mac-toolbox = { path = "../mac-toolbox-rs/mac-toolbox", features = ["std"] }
 ```
+
+| Feature | What it does |
+|---|---|
+| `app` (default) | The application framework (`Application`, `AppBuilder`, the managers, `#[manager]`) |
+| `gui` | `mac-toolbox-gui`: windows and menus written as for egui (`use mac_toolbox::gui::*`) |
+| `std` | The program also uses Rust's standard library (`#[mac_main(std)]` or a plain `fn main`) |
+| `utf8` | MacRoman and UTF-8 (`encoding`, `Display`, `chars()`) |
+| `panic_alert` | A panic shows a stop alert with its message; the program declares no feature of its own |
+| `alloc` | Reserved, no effect yet (a program without std gets an allocator from `#[mac_main(with_alloc)]`) |
+
+With the default features the program stays `#![no_std]` and runs on a Macintosh Plus with
+System 3. What is where: `mac_toolbox::*` is `mac-toolbox-core` (`windows`, `quickdraw`,
+`events`, `menus`, `strings`, `files`, `net`, `init`, `sys`, ...), `mac_toolbox::app` the app
+framework, `mac_toolbox::rsrc` the resource macros and types, `mac_toolbox::gui` the gui layer,
+and `use mac_toolbox::prelude::*;` the app prelude with `#[mac_main]`, `p!`, `m!`, `init` and
+the resource attributes. A path `mac_toolbox_core::x` or `mac_toolbox_macros::x` is
+`mac_toolbox::x`, and `mac_toolbox_app::x` is `mac_toolbox::app::x`, with one exception:
+`mac_toolbox_core::prelude` is `mac_toolbox::core_prelude`, because `mac_toolbox::prelude` is
+the app prelude (it binds `QuickDraw` to the app framework's manager, not to core's type).
+
+If the dependency is renamed (`mtb = { package = "mac-toolbox", ... }`), `p!`, `m!`,
+`p_rsrc!`, `run_app!` and `run_dialog!` still work; an attribute then takes `crate = mtb` as its
+first argument (`#[mac_main(crate = mtb)]`, `#[menu_rsrc(crate = mtb, id = 129, title = "File")]`),
+or the program writes `extern crate mtb as mac_toolbox;` at its root.
+
+The individual crates (`mac-toolbox-app`, `mac-toolbox-core`, ...) still work as dependencies,
+as before; a program that uses them names `mac-toolbox-core` too, because the macros used
+directly from them write paths into it.
+
+**The toolchain.** This needs a classic Mac Rust toolchain linked into rustup (`rustup
+toolchain link classic-mac /path/to/the/toolchain`): rustc with the targets built in, std
+prebuilt for both CPUs, and the linkers, C library and start code inside it. Such a toolchain
+is built locally from the sibling folders below; none is published, and installing the crates
+from a git URL instead of a path has not been tried. With it, a program needs none of the
+sibling folders and no `.cargo/config.toml`.
 
 On 68k, `mac-toolbox-sys` then links `prebuilt/m68k/full/libmtbglue68k.a` (with `std`:
 `prebuilt/m68k/std/`) instead of compiling its C glue with clang-retro's clang. `just
@@ -104,6 +135,8 @@ just build-app-example-aux toolbox_demo  # A/UX
 
 just build-gui-example-68k salt_road     # a mac-toolbox-gui example (also -example and -example-aux)
 just test-gui                            # run the mac-toolbox-gui examples on this computer
+just build-facade-example facade_demo    # an example of the mac-toolbox crate (also -68k and -aux;
+                                         #   facade_counter needs the feature: ... facade_counter gui)
 
 just check                               # type-check every crate for all three targets
 just check-resources                     # check the built resource forks with Apple's Rez and DeRez
@@ -124,8 +157,7 @@ A build writes `target/<target>/release/examples/<name>` (a Mac file with both f
 #![no_main]
 #![forbid(unsafe_code)]
 
-use mac_toolbox_app::prelude::*;
-use mac_toolbox_macros::mac_main;
+use mac_toolbox::prelude::*;
 
 struct Hello {
     window: Option<WindowHandle>,
@@ -155,7 +187,7 @@ fn main() {
 }
 ```
 
-`mac-toolbox-app/examples/` has complete programs: `trait_app` (the shape above, in full), `toolbox_demo` (menus, a dialog, a scroll bar, a volume lookup), `all_resources` and `resource_check` (every resource type), and `net_check` (Open Transport and MacTCP).
+Its only dependency is `mac-toolbox`. `mac-toolbox/examples/facade_demo.rs` is a fuller one written the same way (menus, an About box, a `STR#`, a manager of its own). `mac-toolbox-app/examples/` has complete programs on the individual crates: `trait_app` (the shape above, in full), `toolbox_demo` (menus, a dialog, a scroll bar, a volume lookup), `all_resources` and `resource_check` (every resource type), and `net_check` (Open Transport and MacTCP).
 
 ## A window written as for egui
 
@@ -165,7 +197,7 @@ fn main() {
 #![cfg_attr(any(target_arch = "m68k", target_arch = "powerpc"), no_std, no_main)]
 #![forbid(unsafe_code)]
 
-use mac_toolbox_gui::*;
+use mac_toolbox::gui::*;          // mac-toolbox with the feature `gui`
 
 struct Counter { clicks: u32 }
 
@@ -185,7 +217,7 @@ impl Counter {
 
 It does not run as egui does. `#[window]` lays the window out when the program is compiled and writes it to `DLOG` and `DITL` resources, which the Dialog Manager draws and tracks. What is left in the program is each widget's item number and its value: `ui` runs once for an event, and the Toolbox is called only for an item whose value has changed. On a Macintosh Plus a click on a check box costs 34 of the program's own instructions and one Toolbox call, against 29 and two for the same dialog in C.
 
-`mac-toolbox-gui/examples/` has a dialog, a small application and a game (`salt_road`). The same sources build for this computer against a pretend Toolbox, which is how `just test-gui` tests them. `CLAUDE.md` has the rules, the measurements and what is not done yet.
+`mac-toolbox-gui/examples/` has a dialog, a small application and a game (`salt_road`), written on `mac-toolbox-gui` directly (`use mac_toolbox_gui::*;`); `mac-toolbox/examples/facade_counter.rs` is the counter through `mac-toolbox`. The same sources build for this computer against a pretend Toolbox, which is how `just test-gui` tests them. `CLAUDE.md` has the rules, the measurements and what is not done yet.
 
 ## Editor
 

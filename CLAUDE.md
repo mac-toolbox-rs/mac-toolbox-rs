@@ -30,6 +30,9 @@ just build-app-example <name>          # e.g., just build-app-example toolbox_de
 just build-app-example-68k <name>
 just build-app-example-aux <name>      # A/UX (also build-example-aux)
 
+# Build an example of the mac-toolbox facade (the one-dependency crate)
+just build-facade-example facade_demo          # also -68k and -aux; facade_counter needs `gui`
+
 # Build a mac-toolbox-gui example, and run all of them on this computer
 just build-gui-example <name>          # e.g., just build-gui-example counter
 just build-gui-example-68k <name>      # also build-gui-example-aux
@@ -99,6 +102,7 @@ A resource macro (`#[menu_rsrc]`, `#[modal_dialog_rsrc]`, `#[resource(...)]`, an
 
 ```text
 mac-toolbox-rs/
+├── mac-toolbox          # The facade: the one dependency a program needs; re-exports the crates below and their macros
 ├── mac-toolbox-sys      # Raw bindings, generated from the clang-retro Mac SDK (gen/gen_bindings.py)
 ├── mac-toolbox-base     # Safe abstractions over sys alone: handles, strings, windows, QuickDraw, events, files, networking
 ├── mac-toolbox-core     # Re-exports base under the same paths; adds menus, dialogs, controls, TextEdit, resources, sound, p!/m!, prelude
@@ -112,9 +116,33 @@ mac-toolbox-rs/
 └── tools                # mac_link.py (rustc's linker for all three targets), check-resources.py (Rez/DeRez check), run-on-plus.py (Snow test), net-echo.py (echo server for net_check)
 ```
 
-**Dependency flow:** sys → base → core → app (macros and rsrc are compile-time support). `mac-toolbox-gui` stands beside `mac-toolbox-app`, on sys and core; neither needs the other.
+**Dependency flow:** sys → base → core → app (macros and rsrc are compile-time support). `mac-toolbox-gui` stands beside `mac-toolbox-app`, on sys and core; neither needs the other. `mac-toolbox` sits on top of all of them (see "The mac-toolbox facade").
 
 **mac-toolbox-base** is the part of core that the standard library port can build on: it depends on `core` and `mac-toolbox-sys` only (no proc-macro crate, no panic handler, no global allocator), and has the feature `rustc-dep-of-std` for a build as a dependency of std (as `libc` has; `mac-toolbox-sys` has it too). core re-exports each of its modules (`pub use mac_toolbox_base::{collections, events, net, quickdraw, strings, ...}`), so `mac_toolbox_core::windows::Window` and every other old path still work; code in base must not use `p!` or `m!`, whose expansion names `::mac_toolbox_core`. Two things stay in core because they need core's other dependencies: `windows::WindowTemplate` (implemented for a `mac_toolbox_rsrc` type; `src/window_template.rs`, re-exported into `windows`) and `alloc::MacAllocator`. The base's `utf8` and `alloc` features are switched on through core's features of the same names.
+
+## The mac-toolbox facade
+
+`mac-toolbox` (folder `mac-toolbox/`, lib `mac_toolbox`) is the crate a program depends on: with it as the only dependency every macro, proc and `macro_rules!`, expands correctly. It has no code of its own beyond re-exports, the preludes and a few `macro_rules!` (no resources, no `#[used]` statics, no build script), so linking it changes nothing in a program.
+
+```toml
+[dependencies]
+mac-toolbox = { path = "../mac-toolbox-rs/mac-toolbox" }        # features: std, gui, utf8, panic_alert, alloc; default: app
+```
+
+**Layout.** The root is `mac-toolbox-core`'s (`pub use mac_toolbox_core::*`, on the Mac targets), so `mac_toolbox_core::x` is `mac_toolbox::x` (and `mac_toolbox_macros::x`, including `manager` with `app`), except `prelude`: `mac_toolbox::prelude` is the facade's (the app prelude with `app`), and core's prelude is `mac_toolbox::core_prelude`; `#[mac_main]`, `#[manager]`, `p!` and `m!` there are the facade's. `app` (feature `app`, a default) is `mac-toolbox-app` plus `#[manager]` and `app::prelude`; `rsrc` is `mac-toolbox-rsrc` with the facade's resource attributes; `gui` (feature `gui`) is `mac-toolbox-gui` with the facade's `#[window]`, `#[menu_bar]`, `p_rsrc!`, `run_app!` and `run_dialog!`. `prelude` is the app prelude (core's without `app`) plus `#[mac_main]`, `p!`, `m!`, `init` and the eight resource attributes; `core_prelude` is core's with the same macros. Gui programs import `mac_toolbox::gui::*` and not the prelude: `Window`, `Menus`, `Rect` and `#[menu_bar]`/`#[window]` mean other things there. `__private` (hidden) holds what the macros' output names: `core`, `sys`, `rsrc`, `app`, `gui`, the three macro crates, and the two helper macros below.
+
+**Features.** `default = ["app"]` (app adds no resources; the linkers drop what is not called). `gui` is not a default, because linking mac-toolbox-gui always brings its stock `ALRT`/`DITL` 20000 and 20001. `std`, `utf8`, `alloc` and `panic_alert` are forwarded to core, app and gui (each only if present). `sys`, `core` and `app` are dependencies on the two Mac CPUs only (sys does not build for the host: E0570, the Pascal ABI), as in mac-toolbox-gui; on the host the facade has `rsrc`, the macros and `gui` with its pretend Toolbox, so `cargo test -p mac-toolbox --features gui` runs `examples/facade_counter.rs` from a script, as `just test-gui` does. `facade_demo` is a Mac program whose items are in a module under `cfg` of the two Mac CPUs; on the host it is an empty `fn main`, so plain `cargo test -p mac-toolbox` and `cargo check -p mac-toolbox --all-features --all-targets` work there.
+
+**How the macros find the facade** (`mac-toolbox-rsrc-macros/src/root.rs`, compiled into all three macro crates with `#[path]`). Each proc macro has a second, hidden entry point, `__facade_<name>` (`__facade_mac_main`, `__facade_manager`, `__facade_p`, `__facade_m`, `__facade_menu`, `__facade_window`, ... in the rsrc and gui macro crates), and the facade re-exports those under the ordinary names. A facade entry runs the ordinary macro and then rewrites each path that starts with `::mac_toolbox_core`, `::mac_toolbox_rsrc`, `::mac_toolbox_sys`, `::mac_toolbox_app` or `::mac_toolbox_gui` to `<root>::core`, `<root>::rsrc`, ... (`root::rebase`, which keeps every other token and span; the `registry::Patch` strings are parsed into tokens before that, so they are rewritten too). The root is `::mac_toolbox::__private`; an attribute's optional first argument `crate = <path>` makes it `<path>::__private`, which a renamed dependency needs (`#[mac_main(crate = mtb)]`), or the program writes `extern crate mtb as mac_toolbox;`. Function-like macros get the root as `$crate` from the facade's `macro_rules!` wrappers (`p!` writes `__facade_p!(($crate::__private) ...)`), and `run_app!`/`run_dialog!` write `#[__facade_mac_main(crate = $crate)]`, so those work under any name. The root is only ever handled as tokens, never as a string, so `$crate` keeps its meaning.
+
+- **The ordinary entry points are untouched**, so code on the individual crates gets the tokens it always got. Checked: every example that `just build-examples` builds, the 68k examples with `lto = fat`, `panic_alert` and the three std examples (66 programs, both CPUs), built from the commit before the facade and after it in the same folder (`-C metadata` follows the package's path): data and resource forks identical.
+- **The panic alert** under the facade follows the facade's feature `panic_alert`: `#[mac_main]` writes `<root>::panic_handler!{}` (and with `std`, `<root>::std_prologue!{}`), macros the facade defines twice under `cfg`. The ordinary `#[mac_main]` still writes `#[cfg(feature = "panic_alert")]`, which is checked against the program's own features (and warns `unexpected_cfgs` in a program that has none); facade programs declare no feature and get no warning.
+- **The program's own paths** inside a facade macro's input are kept as written: the facade entry renames the crates' names in the program's tokens before the macro runs (`root::protect`), rewrites the output, then renames them back (`root::unprotect`; both in `root::facade_attribute`). So a mixed program that writes `::mac_toolbox_app::AppBuilder` in a `#[mac_main]` body still compiles when the facade's own `app` feature is off. Only what the macro wrote goes through `rebase`.
+- **Legacy `p!`/`m!` do not leak through the facade.** Core's `prelude::strings` re-exports core's own `p!`/`m!` (their output names `::mac_toolbox_core`); the facade's `core_prelude::strings` and `app::prelude::strings` are its own modules with the facade's `p!`/`m!`, and every other place (root, `prelude`, `core_prelude`, `app::prelude`, `rsrc`, `gui`) re-exports the facade's macros explicitly over the globs.
+- **Mixed programs** (the facade and an individual crate) work: each crate is there once, and the macros used through each path write their own paths.
+- **rust-analyzer** needs nothing new (no new proc-macro crate); not tried on a facade program.
+
+What has been run (2026-12-16, toolchain `classic-mac-proto`, zero `.cargo/config.toml`, programs outside the workspace whose one dependency is `mac-toolbox` by path, made with `cargo new` and `cargo add` in a clean environment, std's journey script style): `myapp` (std: a window, menus, `std::fs`, a thread with a channel, `std::net`) on Mac OS 9.2.1 as PowerPC and as 68k (with the runner's echo server), on the Quadra 800 and on the Plus (no thread there, as expected); a no_std window program on the Plus and Mac OS 9; a gui program (no_std, `run_app!`, `#[window]`, `#[menu_bar]`, `p_rsrc!`) on the Quadra 800, Mac OS 9 and the Plus; the panic alert from the facade's feature on the Plus and Mac OS 9; a renamed dependency (`mtb`, `#[mac_main(crate = mtb)]`) on the Plus. A/UX was not built: the toolchain used has no `m68k-unknown-aux` sysroot.
 
 ## Toolchain
 
@@ -189,20 +217,19 @@ A program for PowerPC or 68k may use std and the framework together. std runs ov
 
 ```toml
 [dependencies]
-mac-toolbox-app = { path = "...", features = ["std"] }      # or mac-toolbox-core / mac-toolbox-gui
-mac-toolbox-core = { path = "..." }                          # #[mac_main(std)] writes paths into it
-[features]
-panic_alert = ["mac-toolbox-app/panic_alert"]                # optional: the alert for a panic
+mac-toolbox = { path = "...", features = ["std"] }          # add "panic_alert" for the alert, "gui" for mac-toolbox-gui
 [profile.release]
 panic = "abort"
 ```
 
+On the individual crates instead: `mac-toolbox-app` (or `-core`, `-gui`) with `features = ["std"]`, `mac-toolbox-core` beside it (`#[mac_main(std)]` writes paths into it), and a feature `panic_alert = ["mac-toolbox-app/panic_alert"]` of the program's own.
+
 ```rust
 #![forbid(unsafe_code)]                 // no #![no_std], no #![no_main]
-use mac_toolbox_app::prelude::*;
+use mac_toolbox::prelude::*;
 #[mac_main(std)]                        // or a plain `fn main()`
 fn main() {
-    mac_toolbox_core::console::set_output(console::Output::Window);   // the default; or File, Discard
+    mac_toolbox::console::set_output(mac_toolbox::console::Output::Window);   // the default; or File, Discard
     AppBuilder::new().standard().run::<MyApp>();
 }
 ```
@@ -260,7 +287,7 @@ run_app!(Counter);                               // or run_dialog!(Sample { .. }
 - **Text:** `p_rsrc!("text")` is a `Words`, the ID of a purgeable `STR ` resource (20000 up, one per distinct text). The IDs are counted for each crate on its own, so use it in the application's crate only. Text the program changes is a `Str<N>`: a Toolbox string with a change stamp, so showing it copies nothing and an unchanged one costs one comparison.
 - **Running:** a modal dialog is `ModalDialog` in a loop with the one call of `ui`. An application has its own loop (`toolbox/mac.rs`, `next_event`): `WaitNextEvent` where the system has it and `GetNextEvent` with `SystemTask` where not, `DialogSelect` for the window, `MenuSelect`/`MenuKey`, desk accessories from the Apple menu, and the standard Edit menu for desk accessories and the window's text field.
 - **Painting** (`ui.paint`): the area is wiped and drawn when the window is redrawn, when it appears and when `key` changes. There is no off-screen buffer, so an area that is animated flickers.
-- **An application's crate** depends on `mac-toolbox-gui` and on `mac-toolbox-core` (what `#[mac_main]` writes names it), declares the feature `panic_alert`, and forbids `unsafe` like any other.
+- **An application's crate** depends on `mac-toolbox` with the feature `gui` alone and imports `use mac_toolbox::gui::*;` (`mac-toolbox/examples/facade_counter.rs`). Written on the crate itself instead, it depends on `mac-toolbox-gui` and on `mac-toolbox-core` (what `#[mac_main]` writes names it) and declares the feature `panic_alert`. Either way it forbids `unsafe` like any other.
 - **Testing on this computer:** built for anything but a Mac, the crate calls a pretend Toolbox (`toolbox/host.rs`) that keeps what a Mac would show, logs each Toolbox call and takes the user's actions from a script (`click Loud`, `type Hello`, `menu File/Quit`, `on Loud`, `calls 1`, ...; `script_event` has the list). `tests/scripts.rs` runs the three examples and `tests/programs/narrow.rs` that way: `just test-gui`. A check such as `calls 1` pins how many Toolbox calls an action takes.
 - **What it costs.** `dialog_sample` against Retro68's `Samples/Dialog/dialog.c` (clang `-Oz`) and the same program written on the raw bindings, on a Macintosh Plus in Snow, counted with breakpoints after each `ModalDialog` (the program's own instructions · Toolbox calls):
 
@@ -294,6 +321,8 @@ An application written on `mac-toolbox-core` and `mac-toolbox-app` should not ne
 `mac-toolbox-app/examples/common/network_helpers.rs` is a module of helpers that no example includes yet (`#[path = "common/network_helpers.rs"] mod network_helpers;` would). It is in a subfolder because cargo takes every file directly in `examples/` for a program, and this one has no `main`.
 
 ## Key Patterns
+
+**Dependency:** a program depends on `mac-toolbox` alone (see "The mac-toolbox facade"); the examples of the other crates use those crates directly.
 
 **Entry point:** Use `#[mac_main]` macro instead of standard `fn main()` (it exports `main`, which the Code Fragment Manager or the 68k start code calls):
 

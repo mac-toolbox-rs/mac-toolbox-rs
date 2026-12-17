@@ -61,6 +61,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "df1d3c3b53da64cf5760482273a98e575c651a67eec7f77df96b5b642de8f039"
 
 [[package]]
+name = "mac-toolbox"
+version = "0.1.0"
+dependencies = [
+ "mac-toolbox-app",
+ "mac-toolbox-core",
+ "mac-toolbox-gui",
+ "mac-toolbox-gui-macros",
+ "mac-toolbox-macros",
+ "mac-toolbox-rsrc",
+ "mac-toolbox-rsrc-macros",
+ "mac-toolbox-sys",
+]
+
+[[package]]
 name = "mac-toolbox-app"
 version = "0.1.0"
 dependencies = [

@@ -1,0 +1,55 @@
+[package]
+name = "mac-toolbox"
+version = "0.1.0"
+edition = "2021"
+description = "The Macintosh Toolbox framework in one dependency: re-exports mac-toolbox-core, -app, -rsrc, -gui and their macros"
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[features]
+# `app` (the application framework: `Application`, `AppBuilder`, managers) is
+# on by default. It adds no resources and nothing a program does not call, so
+# a core-style program links the same code with or without it.
+default = ["app"]
+app = ["dep:mac-toolbox-app"]
+# The declarative layer of mac-toolbox-gui (`#[window]`, `#[menu_bar]`,
+# `run_app!`, `run_dialog!`, `p_rsrc!`). Not a default: linking it always
+# brings its stock alerts (ALRT and DITL 20000 and 20001) into the program.
+gui = ["dep:mac-toolbox-gui", "dep:mac-toolbox-gui-macros"]
+# The program also uses Rust's standard library (`#[mac_main(std)]` or a plain
+# `fn main`; `run_app!` and `run_dialog!` write the std entry point).
+std = ["mac-toolbox-core/std", "mac-toolbox-app?/std", "mac-toolbox-gui?/std"]
+# MacRoman <-> UTF-8 (`encoding`, `Display`, `chars()`).
+utf8 = ["mac-toolbox-core/utf8"]
+# Reserved, as in mac-toolbox-core: no effect yet. The global allocator of a
+# program without std is `#[mac_main(with_alloc)]`.
+alloc = ["mac-toolbox-core/alloc"]
+# A panic shows a stop alert with its message. `#[mac_main]` follows this
+# feature of the facade, so the program declares no feature of its own.
+panic_alert = ["mac-toolbox-core/panic_alert", "mac-toolbox-app?/panic_alert", "mac-toolbox-gui?/panic_alert"]
+
+[dependencies]
+# The proc macros and the resource types build for every target.
+mac-toolbox-macros = { path = "../mac-toolbox-macros" }
+mac-toolbox-rsrc = { path = "../mac-toolbox-rsrc" }
+mac-toolbox-rsrc-macros = { path = "../mac-toolbox-rsrc-macros" }
+mac-toolbox-gui-macros = { path = "../mac-toolbox-gui-macros", optional = true }
+# Built for the development computer, mac-toolbox-gui calls a pretend Toolbox,
+# so a gui program builds and runs its tests there.
+mac-toolbox-gui = { path = "../mac-toolbox-gui", optional = true }
+
+# The Toolbox itself is only there on a Mac (mac-toolbox-sys does not build
+# for the development computer).
+[target.'cfg(any(target_arch = "m68k", target_arch = "powerpc"))'.dependencies]
+mac-toolbox-sys = { path = "../mac-toolbox-sys" }
+mac-toolbox-core = { path = "../mac-toolbox-core" }
+mac-toolbox-app = { path = "../mac-toolbox-app", optional = true }
+
+[[example]]
+name = "facade_demo"
+
+[[example]]
+name = "facade_counter"
+required-features = ["gui"]

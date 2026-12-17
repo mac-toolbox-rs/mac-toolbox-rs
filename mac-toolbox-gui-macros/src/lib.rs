@@ -28,6 +28,9 @@ mod macroman;
 #[allow(dead_code)]
 #[path = "../../mac-toolbox-rsrc-macros/src/registry.rs"]
 mod registry;
+#[allow(dead_code)]
+#[path = "../../mac-toolbox-rsrc-macros/src/root.rs"]
+mod root;
 mod chicago;
 mod window;
 
@@ -111,5 +114,35 @@ pub fn stock_resources(_input: TokenStream) -> TokenStream {
     match defined {
         Ok(()) => embedded.into(),
         Err(message) => syn::Error::new(proc_macro2::Span::call_site(), message).to_compile_error().into(),
+    }
+}
+
+// The three macros again, for a program that depends on the `mac-toolbox`
+// facade alone: the same output with `::mac_toolbox_gui` rewritten to the
+// facade's hidden module (see `root.rs` in mac-toolbox-rsrc-macros). The
+// facade re-exports them under the ordinary names.
+
+/// `#[window]` of the facade; an optional first argument `crate = <path>`.
+#[doc(hidden)]
+#[proc_macro_attribute]
+pub fn __facade_window(attr: TokenStream, item: TokenStream) -> TokenStream {
+    root::facade_attribute(attr.into(), item.into(), |_, attr, item| window(attr.into(), item.into()).into()).into()
+}
+
+/// `#[menu_bar]` of the facade; an optional argument `crate = <path>`.
+#[doc(hidden)]
+#[proc_macro_attribute]
+pub fn __facade_menu_bar(attr: TokenStream, item: TokenStream) -> TokenStream {
+    root::facade_attribute(attr.into(), item.into(), |_, attr, item| menu_bar(attr.into(), item.into()).into()).into()
+}
+
+/// `p_rsrc!` of the facade, which writes `__facade_p_rsrc!(($crate::__private) "text")`.
+/// The IDs are the same count as `p_rsrc!`'s.
+#[doc(hidden)]
+#[proc_macro]
+pub fn __facade_p_rsrc(input: TokenStream) -> TokenStream {
+    match root::split_root_group(input.into()) {
+        Ok((root, rest)) => root::rebase(p_rsrc(rest.into()).into(), &root).into(),
+        Err(e) => e.to_compile_error().into(),
     }
 }

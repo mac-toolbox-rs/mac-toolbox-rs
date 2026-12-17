@@ -18,6 +18,8 @@ mod macroman;
 mod menu_bar_enum;
 mod menu_enum;
 mod registry;
+#[allow(dead_code)]
+mod root;
 mod string_list_enum;
 mod window_enum;
 
@@ -869,4 +871,37 @@ pub fn window(attr: TokenStream, item: TokenStream) -> TokenStream {
         Ok(tokens) => with_resources(tokens),
         Err(e) => failed(e),
     }
+}
+
+// ============================================================================
+// Entry points for the `mac-toolbox` facade
+// ============================================================================
+
+/// Each attribute above again, for a program that depends on the `mac-toolbox`
+/// facade alone: the same macro, with its paths rewritten to the facade's
+/// (see `root.rs`). An optional first argument `crate = <path>` names the
+/// facade when the dependency is renamed. The facade re-exports these under
+/// the ordinary names; they are not for use by name.
+macro_rules! facade_attributes {
+    ($($facade:ident => $legacy:ident),* $(,)?) => {$(
+        #[doc(hidden)]
+        #[proc_macro_attribute]
+        pub fn $facade(attr: TokenStream, item: TokenStream) -> TokenStream {
+            root::facade_attribute(attr.into(), item.into(), |_, attr, item| {
+                $legacy(attr.into(), item.into()).into()
+            })
+            .into()
+        }
+    )*};
+}
+
+facade_attributes! {
+    __facade_resource => resource,
+    __facade_menu => menu,
+    __facade_menu_bar => menu_bar,
+    __facade_dialog_items => dialog_items,
+    __facade_modal_dialog => modal_dialog,
+    __facade_alert => alert,
+    __facade_string_list => string_list,
+    __facade_window => window,
 }
