@@ -24,7 +24,67 @@
 //!   handles. (Linking `alloc` would make every program supply a global
 //!   allocator.)
 //! - `std`: the program uses Rust's standard library too (see `console`,
-//!   `main_thread`, `processes::exit_to_shell`).
+//!   `main_thread`, `processes::at_exit`, and below).
+//!
+//! # With std, std's API where std has one
+//!
+//! With the feature `std` a program uses std for what std does, from any
+//! thread (the C library marshals what needs the main thread), and the
+//! framework's version of it is not public:
+//!
+//! | Without std | With std |
+//! |---|---|
+//! | `processes::exit_to_shell()` | `std::process::exit(0)`, or return from `main` |
+//! | `os::get_date_time()` | `std::time::SystemTime::now()` |
+//! | `files::default_volume()`, `files::volume_on_drive()`, `files::VolumeInfo` | `std::env::current_dir()` (the application's folder) and `std::fs` (a relative path starts there) |
+//! | `net` (below) | `std::net` |
+//! | `MacAllocator` as `#[global_allocator]`, `#[mac_main(with_alloc)]` (mac-toolbox-core) | std's allocator (the C library's `malloc`) |
+//!
+//! A program that names one of them does not compile: ``function `exit_to_shell` is
+//! private``, with a "use of deprecated function" warning beside it that names
+//! the std API (`processes::exit_to_shell` and the others are compiled
+//! `pub(crate)` and `#[deprecated]` with std: see `__std_replaces!`; the
+//! framework's own code still calls them). `os::tick_count` and `os::delay`
+//! stay public with std for now: on 68k `std::time::Instant` and
+//! `std::thread::sleep` read the `Microseconds` trap, which now and then gives
+//! one reading 83.3 ms ahead (seen on a Quadra 800 in QEMU), so an `Instant`
+//! can go back and a sleep can end that much early; `TickCount` does not.
+//!
+//! Where the std API is not the same thing:
+//!
+//! - **The end of the program.** `exit_to_shell` never left the console
+//!   window waiting; `std::process::exit` and a return from `main` do, with
+//!   "[Finished: press a key or click]", when the program printed after it
+//!   last asked for an event (see `console`). A program that prints its last
+//!   line and wants to end at once calls `console::mark_seen()` before
+//!   `std::process::exit(0)`. The framework's own ends (`Command::Quit`,
+//!   `ui.quit()`, the panic alert) never wait.
+//! - **The time.** `os::get_date_time` is the Mac's clock, which is local
+//!   time; `SystemTime::now()` is UTC, worked out from the clock and the time
+//!   zone of the Map (or Date & Time) control panel, and right only when
+//!   that is set. std has no local time; with std the framework has no call
+//!   for it either.
+//! - **The current folder.** `std::env::current_dir()` and relative paths
+//!   are the File Manager's default directory at the time of the call: the
+//!   application's folder when the program starts, and after that what
+//!   `std::env::set_current_dir` made it (a file dialog of the framework that
+//!   is cancelled does not change it). The volume's name is the first part of the path
+//!   (`/Macintosh HD/...`); the free space of a volume (`VolumeInfo`) has no
+//!   std call.
+//!
+//! What stays with std: `processes::at_exit` (std has no exit hooks; they run
+//! at `std::process::exit` and at the return from `main` too), `os::sys_environs`
+//! and the other machine queries, the Memory Manager (`handle`, `collections`,
+//! `mem`), Pascal and MacRoman strings, `encoding`, and every Toolbox call.
+//! Those are the main thread's, as the Toolbox is (`main_thread`): a worker
+//! makes std data and sends it to the main thread, which converts it.
+//!
+//! # Toolbox interop
+//!
+//! One rule: std types on any thread, Toolbox types on the main thread,
+//! convert on the main thread. The conversions (`TryFrom<&str>` for
+//! `Pstr255`, `String::from(&pstr)`, `HVec::try_from(&[T])`, ...) are listed
+//! in [`strings::toolbox_interop`].
 //!
 //! # Networking: `std::net` with std, `net` without
 //!
@@ -126,6 +186,71 @@ macro_rules! __with_net {
 #[macro_export]
 macro_rules! __with_net {
     ($($item:tt)*) => {};
+}
+
+/// `__without_std! { items }`: the items when this crate is built without
+/// the feature `std`, nothing otherwise. As `__with_net!`, it lets the crates
+/// above follow this crate's feature rather than their own.
+#[cfg(not(feature = "std"))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __without_std {
+    ($($item:tt)*) => { $($item)* };
+}
+
+/// See the other definition: with `std` the items are left out.
+#[cfg(feature = "std")]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __without_std {
+    ($($item:tt)*) => {};
+}
+
+/// `__with_std! { items }`: the items when this crate is built with the
+/// feature `std`, nothing otherwise (the opposite of `__without_std!`).
+#[cfg(not(feature = "std"))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __with_std {
+    ($($item:tt)*) => {};
+}
+
+/// See the other definition: with `std` the items are there.
+#[cfg(feature = "std")]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __with_std {
+    ($($item:tt)*) => { $($item)* };
+}
+
+/// `__std_replaces! { "the std API"; pub item }`: an API that std replaces.
+/// Without the feature `std` (of this crate) the item is as written. With it
+/// the item is `pub(crate)` and `#[deprecated]` with the note: a program that
+/// names it gets ``function `...` is private`` and, beside it, the note,
+/// which names the std API to use; the framework's own code (in the crate
+/// that defines it) still calls it. Works for a free item and for a method
+/// in an `impl` block.
+#[cfg(not(feature = "std"))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __std_replaces {
+    ($std:literal; $(#[$attr:meta])* pub $($item:tt)*) => {
+        $(#[$attr])*
+        pub $($item)*
+    };
+}
+
+/// See the other definition: with `std` the item is not public.
+#[cfg(feature = "std")]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __std_replaces {
+    ($std:literal; $(#[$attr:meta])* pub $($item:tt)*) => {
+        $(#[$attr])*
+        #[allow(dead_code)]
+        #[deprecated(note = $std)]
+        pub(crate) $($item)*
+    };
 }
 
 // Where `println!` goes (std only)

@@ -94,15 +94,19 @@ pub fn sys_environs() -> Option<SysEnvRec> {
     }
 }
 
+crate::__std_replaces! { "with the feature `std` the date and time is std::time::SystemTime::now() (UTC, any thread)";
 /// Get the current date and time as seconds since midnight, January 1, 1904.
 ///
-/// This is the Mac OS epoch.
+/// This is the Mac OS epoch, in local time. For programs without std: with
+/// the feature `std` it is not public, and a program reads
+/// `std::time::SystemTime::now()` (UTC, from any thread).
 #[inline]
 pub fn get_date_time() -> u32 {
     crate::main_thread::assert_main("os::get_date_time");
     let mut secs: u32 = 0;
     unsafe { sys::GetDateTime(&mut secs) };
     secs
+}
 }
 
 // ============================================================================

@@ -145,3 +145,10 @@ impl fmt::Display for OsError {
 
 /// The result of a call that can fail with an [`OsError`].
 pub type OsResult<T> = Result<T, OsError>;
+
+// With std, the framework's errors are `std::error::Error`s (`?` into a
+// `Box<dyn Error>`, for example).
+#[cfg(feature = "std")]
+impl std::error::Error for MemoryError {}
+#[cfg(feature = "std")]
+impl std::error::Error for OsError {}

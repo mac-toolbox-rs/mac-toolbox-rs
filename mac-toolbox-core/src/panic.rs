@@ -111,7 +111,7 @@ pub fn show_panic_alert_with_line(line: u32) -> ! {
         StopAlert(PANIC_ALERT_ID, core::ptr::null_mut());
 
         // Exit, through the exit hooks (open network streams are released)
-        crate::processes::exit_to_shell()
+        crate::processes::__exit_to_shell()
     }
 }
 
@@ -251,7 +251,7 @@ pub fn show_panic_alert_with_location(
         StopAlert(PANIC_ALERT_ID, core::ptr::null_mut());
 
         // Exit, through the exit hooks (open network streams are released)
-        crate::processes::exit_to_shell()
+        crate::processes::__exit_to_shell()
     }
 }
 
@@ -345,7 +345,7 @@ pub fn show_panic_alert_with_message(
         StopAlert(PANIC_ALERT_ID, core::ptr::null_mut());
 
         // Exit, through the exit hooks (open network streams are released)
-        crate::processes::exit_to_shell()
+        crate::processes::__exit_to_shell()
     }
 }
 

@@ -76,6 +76,19 @@
 //! channel, and the program reads them in `Application::idle` (or in a gui
 //! window's `ui`); see `main_thread` and `examples/threads_window.rs`.
 //!
+//! # Toolbox interop
+//!
+//! One rule: **std types on any thread, Toolbox types on the main thread,
+//! convert on the main thread.** A worker's `String` becomes a Pascal string
+//! with `Pstr255::try_from(&str)` (or `from_str_lossy`), TextEdit text with
+//! `strings::to_macroman`, a `Vec<u8>` a handle with `HVec::try_from(&[u8])`
+//! or `RawHandle::try_from_bytes`, and back with `String::from(&pstr)` and
+//! `Vec::from(&hvec)`; the list is in [`strings::toolbox_interop`], and
+//! `examples/interop_window.rs` uses each one. With `std` the framework's
+//! `processes::exit_to_shell`, `os::get_date_time`, `files` and the global
+//! `MacAllocator` are not public: std's API replaces them (see
+//! mac-toolbox-base's docs, "With std, std's API where std has one").
+//!
 //! # Networking
 //!
 //! **With `std`, use `std::net`** (it works from any thread: a worker

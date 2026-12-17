@@ -20,8 +20,9 @@ alloc = ["mac-toolbox-base/alloc"]
 panic_alert = ["mac-toolbox-macros/panic_alert"]
 # The program also uses Rust's standard library (see mac-toolbox-base's
 # feature of the same name): `console`, a panic hook for the panic alert, and
-# Toolbox start-up that the console and the program can share.
-std = ["mac-toolbox-base/std"]
+# Toolbox start-up that the console and the program can share. It turns on
+# `utf8`: std's text is UTF-8, and the Toolbox interop converts it exactly.
+std = ["mac-toolbox-base/std", "utf8"]
 
 [dependencies]
 mac-toolbox-base = { path = "../mac-toolbox-base" }

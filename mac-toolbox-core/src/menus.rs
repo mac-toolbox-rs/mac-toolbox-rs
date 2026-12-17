@@ -425,3 +425,53 @@ impl MenuBarSetup for () {
         // No menus to set up
     }
 }
+
+// ============================================================================
+// Item text, and a menu of the menu bar by its ID
+// ============================================================================
+
+// In a module of their own: an `impl` written straight in this module would
+// come before the impls that macros and derives make in the order the
+// compiler numbers them, and change their symbols in every program (a no_std
+// program's binary must not change).
+mod interop_impls {
+    use super::*;
+
+    impl MenuBar {
+        /// A menu that is in the menu bar (or in the menu list, as a pop-up), by
+        /// its ID: `None` when there is none.
+        #[inline]
+        pub fn menu(&self, menu_id: ResourceId<MenuMarker>) -> Option<Menu> {
+            let handle = unsafe { sys::GetMenuHandle(menu_id.get()) };
+            if handle.is_null() {
+                None
+            } else {
+                Some(Menu { handle })
+            }
+        }
+    }
+
+    impl Menu {
+        /// Sets the text of item `item` (1 is the first). Text from Rust becomes a
+        /// Pascal string first, on the main thread: `Pstr255::try_from(text)`.
+        /// The text is taken as it is (`(`, `;` and the other characters that
+        /// `AppendMenu` reads as an item's properties are plain text here). An
+        /// empty text is set as one space: the Menu Manager's items must not
+        /// have an empty text.
+        #[inline]
+        pub fn set_item_text(&self, item: i16, text: &crate::strings::pstr) {
+            const SPACE: [u8; 2] = [1, b' '];
+            let text = if text.is_empty() { SPACE.as_ptr() } else { text.as_ptr() };
+            unsafe { sys::SetMenuItemText(self.handle, item, text) };
+        }
+
+        /// The text of item `item` (1 is the first); for Rust's side,
+        /// `String::from(&*menu.item_text(1))` (feature `std`).
+        #[inline]
+        pub fn item_text(&self, item: i16) -> crate::strings::Pstr255 {
+            let mut text = crate::strings::Pstr255::new();
+            unsafe { sys::GetMenuItemText(self.handle, item, text.as_mut_ptr()) };
+            text
+        }
+    }
+}

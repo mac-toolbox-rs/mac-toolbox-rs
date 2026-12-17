@@ -739,3 +739,55 @@ impl Iterator for MacStringChars<'_> {
 
 #[cfg(feature = "utf8")]
 impl ExactSizeIterator for MacStringChars<'_> {}
+
+// ============================================================================
+// Toolbox interop (see the crate's docs): `&str` and bytes in, `String` out.
+// ============================================================================
+
+// In a module of their own: an `impl` written straight in this module would
+// come before the impls that macros and derives make in the order the
+// compiler numbers them, and change their symbols in every program (a no_std
+// program's binary must not change).
+mod interop_impls {
+    use super::*;
+
+    impl TryFrom<&str> for MacString {
+        type Error = crate::strings::TextError;
+
+        /// The text in Mac OS Roman, all or nothing: the error names the first
+        /// character Mac OS Roman lacks. Any length.
+        ///
+        /// # Panics
+        ///
+        /// Panics if memory allocation fails (as [`MacString::from_macroman`]).
+        #[inline]
+        fn try_from(text: &str) -> Result<Self, Self::Error> {
+            let len = crate::strings::macroman_len(text)?;
+            let mut string = Self::with_capacity(len.max(DEFAULT_CAPACITY));
+            {
+                let mut bytes = string.lock_mut();
+                for ch in text.chars() {
+                    bytes.push(crate::strings::macroman_byte(ch).unwrap_or(b'?'));
+                }
+            }
+            Ok(string)
+        }
+    }
+
+    impl From<&[u8]> for MacString {
+        /// Mac OS Roman bytes, as they are ([`MacString::from_macroman`]).
+        #[inline]
+        fn from(bytes: &[u8]) -> Self {
+            Self::from_macroman(bytes)
+        }
+    }
+
+    #[cfg(feature = "std")]
+    impl From<&MacString> for std::string::String {
+        /// The text in UTF-8 (every Mac OS Roman byte is a character).
+        #[inline]
+        fn from(string: &MacString) -> Self {
+            crate::strings::from_macroman(string.lock().as_slice())
+        }
+    }
+}

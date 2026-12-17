@@ -385,3 +385,22 @@ impl Drop for DialogBox {
         unsafe { DisposeDialog(self.0) };
     }
 }
+
+/// Sets the texts that an alert's or a dialog's static text shows in place
+/// of `^0`, `^1`, `^2` and `^3` (`ParamText`), for the next alert or
+/// dialog: `texts[0]` is `^0`, and so on; a missing one is empty, and a
+/// fifth or later is left out. Text from Rust becomes a Pascal string first,
+/// on the main thread (`Pstr255::try_from(text)` or `from_str_lossy`).
+///
+/// ```rust,ignore
+/// let name = Pstr255::from_str_lossy(&file_name);
+/// dialogs::param_text(&[&name]);
+/// dialogs::note_alert(SAVED_ALERT);
+/// ```
+#[inline]
+pub fn param_text(texts: &[&crate::strings::pstr]) {
+    crate::main_thread::assert_main("dialogs::param_text");
+    let empty = crate::strings::EMPTY;
+    let text = |i: usize| texts.get(i).copied().unwrap_or(empty).as_ptr();
+    unsafe { sys::ParamText(text(0), text(1), text(2), text(3)) };
+}

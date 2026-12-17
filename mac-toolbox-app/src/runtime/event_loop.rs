@@ -6,7 +6,7 @@
 use super::{Application, Command, Event, RawMenuSelection};
 use crate::manager::{AppContext, AppContextBase, ManagerSet};
 use mac_toolbox_core::events::{event_mask, wait_next_event, EventRecord, WindowPart};
-use mac_toolbox_core::processes::exit_to_shell;
+use mac_toolbox_core::processes::__exit_to_shell as exit_to_shell;
 use mac_toolbox_core::sys;
 
 /// Run the application event loop.

@@ -1291,3 +1291,38 @@ macro_rules! hvec {
         builder.finish()
     }};
 }
+
+// ============================================================================
+// Toolbox interop (see the crate's docs): a slice (a `Vec`'s too) in, a `Vec`
+// out.
+// ============================================================================
+
+// In a module of their own: an `impl` written straight in this module would
+// come before the impls that macros and derives make in the order the
+// compiler numbers them, and change their symbols in every program (a no_std
+// program's binary must not change).
+mod interop_impls {
+    use super::*;
+
+    impl<T: Copy> TryFrom<&[T]> for HVec<T> {
+        type Error = HandleError;
+
+        /// A copy of the slice in a handle (`HVec::try_from(vec.as_slice())`), or
+        /// `HandleError::OutOfMemory`.
+        #[inline]
+        fn try_from(slice: &[T]) -> Result<Self, HandleError> {
+            let mut v = Self::try_with_capacity(slice.len())?;
+            v.try_extend_from_slice(slice)?;
+            Ok(v)
+        }
+    }
+
+    #[cfg(feature = "std")]
+    impl<T: Copy> From<&HVec<T>> for std::vec::Vec<T> {
+        /// A copy of the elements, for std's side (a worker thread).
+        #[inline]
+        fn from(v: &HVec<T>) -> Self {
+            v.lock().as_slice().to_vec()
+        }
+    }
+}

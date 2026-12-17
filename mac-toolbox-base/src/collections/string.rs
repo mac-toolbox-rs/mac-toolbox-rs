@@ -549,3 +549,58 @@ impl ExactSizeIterator for StringHandleChars<'_> {}
 /// Deprecated alias for `StringHandle`.
 #[deprecated(since = "0.2.0", note = "Use StringHandle instead")]
 pub type HString = StringHandle;
+
+// ============================================================================
+// Toolbox interop (see the crate's docs): `&str` and bytes in, `String` out.
+// ============================================================================
+
+// In a module of their own: an `impl` written straight in this module would
+// come before the impls that macros and derives make in the order the
+// compiler numbers them, and change their symbols in every program (a no_std
+// program's binary must not change).
+mod interop_impls {
+    use super::*;
+
+    impl TryFrom<&str> for StringHandle {
+        type Error = crate::strings::TextError;
+
+        /// The text in Mac OS Roman, all or nothing: at most 255 characters,
+        /// each one Mac OS Roman has.
+        ///
+        /// # Panics
+        ///
+        /// Panics if memory allocation fails (as [`StringHandle::from_macroman`]).
+        #[inline]
+        fn try_from(text: &str) -> Result<Self, Self::Error> {
+            let mut buf = [0u8; MAX_LEN];
+            let n = crate::strings::encode_macroman(text, &mut buf)?;
+            Ok(Self::from_macroman(&buf[..n]))
+        }
+    }
+
+    impl TryFrom<&[u8]> for StringHandle {
+        type Error = crate::strings::TextError;
+
+        /// Mac OS Roman bytes, at most 255.
+        ///
+        /// # Panics
+        ///
+        /// Panics if memory allocation fails.
+        #[inline]
+        fn try_from(bytes: &[u8]) -> Result<Self, Self::Error> {
+            if bytes.len() > MAX_LEN {
+                return Err(crate::strings::TextError::TooLong { len: bytes.len(), max: MAX_LEN });
+            }
+            Ok(Self::from_macroman(bytes))
+        }
+    }
+
+    #[cfg(feature = "std")]
+    impl From<&StringHandle> for std::string::String {
+        /// The text in UTF-8 (every Mac OS Roman byte is a character).
+        #[inline]
+        fn from(string: &StringHandle) -> Self {
+            crate::strings::from_macroman(string.lock().as_bytes())
+        }
+    }
+}

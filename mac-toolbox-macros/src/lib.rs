@@ -291,6 +291,14 @@ fn mac_main_impl(attr: TokenStream, input: TokenStream, facade: Option<&proc_mac
 
     let allocator_code = if with_alloc {
         quote! {
+            // With std (mac-toolbox-base's feature, which every crate of the
+            // program shares) std's allocator is the global allocator.
+            ::mac_toolbox_core::__with_std! {
+                compile_error!(
+                    "`#[mac_main(with_alloc)]` is for programs without std: with the feature `std` the global allocator is std's (the C library's malloc), on every thread. Leave out `with_alloc`; a std program's `main` is a plain `fn main` without `#[mac_main]`"
+                );
+            }
+
             // ====================================================================
             // Allocator support (for `alloc` crate - Vec, Box, String, etc.)
             // Uses Mac OS Memory Manager via NewPtr/DisposePtr
@@ -506,7 +514,25 @@ fn mac_main_impl(attr: TokenStream, input: TokenStream, facade: Option<&proc_mac
     //   after relocating the program.
     // - A/UX: its start-up code (maccrt0.o) calls it after `InitMac`, with
     //   argc, argv and envp, which are not looked at here.
+    // With std (mac-toolbox-base's feature, which every crate of the program
+    // shares) the attribute without `std` is a mistake: say so, before the
+    // errors that follow from it (`exit_to_shell` is private, a second panic
+    // handler). `with_alloc` has its own message above.
+    let std_check = if with_alloc {
+        quote! {}
+    } else {
+        quote! {
+            ::mac_toolbox_core::__with_std! {
+                compile_error!(
+                    "`#[mac_main]` is for programs without std: with the feature `std` a program's `main` is a plain `fn main` without `#[mac_main]` (std has the entry point, the panic handler and the allocator)"
+                );
+            }
+        }
+    };
+
     let output = quote! {
+        #std_check
+
         #[no_mangle]
         pub extern "C" fn main() -> ! {
             ::mac_toolbox_core::processes::enter();

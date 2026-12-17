@@ -132,7 +132,7 @@ fn show_alert_text(message: &str, file: &str, line: u32, col: u32) -> ! {
         sys::ParamText(buf.as_ptr(), EMPTY.as_ptr(), EMPTY.as_ptr(), EMPTY.as_ptr());
         sys::StopAlert(PANIC_ALERT_ID, core::ptr::null_mut());
     }
-    crate::processes::exit_to_shell()
+    crate::processes::__exit_to_shell()
 }
 
 // ---------------------------------------------------------------------------

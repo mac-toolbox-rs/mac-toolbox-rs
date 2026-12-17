@@ -1,4 +1,8 @@
-//! Volumes (disks).
+//! Volumes (disks), for programs without std.
+//!
+//! With the feature `std` none of this is public: the application's folder
+//! is `std::env::current_dir()`, a relative path given to `std::fs` starts
+//! there, and `std::fs` works from any thread.
 //!
 //! ```rust,ignore
 //! use mac_toolbox_core::files;
@@ -9,10 +13,14 @@
 //! }
 //! ```
 
+// With std these items are deprecated (see `__std_replaces!`); they use each other.
+#![allow(deprecated)]
+
 use crate::error::{OsError, OsResult};
 use crate::strings::{Pstr255, Pstr27};
 use crate::sys;
 
+crate::__std_replaces! { "with the feature `std` use std::env::current_dir() and std::fs";
 /// What `GetVInfo` says about a volume.
 #[derive(Clone, Copy, Debug)]
 pub struct VolumeInfo {
@@ -26,14 +34,18 @@ pub struct VolumeInfo {
     /// blocks, so a large volume shows less than it has.
     pub free_bytes: u32,
 }
+}
 
+crate::__std_replaces! { "with the feature `std` the application's folder is std::env::current_dir(), and a relative std::fs path starts there";
 /// The default volume: the one the application was started from, unless the
 /// program has chosen another.
 pub fn default_volume() -> OsResult<VolumeInfo> {
     crate::main_thread::assert_main("files::default_volume");
     volume_on_drive(0)
 }
+}
 
+crate::__std_replaces! { "with the feature `std` use std::env::current_dir() and std::fs";
 /// The volume in a drive, by drive number (1 is the first floppy drive; 0
 /// means the default volume).
 pub fn volume_on_drive(drive: i16) -> OsResult<VolumeInfo> {
@@ -47,4 +59,5 @@ pub fn volume_on_drive(drive: i16) -> OsResult<VolumeInfo> {
     let mut short = Pstr27::new();
     short.copy_from_pstr(&name);
     Ok(VolumeInfo { name: short, ref_num, free_bytes: free as u32 })
+}
 }

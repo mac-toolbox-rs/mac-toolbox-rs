@@ -61,3 +61,7 @@ required-features = ["std"]
 [[example]]
 name = "net_window"
 required-features = ["std"]
+
+[[example]]
+name = "interop_window"
+required-features = ["std"]

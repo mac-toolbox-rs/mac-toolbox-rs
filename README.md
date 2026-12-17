@@ -292,6 +292,53 @@ It is the feature that hides it, not the use of std: a program that uses std has
 on (as above). Left off, `mac_toolbox::net` still compiles and links into such a program, which
 is not a supported combination.
 
+### std's API, not the framework's
+
+With `std` a program uses std for what std does, and the framework's own version is not public
+(naming it is a compile error, ``function `exit_to_shell` is private``, with a warning beside it
+that names the std API):
+
+| Without std | With std |
+|---|---|
+| `processes::exit_to_shell()` | `std::process::exit(0)`, or return from `main` |
+| `os::get_date_time()` | `std::time::SystemTime::now()` |
+| `files::default_volume()`, `volume_on_drive()`, `VolumeInfo` | `std::env::current_dir()` (the application's folder) and `std::fs` |
+| `mac_toolbox::net` | `std::net` |
+| `MacAllocator` as `#[global_allocator]`, `#[mac_main(with_alloc)]` | std's allocator |
+
+Not quite the same: `std::process::exit` leaves the console window waiting for a key when the
+program printed after its last event (`console::mark_seen()` first ends at once, as
+`exit_to_shell` did); `SystemTime` is UTC where `get_date_time` was the Mac's local clock (std has
+no local time); and std has no call for a volume's free space.
+
+`processes::at_exit`, the machine queries (`os::sys_environs`, ...), the Memory Manager's handles
+and collections, Pascal strings and every Toolbox call stay. So do `os::tick_count` and
+`os::delay` for now: on a 68k Quadra `std::time::Instant` can step back and `thread::sleep` end
+up to 83 ms early (the `Microseconds` trap, a C library fix to come).
+
+### Toolbox interop
+
+**std types on any thread, Toolbox types on the main thread, convert on the main thread.** A
+worker makes `String`, `Vec<u8>` and `std::fs` data and sends it through `std::sync::mpsc`; the
+main thread turns it into the Toolbox's types:
+
+```rust
+let title = Pstr255::try_from(text.as_str())?;      // all or nothing: TextError::{TooLong, Unmappable}
+window.set_title(&title);
+port.draw_string(&Pstr255::from_str_lossy(&line));  // as much as fits, `?` for a missing character
+menu.set_item_text(1, &title);
+te.insert(mstr::from_bytes(&strings::to_macroman(&file_text)?));
+let h = HVec::<u8>::try_from(bytes.as_slice())?;    // or RawHandle::try_from_bytes(&bytes)
+dialogs::param_text(&[&title]);
+let back = String::from(&*title);                   // and Vec::from(&h), resource.to_vec()
+```
+
+A conversion changes no ASCII character: make Rust's line end `"\n"` the Mac's `"\r"` yourself
+for TextEdit and Mac text files (`text.replace('\n', "\r")`).
+The Toolbox's text is Mac OS Roman, one byte a character, 255 at most in a Pascal string; with
+`std` the feature `utf8` is on, so every Mac OS Roman character converts both ways. The full list
+is in `strings::toolbox_interop`; `mac-toolbox/examples/interop_window.rs` uses each one.
+
 ## A window written as for egui
 
 `mac-toolbox-gui` is a second way to write an application, beside `mac-toolbox-app`. A window is a function that says what is in it and what a click does:

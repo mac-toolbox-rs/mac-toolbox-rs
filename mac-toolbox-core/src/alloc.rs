@@ -1,31 +1,43 @@
-//! Global allocator using Mac OS Memory Manager
+//! The Memory Manager as a Rust allocator.
 //!
-//! This module provides a `GlobalAlloc` implementation that uses the Classic Mac OS
-//! Memory Manager (`NewPtr`/`DisposePtr`) for heap allocation.
+//! `MacAllocator` keeps blocks in the application heap with `NewPtr` and
+//! `DisposePtr`. It is an allocator for one collection
+//! (`Vec::new_in(MacAllocator)`, `Box::new_in(value, MacAllocator)`), with or
+//! without std, and without std also a program's global allocator.
 //!
-//! # Usage
+//! # A program without std
 //!
-//! Note: When using `#[mac_main]`, the global allocator is automatically included.
-//! You only need to use this module directly if you want a custom allocator setup.
+//! `#[mac_main(with_alloc)]` gives the program a global allocator over the
+//! Memory Manager (or write it yourself):
 //!
 //! ```rust,ignore
 //! #![no_std]
 //! #![no_main]
 //!
 //! extern crate alloc;
-//! use mac_toolbox::MacAllocator;
+//! use mac_toolbox::alloc::MacAllocator;
 //!
 //! #[global_allocator]
 //! static ALLOCATOR: MacAllocator = MacAllocator;
 //!
 //! use alloc::vec::Vec;
 //!
-//! #[mac_main(no_alloc)]  // Use no_alloc since we define our own allocator
+//! #[mac_main]
 //! fn main() {
 //!     let mut v = Vec::new();
 //!     v.push(1);
 //! }
 //! ```
+//!
+//! # With the feature `std`
+//!
+//! std's allocator (the C library's `malloc`, also `NewPtr` in the same heap)
+//! is the global allocator, and every thread may use it. `MacAllocator` is
+//! then only the allocator of a collection, the main thread's (its methods
+//! panic on another thread): it does not implement `GlobalAlloc`, so
+//! `#[global_allocator] static A: MacAllocator` does not compile ("the trait
+//! bound `MacAllocator: GlobalAlloc` is not satisfied"), and
+//! `#[mac_main(with_alloc)]` says to leave it out.
 
 use core::alloc::{AllocError, Allocator, GlobalAlloc, Layout};
 use core::ptr::NonNull;
@@ -47,15 +59,34 @@ use core::ptr::NonNull;
 ///
 /// The Memory Manager is the main thread's (see `main_thread`). As the
 /// allocator of one collection (`Vec::new_in(MacAllocator)`), allocating or
-/// freeing on another thread panics. As a program's `#[global_allocator]`,
-/// where a panic is not allowed, an allocation on another thread fails (the
-/// program then ends with std's "memory allocation failed") and a block freed
-/// there is left allocated: a std program with threads keeps std's own
-/// allocator, which every thread may use.
+/// freeing on another thread panics. With std it is not a global allocator
+/// (see the module's docs): std's own allocator is, which every thread may
+/// use.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct MacAllocator;
 
-unsafe impl GlobalAlloc for MacAllocator {
+// The Memory Manager's `GlobalAlloc`: `MacAllocator`'s own without std; with
+// std a private type's, which only `MacAllocator`'s `Allocator` uses (so that
+// `MacAllocator` cannot be a program's `#[global_allocator]`).
+mac_toolbox_base::__without_std! {
+    type MemoryManager = MacAllocator;
+
+    #[inline(always)]
+    fn memory_manager(allocator: &MacAllocator) -> &MemoryManager {
+        allocator
+    }
+}
+mac_toolbox_base::__with_std! {
+    #[derive(Clone, Copy)]
+    struct MemoryManager;
+
+    #[inline(always)]
+    fn memory_manager(_: &MacAllocator) -> &'static MemoryManager {
+        &MemoryManager
+    }
+}
+
+unsafe impl GlobalAlloc for MemoryManager {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         #[cfg(feature = "std")]
         if !crate::main_thread::is_current() {
@@ -169,14 +200,14 @@ unsafe impl Allocator for MacAllocator {
             let dangling = layout.align() as *mut u8;
             return Ok(NonNull::slice_from_raw_parts(unsafe { NonNull::new_unchecked(dangling) }, 0));
         }
-        let block = unsafe { GlobalAlloc::alloc(self, layout) };
+        let block = unsafe { GlobalAlloc::alloc(memory_manager(self), layout) };
         NonNull::new(block).map(|p| NonNull::slice_from_raw_parts(p, layout.size())).ok_or(AllocError)
     }
 
     unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: Layout) {
         crate::main_thread::assert_main("alloc::MacAllocator::deallocate");
         if layout.size() != 0 {
-            GlobalAlloc::dealloc(self, ptr.as_ptr(), layout);
+            GlobalAlloc::dealloc(memory_manager(self), ptr.as_ptr(), layout);
         }
     }
 }

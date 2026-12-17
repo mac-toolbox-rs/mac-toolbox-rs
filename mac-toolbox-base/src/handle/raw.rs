@@ -588,3 +588,98 @@ impl Drop for RawHandle {
 // Not Send and not Sync: the Memory Manager is the main thread's, and a Mac OS 9
 // task (a std thread) must not even dispose of a handle. See crate::main_thread.
 impl !Send for RawHandle {}
+
+// ============================================================================
+// Toolbox interop (see the crate's docs): bytes in and out of a handle.
+// ============================================================================
+
+// In a module of their own: an `impl` written straight in this module would
+// come before the impls that macros and derives make in the order the
+// compiler numbers them, and change their symbols in every program (a no_std
+// program's binary must not change).
+mod interop_impls {
+    use super::*;
+
+    impl RawHandle {
+        /// A new handle holding a copy of `bytes` (a `Vec<u8>`'s too:
+        /// `RawHandle::try_from_bytes(&vec)`).
+        #[inline]
+        pub fn try_from_bytes(bytes: &[u8]) -> Result<Self, HandleError> {
+            let mut handle = Self::try_new(bytes.len())?;
+            handle.with_bytes_mut(|block| block.copy_from_slice(bytes));
+            Ok(handle)
+        }
+
+        /// Calls `f` with the handle's bytes, the block kept from moving while
+        /// `f` runs (its locked state is put back after). A purged handle is
+        /// given as no bytes.
+        #[inline]
+        pub fn with_bytes<R>(&self, f: impl FnOnce(&[u8]) -> R) -> R {
+            let h = self.as_raw();
+            unsafe {
+                let size = self.size();
+                if size == 0 || (*h).is_null() {
+                    return f(&[]);
+                }
+                let state = sys::HGetState(h);
+                sys::HLock(h);
+                let result = f(core::slice::from_raw_parts(*h as *const u8, size));
+                sys::HSetState(h, state);
+                result
+            }
+        }
+
+        /// [`with_bytes`](Self::with_bytes), to change them.
+        #[inline]
+        pub fn with_bytes_mut<R>(&mut self, f: impl FnOnce(&mut [u8]) -> R) -> R {
+            let h = self.as_raw();
+            unsafe {
+                let size = self.size();
+                if size == 0 || (*h).is_null() {
+                    return f(&mut []);
+                }
+                let state = sys::HGetState(h);
+                sys::HLock(h);
+                let result = f(core::slice::from_raw_parts_mut(*h as *mut u8, size));
+                sys::HSetState(h, state);
+                result
+            }
+        }
+    }
+
+    impl TryFrom<&[u8]> for RawHandle {
+        type Error = HandleError;
+
+        /// [`RawHandle::try_from_bytes`].
+        #[inline]
+        fn try_from(bytes: &[u8]) -> Result<Self, HandleError> {
+            Self::try_from_bytes(bytes)
+        }
+    }
+
+    #[cfg(feature = "std")]
+    impl From<&RawHandle> for std::vec::Vec<u8> {
+        /// A copy of the handle's bytes, for std's side (a worker thread).
+        #[inline]
+        fn from(handle: &RawHandle) -> Self {
+            handle.with_bytes(|bytes| bytes.to_vec())
+        }
+    }
+
+    impl core::fmt::Display for HandleError {
+        #[inline]
+        fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+            match *self {
+                HandleError::OutOfMemory => f.write_str("not enough memory for the handle"),
+                HandleError::NilHandle => f.write_str("the handle's master pointer is nil"),
+                HandleError::InvalidHandle => f.write_str("the handle is not valid"),
+                HandleError::SizeMismatch => f.write_str("the handle's size does not match"),
+                HandleError::InvalidParameter => f.write_str("a parameter is not valid"),
+                HandleError::Unknown(code) => write!(f, "Memory Manager error {code}"),
+            }
+        }
+    }
+
+    #[cfg(feature = "std")]
+    impl std::error::Error for HandleError {}
+}

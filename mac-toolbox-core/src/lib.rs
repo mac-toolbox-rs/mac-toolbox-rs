@@ -17,7 +17,8 @@
 //! - [`collections::HHashMap<K, V>`]: Hash map using handle-based storage
 //! - [`collections::StringHandle`]: MacRoman-encoded string (Pascal format)
 //! - [`strings::pstr`]: Pascal string slice type for Toolbox FFI
-//! - [`MacAllocator`]: A global allocator using `NewPtr` (requires `alloc` feature)
+//! - [`alloc::MacAllocator`]: the Memory Manager as an allocator: of one
+//!   collection (`Vec::new_in`), and without std a global allocator
 //!
 //! # Initialization
 //!
@@ -151,6 +152,9 @@ mac_toolbox_base::__with_net! {
 }
 #[doc(hidden)]
 pub use mac_toolbox_base::__with_net;
+// The other macros that follow mac-toolbox-base's feature `std` (see there).
+#[doc(hidden)]
+pub use mac_toolbox_base::{__std_replaces, __with_std, __without_std};
 
 // MacRoman encoding support (behind utf8 feature)
 #[cfg(feature = "utf8")]

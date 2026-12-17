@@ -261,3 +261,25 @@ impl Iterator for Resources {
         None
     }
 }
+
+// ============================================================================
+// Toolbox interop (see the crate's docs): a resource's data as std's types.
+// ============================================================================
+
+// In a module of their own: an `impl` written straight in this module would
+// come before the impls that macros and derives make in the order the
+// compiler numbers them, and change their symbols in every program (a no_std
+// program's binary must not change).
+#[cfg(feature = "std")]
+mod interop_impls {
+    use super::*;
+
+    impl Resource {
+        /// A copy of the resource's data, for std's side (a worker thread can
+        /// take it; the resource itself stays on the main thread).
+        #[inline]
+        pub fn to_vec(&self) -> std::vec::Vec<u8> {
+            self.with_data(|data| data.to_vec())
+        }
+    }
+}

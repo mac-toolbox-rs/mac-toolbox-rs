@@ -23,8 +23,10 @@ rustc-dep-of-std = ["dep:core", "dep:alloc", "mac-toolbox-sys/rustc-dep-of-std"]
 # The program uses Rust's standard library too (a plain `fn main`, built with
 # -Zbuild-std): the C library std runs on owns start-up, the heap and exit.
 # Adds `console` (where println! goes), makes the `init` calls start each
-# manager once, and `processes::exit_to_shell` ends through `std::process::exit`.
-std = ["mac-toolbox-sys/std"]
+# manager once, and hides what std replaces (`processes::exit_to_shell`,
+# `os::get_date_time`, `files`, `net`). Turns on `utf8`: std's text is UTF-8,
+# and the Toolbox interop (`strings`) converts it exactly.
+std = ["mac-toolbox-sys/std", "utf8"]
 
 [dependencies]
 mac-toolbox-sys = { path = "../mac-toolbox-sys" }

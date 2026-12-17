@@ -53,7 +53,7 @@ pub const MACROMAN_TO_UNICODE: [char; 256] = [
     '¿', '¡', '¬', '√', 'ƒ', '≈', '∆', '«',
     '»', '…', '\u{00A0}', 'À', 'Ã', 'Õ', 'Œ', 'œ',
     // 0xD0-0xDF
-    '–', '—', '"', '"', '\u{2018}', '\u{2019}', '÷', '◊',
+    '–', '—', '\u{201C}', '\u{201D}', '\u{2018}', '\u{2019}', '÷', '◊',
     'ÿ', 'Ÿ', '⁄', '€', '‹', '›', '\u{FB01}', '\u{FB02}',
     // 0xE0-0xEF
     '‡', '·', '‚', '„', '‰', 'Â', 'Ê', 'Á',
@@ -65,70 +65,43 @@ pub const MACROMAN_TO_UNICODE: [char; 256] = [
 
 /// Unicode to MacRoman lookup table.
 ///
-/// Contains (Unicode code point, MacRoman byte) pairs, sorted by code point
-/// for binary search. Only includes characters that differ from their byte value.
+/// The (Unicode character, MacRoman byte) pair of every byte from 0x80 up,
+/// sorted by character for the binary search of [`char_to_macroman`]
+/// (`MACROMAN_TO_UNICODE` turned around; a test checks the order and the
+/// round trip of every byte).
 pub const UNICODE_TO_MACROMAN: &[(char, u8)] = &[
-    // Non-breaking space
-    ('\u{00A0}', 0xCA),
-    // Latin characters with diacritics
-    ('¡', 0xC1), ('¢', 0xA2), ('£', 0xA3), ('¥', 0xB4),
-    ('§', 0xA4), ('¨', 0xAC), ('©', 0xA9), ('ª', 0xBB),
-    ('«', 0xC7), ('¬', 0xC2), ('®', 0xA8), ('¯', 0xF8),
-    ('°', 0xA1), ('±', 0xB1), ('´', 0xAB), ('µ', 0xB5),
-    ('¶', 0xA6), ('·', 0xE1), ('¸', 0xFC), ('º', 0xBC),
-    ('»', 0xC8), ('¿', 0xC0),
-    ('À', 0xCB), ('Á', 0xE7), ('Â', 0xE5), ('Ã', 0xCC),
-    ('Ä', 0x80), ('Å', 0x81), ('Æ', 0xAE), ('Ç', 0x82),
-    ('È', 0xE9), ('É', 0x83), ('Ê', 0xE6), ('Ë', 0xE8),
-    ('Ì', 0xED), ('Í', 0xEA), ('Î', 0xEB), ('Ï', 0xEC),
-    ('Ñ', 0x84), ('Ò', 0xF1), ('Ó', 0xEE), ('Ô', 0xEF),
-    ('Õ', 0xCD), ('Ö', 0x85), ('Ø', 0xAF), ('Ù', 0xF4),
-    ('Ú', 0xF2), ('Û', 0xF3), ('Ü', 0x86),
-    ('ß', 0xA7),
-    ('à', 0x88), ('á', 0x87), ('â', 0x89), ('ã', 0x8B),
-    ('ä', 0x8A), ('å', 0x8C), ('æ', 0xBE), ('ç', 0x8D),
-    ('è', 0x8F), ('é', 0x8E), ('ê', 0x90), ('ë', 0x91),
-    ('ì', 0x93), ('í', 0x92), ('î', 0x94), ('ï', 0x95),
-    ('ñ', 0x96), ('ò', 0x98), ('ó', 0x97), ('ô', 0x99),
-    ('õ', 0x9B), ('ö', 0x9A), ('÷', 0xD6), ('ø', 0xBF),
-    ('ù', 0x9D), ('ú', 0x9C), ('û', 0x9E), ('ü', 0x9F),
-    ('ÿ', 0xD8),
-    ('Ÿ', 0xD9),
-    // Latin Extended-A
-    ('Œ', 0xCE), ('œ', 0xCF),
-    // Latin Extended-B
-    ('ƒ', 0xC4),
-    // Spacing Modifier Letters
-    ('ˆ', 0xF6), ('˘', 0xF9), ('˙', 0xFA), ('˚', 0xFB),
-    ('˛', 0xFE), ('˜', 0xF7), ('˝', 0xFD),
-    // Greek
-    ('π', 0xB9), ('Ω', 0xBD),
-    // General Punctuation
-    ('–', 0xD0), ('—', 0xD1),
-    ('\u{2018}', 0xD4), ('\u{2019}', 0xD5), ('‚', 0xE2),
-    ('"', 0xD2), ('"', 0xD3), ('„', 0xE3),
-    ('†', 0xA0), ('‡', 0xE0), ('•', 0xA5),
-    ('…', 0xC9), ('‰', 0xE4), ('‹', 0xDC), ('›', 0xDD),
-    // Currency
-    ('€', 0xDB),
-    // Letterlike Symbols
-    ('™', 0xAA),
-    // Mathematical Operators
-    ('∂', 0xB6), ('∆', 0xC6), ('∏', 0xB8), ('∑', 0xB7),
-    ('√', 0xC3), ('∞', 0xB0), ('∫', 0xBA),
-    ('≈', 0xC5), ('≠', 0xAD), ('≤', 0xB2), ('≥', 0xB3),
-    // Geometric Shapes
-    ('◊', 0xD7),
-    // Ligatures
-    ('\u{FB01}', 0xDE), ('\u{FB02}', 0xDF),
-    // Apple logo (Private Use Area)
-    ('\u{F8FF}', 0xF0),
-    // Dotless i
-    ('ı', 0xF5),
-    // Caron
-    ('ˇ', 0xFF),
-    // Fraction slash
-    ('⁄', 0xDA),
+    ('\u{00A0}', 0xCA), ('\u{00A1}', 0xC1), ('\u{00A2}', 0xA2), ('\u{00A3}', 0xA3),
+    ('\u{00A5}', 0xB4), ('\u{00A7}', 0xA4), ('\u{00A8}', 0xAC), ('\u{00A9}', 0xA9),
+    ('\u{00AA}', 0xBB), ('\u{00AB}', 0xC7), ('\u{00AC}', 0xC2), ('\u{00AE}', 0xA8),
+    ('\u{00AF}', 0xF8), ('\u{00B0}', 0xA1), ('\u{00B1}', 0xB1), ('\u{00B4}', 0xAB),
+    ('\u{00B5}', 0xB5), ('\u{00B6}', 0xA6), ('\u{00B7}', 0xE1), ('\u{00B8}', 0xFC),
+    ('\u{00BA}', 0xBC), ('\u{00BB}', 0xC8), ('\u{00BF}', 0xC0), ('\u{00C0}', 0xCB),
+    ('\u{00C1}', 0xE7), ('\u{00C2}', 0xE5), ('\u{00C3}', 0xCC), ('\u{00C4}', 0x80),
+    ('\u{00C5}', 0x81), ('\u{00C6}', 0xAE), ('\u{00C7}', 0x82), ('\u{00C8}', 0xE9),
+    ('\u{00C9}', 0x83), ('\u{00CA}', 0xE6), ('\u{00CB}', 0xE8), ('\u{00CC}', 0xED),
+    ('\u{00CD}', 0xEA), ('\u{00CE}', 0xEB), ('\u{00CF}', 0xEC), ('\u{00D1}', 0x84),
+    ('\u{00D2}', 0xF1), ('\u{00D3}', 0xEE), ('\u{00D4}', 0xEF), ('\u{00D5}', 0xCD),
+    ('\u{00D6}', 0x85), ('\u{00D8}', 0xAF), ('\u{00D9}', 0xF4), ('\u{00DA}', 0xF2),
+    ('\u{00DB}', 0xF3), ('\u{00DC}', 0x86), ('\u{00DF}', 0xA7), ('\u{00E0}', 0x88),
+    ('\u{00E1}', 0x87), ('\u{00E2}', 0x89), ('\u{00E3}', 0x8B), ('\u{00E4}', 0x8A),
+    ('\u{00E5}', 0x8C), ('\u{00E6}', 0xBE), ('\u{00E7}', 0x8D), ('\u{00E8}', 0x8F),
+    ('\u{00E9}', 0x8E), ('\u{00EA}', 0x90), ('\u{00EB}', 0x91), ('\u{00EC}', 0x93),
+    ('\u{00ED}', 0x92), ('\u{00EE}', 0x94), ('\u{00EF}', 0x95), ('\u{00F1}', 0x96),
+    ('\u{00F2}', 0x98), ('\u{00F3}', 0x97), ('\u{00F4}', 0x99), ('\u{00F5}', 0x9B),
+    ('\u{00F6}', 0x9A), ('\u{00F7}', 0xD6), ('\u{00F8}', 0xBF), ('\u{00F9}', 0x9D),
+    ('\u{00FA}', 0x9C), ('\u{00FB}', 0x9E), ('\u{00FC}', 0x9F), ('\u{00FF}', 0xD8),
+    ('\u{0131}', 0xF5), ('\u{0152}', 0xCE), ('\u{0153}', 0xCF), ('\u{0178}', 0xD9),
+    ('\u{0192}', 0xC4), ('\u{02C6}', 0xF6), ('\u{02C7}', 0xFF), ('\u{02D8}', 0xF9),
+    ('\u{02D9}', 0xFA), ('\u{02DA}', 0xFB), ('\u{02DB}', 0xFE), ('\u{02DC}', 0xF7),
+    ('\u{02DD}', 0xFD), ('\u{03A9}', 0xBD), ('\u{03C0}', 0xB9), ('\u{2013}', 0xD0),
+    ('\u{2014}', 0xD1), ('\u{2018}', 0xD4), ('\u{2019}', 0xD5), ('\u{201A}', 0xE2),
+    ('\u{201C}', 0xD2), ('\u{201D}', 0xD3), ('\u{201E}', 0xE3), ('\u{2020}', 0xA0),
+    ('\u{2021}', 0xE0), ('\u{2022}', 0xA5), ('\u{2026}', 0xC9), ('\u{2030}', 0xE4),
+    ('\u{2039}', 0xDC), ('\u{203A}', 0xDD), ('\u{2044}', 0xDA), ('\u{20AC}', 0xDB),
+    ('\u{2122}', 0xAA), ('\u{2202}', 0xB6), ('\u{2206}', 0xC6), ('\u{220F}', 0xB8),
+    ('\u{2211}', 0xB7), ('\u{221A}', 0xC3), ('\u{221E}', 0xB0), ('\u{222B}', 0xBA),
+    ('\u{2248}', 0xC5), ('\u{2260}', 0xAD), ('\u{2264}', 0xB2), ('\u{2265}', 0xB3),
+    ('\u{25CA}', 0xD7), ('\u{F8FF}', 0xF0), ('\u{FB01}', 0xDE), ('\u{FB02}', 0xDF),
 ];
 
 /// Convert a MacRoman byte to a Unicode character.

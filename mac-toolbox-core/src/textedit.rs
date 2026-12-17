@@ -1369,3 +1369,60 @@ impl TextEdit for &TextEditId {
         self.0
     }
 }
+
+// ============================================================================
+// Inserting text
+// ============================================================================
+
+// In a module of their own: an `impl` written straight in this module would
+// come before the impls that macros and derives make in the order the
+// compiler numbers them, and change their symbols in every program (a no_std
+// program's binary must not change).
+mod interop_impls {
+    use super::*;
+
+    /// The most text a TextEdit record holds, in bytes.
+    pub const MAX_TEXT_LEN: usize = 32_767;
+
+    /// `TEInsert`: `text` at the insertion point, unless the record would then
+    /// hold more than [`MAX_TEXT_LEN`] bytes (then nothing, and `false`).
+    #[inline]
+    fn insert_text(te: sys::TEHandle, text: &mstr) -> bool {
+        let bytes = text.as_bytes();
+        let len = unsafe {
+            let rec = *te;
+            if rec.is_null() { 0 } else { (*rec).teLength as usize }
+        };
+        if len + bytes.len() > MAX_TEXT_LEN {
+            return false;
+        }
+        unsafe { sys::TEInsert(bytes.as_ptr() as sys::Ptr, bytes.len() as i32, te) };
+        true
+    }
+
+    impl TextEditId {
+        /// Inserts `text` (Mac OS Roman) at the insertion point, replacing
+        /// nothing; `false`, and nothing inserted, when the record would then
+        /// hold more than [`MAX_TEXT_LEN`] bytes. Text from Rust becomes Mac OS
+        /// Roman first, on the main thread: `strings::to_macroman(text)` (feature
+        /// `std`) or `MacString::try_from(text)`.
+        #[inline]
+        pub fn insert(&self, text: &mstr) -> bool {
+            insert_text(self.0, text)
+        }
+    }
+
+    impl TextEditHandle {
+        /// Inserts `text` (Mac OS Roman) at the insertion point, replacing
+        /// nothing; `false`, and nothing inserted, when the record would then
+        /// hold more than [`MAX_TEXT_LEN`] bytes. Text from Rust becomes Mac OS
+        /// Roman first, on the main thread: `strings::to_macroman(text)` (feature
+        /// `std`) or `MacString::try_from(text)`.
+        #[inline]
+        pub fn insert(&self, text: &mstr) -> bool {
+            insert_text(self.0, text)
+        }
+    }
+}
+
+pub use interop_impls::MAX_TEXT_LEN;

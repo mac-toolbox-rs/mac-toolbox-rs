@@ -7,7 +7,8 @@
 //! `std::thread` counts while the loop waits for events (the loop calls
 //! `events::yield_to_threads` and lets `console::update` redraw the console
 //! window), and the window shows the count. The program quits by itself
-//! after about 40 seconds, through `exit_to_shell` (the C library's `exit`).
+//! after about 40 seconds, through `std::process::exit` (the C library's `exit`),
+//! after `console::mark_seen` so that the console window does not wait for a key.
 //! On a Mac without the Thread Manager it says so and still quits.
 //!
 //! Build: cargo build -p mac-toolbox-core --features std --example std_core --release
@@ -22,7 +23,7 @@ use mac_toolbox_core::events::{event_mask, wait_next_event, yield_to_threads, Ev
 use mac_toolbox_core::quickdraw::{set_port, QuickDraw, Rect};
 use mac_toolbox_core::strings::Pstr255;
 use mac_toolbox_core::windows::{init_windows, new_color_window};
-use mac_toolbox_core::{console, init, p, processes};
+use mac_toolbox_core::{console, init, p};
 
 fn main() {
     // The console window opens here, before the program starts the Toolbox.
@@ -96,5 +97,8 @@ fn main() {
         }
     }
     println!("std_core: quitting");
-    processes::exit_to_shell()
+    // The console window waits for a key at the end when text was printed
+    // after the last event (so that it can be read): `mark_seen` says not to.
+    console::mark_seen();
+    std::process::exit(0)
 }

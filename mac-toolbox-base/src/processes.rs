@@ -4,7 +4,14 @@ static mut EXIT_HOOKS: [Option<fn()>; MAX_EXIT_HOOKS] = [None; MAX_EXIT_HOOKS];
 /// Have `hook` run once when the program ends: through [`exit_to_shell`]
 /// (`Command::Quit`, the panic alert, and without std when `main` returns),
 /// and with std (feature `std`) also when `main` returns or the program calls
-/// `std::process::exit`.
+/// `std::process::exit`, on any thread.
+///
+/// With std, a hook runs on the thread that ends the program: when a worker
+/// calls `std::process::exit`, on that worker (seen 2026-12-17 on Mac OS
+/// 9.2.1, where it is a preemptive task, and on a Quadra 800, a cooperative
+/// thread: `main_thread::is_current()` was false in the hook, which ran
+/// once). A hook that calls the Toolbox is then only safe in a program that
+/// ends from the main thread.
 ///
 /// It is for what the system does not take back by itself when a program
 /// ends and that then harms the whole Mac: an open MacTCP stream keeps
@@ -112,26 +119,28 @@ pub fn enter() {
     }
 }
 
-/// Terminate the application and return to the Finder.
+crate::__std_replaces! { "with the feature `std` a program ends with std::process::exit(0) or by returning from main; the at_exit hooks run either way";
+/// Terminate the application and return to the Finder. For programs without
+/// std: with the feature `std` it is not public, and a program calls
+/// `std::process::exit(0)` or returns from `main` (from any thread; the
+/// hooks of [`at_exit`] run either way).
 ///
 /// This function never returns. It first runs the hooks of [`at_exit`], the
-/// last registered first. With the feature `std` it then calls
+/// last registered first. With the feature `std` (where the framework still
+/// calls it: `Command::Quit`, the panic alert) it then calls
 /// `std::process::exit(0)`, which leaves through the C library; the console
-/// window then does not wait for a key. A std program need not call it: a
-/// return from `main` runs the hooks too (see [`at_exit`]).
+/// window then does not wait for a key.
 ///
 /// # Example
 ///
 /// ```rust,ignore
-/// use mac_toolbox::exit_to_shell;
+/// use mac_toolbox::processes::exit_to_shell;
 /// exit_to_shell(); // Never returns
 /// ```
 #[allow(unreachable_code)]
 pub fn exit_to_shell() -> ! {
-    // Another thread: the hooks must run on the main thread. The C library's
-    // `exit` has the main thread end the program (Mac OS 9's preemptive
-    // tasks) or ends it from here (cooperative threads); either way the
-    // hooks run as a static destructor.
+    // Another thread: the C library's `exit` ends the program and runs the
+    // hooks as a static destructor, on this thread (see `at_exit`).
     #[cfg(all(feature = "std", not(target_os = "aux")))]
     if !crate::main_thread::is_current() {
         std::process::exit(0)
@@ -173,4 +182,14 @@ pub fn exit_to_shell() -> ! {
     // but it actually never returns. Loop to satisfy the ! return type.
     #[allow(clippy::empty_loop)]
     loop {}
+}
+}
+
+/// [`exit_to_shell`] for the framework's own code, with or without std
+/// (`Command::Quit`, the panic alert, the panic handler of `#[mac_main]`).
+#[doc(hidden)]
+#[inline(always)]
+#[allow(deprecated)]
+pub fn __exit_to_shell() -> ! {
+    exit_to_shell()
 }
