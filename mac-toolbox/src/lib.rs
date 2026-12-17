@@ -11,7 +11,8 @@
 //! What is where:
 //!
 //! - **The root** is `mac-toolbox-core`'s: `windows`, `quickdraw`, `events`,
-//!   `menus`, `dialogs`, `controls`, `textedit`, `resources`, `files`, `net`,
+//!   `menus`, `dialogs`, `controls`, `textedit`, `resources`, `files`, `net`
+//!   (without std only, see "Networking" below),
 //!   `strings`, `collections`, `handle`, `init`, `os`, `processes`, `sound`,
 //!   `sys` (the raw bindings), `main_thread` (what only the main thread may
 //!   do, and the threads' side of the event loop), `console` (feature `std`), `encoding` (`utf8`),
@@ -65,15 +66,31 @@
 //! The framework does by itself what `#[mac_main]` does for a program
 //! without std: with `panic_alert` a panic shows the alert (the hook is
 //! installed before `main`), on A/UX the first start of the Toolbox enters
-//! its environment, and the `processes::at_exit` hooks (open network
-//! streams released) run when `main` returns or the program calls
-//! `std::process::exit`. `run_app!` and `run_dialog!` write a plain `fn main`.
+//! its environment, and the `processes::at_exit` hooks run when `main`
+//! returns or the program calls `std::process::exit`. `run_app!` and
+//! `run_dialog!` write a plain `fn main`.
 //!
 //! Threads (`std::thread`) never touch the Toolbox: the types that reach it
 //! cannot be moved into one, and the functions panic when a thread calls
 //! them. A worker sends its results through a plain `std::sync::mpsc`
 //! channel, and the program reads them in `Application::idle` (or in a gui
 //! window's `ui`); see `main_thread` and `examples/threads_window.rs`.
+//!
+//! # Networking
+//!
+//! **With `std`, use `std::net`** (it works from any thread: a worker
+//! connects, reads and writes with plain blocking calls and sends the result
+//! to the window through a `std::sync::mpsc` channel; see
+//! `examples/net_window.rs`). **Without `std`, use `mac_toolbox::net`**
+//! (Open Transport and MacTCP, main thread only, waiting by polling
+//! `net::idle`), with `app::manager::OpenTransport`, `NetworkManagers` and
+//! `AppBuilder::network()` in the app framework. The feature `std` takes the
+//! second away entirely: `net`, `prelude::net`, the `OpenTransport` manager,
+//! `NetworkManagers`, `NetCtx`, `.network()` and the `Network` subsystem are
+//! not there (a program naming one does not compile: "cannot find `net`
+//! in `mac_toolbox`"), nothing of it starts or is closed at exit, and none of
+//! its code is linked. It goes by `mac-toolbox-base`'s feature, so `std`
+//! turned on by any crate of the build hides it for all of them.
 //!
 //! On the development computer (anything but the two Mac CPUs) only `rsrc`,
 //! the macros and `gui` (with its pretend Toolbox) are there.

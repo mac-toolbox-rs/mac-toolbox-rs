@@ -50,8 +50,8 @@ pub trait Manager: Sized + 'static {
     ///
     /// The framework calls this only for the managers in the application's
     /// set, so a program links only the code of the managers it uses (an
-    /// application without [`OpenTransport`](crate::manager::OpenTransport)
-    /// imports nothing from the Open Transport libraries).
+    /// application without `OpenTransport`, and every one with std, imports
+    /// nothing from the Open Transport libraries).
     #[inline]
     fn shutdown() {}
 }

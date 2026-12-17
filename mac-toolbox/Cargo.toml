@@ -57,3 +57,7 @@ required-features = ["gui"]
 [[example]]
 name = "threads_window"
 required-features = ["std"]
+
+[[example]]
+name = "net_window"
+required-features = ["std"]

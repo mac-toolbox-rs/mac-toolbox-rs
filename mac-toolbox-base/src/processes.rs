@@ -9,7 +9,7 @@ static mut EXIT_HOOKS: [Option<fn()>; MAX_EXIT_HOOKS] = [None; MAX_EXIT_HOOKS];
 /// It is for what the system does not take back by itself when a program
 /// ends and that then harms the whole Mac: an open MacTCP stream keeps
 /// writing into the program's memory, and Open Transport has to be closed.
-/// The networking code registers its own hooks; a program rarely needs to.
+/// The networking code (`net`, without std) registers its own; a program rarely needs to.
 /// There is room for four; registering one twice has no effect. The hooks
 /// run the last registered first, each once however the program ends.
 ///

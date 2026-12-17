@@ -24,9 +24,9 @@ use core::cell::UnsafeCell;
 /// through [`AppContext`](crate::AppContext) methods.
 struct OpenTransportStorage(UnsafeCell<Option<mac_toolbox_core::net::OpenTransport>>);
 
-// Safety: only the main thread touches it: `OpenTransport::init` and
-// `shutdown` check that they run there (with std), and the rest of the
-// framework reaches it through `AppContext`, which is neither `Send` nor `Sync`.
+// Safety: only the main thread touches it. This module is compiled without
+// std only (`__with_net!`; a std program uses `std::net`), so the program has
+// one thread, and the framework reaches the storage through `AppContext`.
 unsafe impl Sync for OpenTransportStorage {}
 
 static OPEN_TRANSPORT: OpenTransportStorage = OpenTransportStorage(UnsafeCell::new(None));

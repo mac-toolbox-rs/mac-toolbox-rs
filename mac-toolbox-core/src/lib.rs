@@ -139,9 +139,18 @@ pub use mac_toolbox_sys as sys;
 // collections and networking live in `mac-toolbox-base` (which the standard
 // library port can depend on) and are re-exported here under their old paths.
 pub use mac_toolbox_base::{
-    collections, compat, error, events, files, handle, init, main_thread, mem, net, os, processes,
+    collections, compat, error, events, files, handle, init, main_thread, mem, os, processes,
     quickdraw, strings,
 };
+
+// Open Transport and MacTCP: only without std (with std a program uses
+// std::net). `__with_net!` follows mac-toolbox-base's feature, so a `std`
+// turned on there by another crate of the build hides it here too.
+mac_toolbox_base::__with_net! {
+    pub use mac_toolbox_base::net;
+}
+#[doc(hidden)]
+pub use mac_toolbox_base::__with_net;
 
 // MacRoman encoding support (behind utf8 feature)
 #[cfg(feature = "utf8")]

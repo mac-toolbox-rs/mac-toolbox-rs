@@ -16,7 +16,7 @@ Applications written on the framework need no `unsafe`: every example starts wit
 mac-toolbox              The one dependency a program needs: re-exports the crates below and their macros
 mac-toolbox-sys          Raw bindings, generated from the clang-retro Mac SDK's API definitions
 mac-toolbox-base         Safe types over mac-toolbox-sys alone: handles, strings, windows, QuickDraw,
-                         events, files, networking (what the standard library port builds on)
+                         events, files, networking without std (what the standard library port builds on)
 mac-toolbox-core         mac-toolbox-base re-exported, plus menus, dialogs, controls, TextEdit, resources
 mac-toolbox-app          Application framework: managers, the event loop, the Application trait
 mac-toolbox-gui          GUI layer written as for egui: windows and menus become resources at compile time
@@ -50,14 +50,14 @@ mac-toolbox = { path = "../mac-toolbox-rs/mac-toolbox", features = ["std"] }
 |---|---|
 | `app` (default) | The application framework (`Application`, `AppBuilder`, the managers, `#[manager]`) |
 | `gui` | `mac-toolbox-gui`: windows and menus written as for egui (`use mac_toolbox::gui::*`) |
-| `std` | The program also uses Rust's standard library; its entry point is a plain `fn main` (see "With Rust's standard library") |
+| `std` | The program also uses Rust's standard library; its entry point is a plain `fn main`, and its networking is `std::net` (see "With Rust's standard library") |
 | `utf8` | MacRoman and UTF-8 (`encoding`, `Display`, `chars()`) |
 | `panic_alert` | A panic shows a stop alert with its message; the program declares no feature of its own |
 | `alloc` | Reserved, no effect yet (a program without std gets an allocator from `#[mac_main(with_alloc)]`) |
 
 With the default features the program stays `#![no_std]` and runs on a Macintosh Plus with
 System 3. What is where: `mac_toolbox::*` is `mac-toolbox-core` (`windows`, `quickdraw`,
-`events`, `menus`, `strings`, `files`, `net`, `init`, `sys`, ...), `mac_toolbox::app` the app
+`events`, `menus`, `strings`, `files`, `net` (without std), `init`, `sys`, ...), `mac_toolbox::app` the app
 framework, `mac_toolbox::rsrc` the resource macros and types, `mac_toolbox::gui` the gui layer,
 and `use mac_toolbox::prelude::*;` the app prelude with `#[mac_main]`, `p!`, `m!`, `init` and
 the resource attributes. A path `mac_toolbox_core::x` or `mac_toolbox_macros::x` is
@@ -208,7 +208,7 @@ fn main() {
 `#[mac_main]` is only for programs without std. What it does there, the framework does by itself
 with std: with `panic_alert` a panic shows the stop alert (the hook is installed before `main`
 runs), on A/UX the first start of the Toolbox enters the Macintosh environment, and the
-`processes::at_exit` hooks (open network streams released, Open Transport closed) run when `main`
+`processes::at_exit` hooks run when `main`
 returns or the program calls `std::process::exit`, as after `File > Quit`. The console window
 that `println!` opens waits at the end for a key ("[Finished: press a key or click]") only when
 it shows text that was written after the program last asked for an event: a "hello" waits, a
@@ -219,13 +219,13 @@ accepted and changes nothing. `run_app!` and `run_dialog!` write a plain `fn mai
 
 On Mac OS 8.6 and 9 a PowerPC program's `std::thread` threads are preemptive Multiprocessing
 Services tasks, which must not call the Toolbox (QuickDraw, windows, menus, dialogs, events, the
-Memory Manager's handles, resources, networking). Elsewhere (68k, older PowerPC systems) they
+Memory Manager's handles, resources). Elsewhere (68k, older PowerPC systems) they
 are the Thread Manager's cooperative threads; the framework applies the same rule there, so a
 program behaves the same everywhere. **Only the main thread calls the Toolbox**, and the
 framework enforces it:
 
 - **The compiler.** Every type through which the Toolbox is reached (windows, ports, `Handle`,
-  `HVec`, `MacString`, `QuickDraw`, menus, controls, dialogs, the networking types, the app's
+  `HVec`, `MacString`, `QuickDraw`, menus, controls, dialogs, the app's
   context, the gui's `Ui`) is neither `Send` nor `Sync`: moving one into `thread::spawn` or
   using it from a `thread::scope` thread is a compile error ("cannot be sent between threads
   safely").
@@ -272,6 +272,25 @@ shows it: on Mac OS 9 the window stays live beside the spinner; on a Quadra the 
 spinner holds the Mac until it stops; on a Macintosh Plus `thread::Builder::spawn` fails and the
 window says so. The loop's short sleep needs the C library's `__mac_threads_running`; with a C
 library that lacks it the loops sleep as before (the app framework's loop sleeps one tick anyway).
+
+### Networking
+
+**With `std`, use `std::net`; without `std`, use `mac_toolbox::net`.** `std::net` works from
+any thread, so a program makes its blocking calls (`TcpStream::connect_timeout`, `read`,
+`write_all`) on a worker and sends the outcome to the window through a `std::sync::mpsc`
+channel, as above (`mac-toolbox/examples/net_window.rs`: a TCP round trip shown in a window;
+`mac-toolbox-app/examples/std_demo.rs` does the same beside other checks). The framework's own
+networking, `mac_toolbox::net` (Open Transport and MacTCP: `OpenTransport`, `TcpStream`,
+`UdpSocket`, `DnsResolver`, `mactcp`, `net::idle`) with the app framework's `OpenTransport`
+manager, `NetworkManagers`, `NetCtx`, `AppBuilder::network()` and the `Network` subsystem, is for
+programs without std (main thread only, waiting by polling: `net_check`, `tcp_client` and the
+other examples in `mac-toolbox-core/examples/` and `mac-toolbox-app/examples/`). With `std` it is
+not there at all: naming it is a compile error (rustc then suggests `use std::net::...`),
+nothing of it is started or closed at exit, and none of it is linked. The `std` feature of
+`mac-toolbox-base` decides, so `std` turned on by any crate of the build hides it everywhere.
+It is the feature that hides it, not the use of std: a program that uses std has to turn `std`
+on (as above). Left off, `mac_toolbox::net` still compiles and links into such a program, which
+is not a supported combination.
 
 ## A window written as for egui
 

@@ -162,7 +162,7 @@ impl Event {
 /// all events including menu selections.
 ///
 /// The `M` type parameter is the set of managers installed via `AppBuilder`.
-/// In most cases, you can use `StandardManagers` or `NetworkManagers`:
+/// In most cases, you can use `StandardManagers` or (without std) `NetworkManagers`:
 ///
 /// # Two-Phase Initialization
 ///

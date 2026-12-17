@@ -31,7 +31,7 @@ pub enum Command {
     /// Quit the application.
     ///
     /// This causes the event loop to exit cleanly, shutting down
-    /// OpenTransport if networking was initialized.
+    /// OpenTransport if networking was initialized (without std).
     Quit,
 }
 

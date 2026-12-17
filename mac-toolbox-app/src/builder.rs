@@ -5,7 +5,7 @@
 
 use crate::manager::{
     AppContext, Contains, CursorManager, HasManager, Manager, ManagerSet, MinimalManagers,
-    NetworkManagers, OpenTransport, StandardManagers,
+    StandardManagers,
 };
 use crate::runtime::{run_app, Application};
 use core::marker::PhantomData;
@@ -171,24 +171,27 @@ impl<M: ManagerSet> AppBuilder<M> {
         }
     }
 
-    /// Initialize all standard managers plus networking.
-    ///
-    /// This adds all core managers plus OpenTransport for TCP, UDP,
-    /// and DNS networking.
-    ///
-    /// # Example
-    ///
-    /// ```rust,ignore
-    /// AppBuilder::new()
-    ///     .network()
-    ///     .run::<MyNetworkApp>();
-    /// ```
-    #[inline]
-    pub fn network(self) -> AppBuilder<NetworkManagers> {
-        NetworkManagers::init_all();
-        AppBuilder {
-            _managers: PhantomData,
-            _main_only: mac_toolbox_core::main_thread::MainThreadOnly,
+    mac_toolbox_core::__with_net! {
+        /// Initialize all standard managers plus networking.
+        ///
+        /// This adds all core managers plus OpenTransport for TCP, UDP,
+        /// and DNS networking. Only without std: a program with the feature
+        /// `std` uses `std::net` and builds with [`standard`](Self::standard).
+        ///
+        /// # Example
+        ///
+        /// ```rust,ignore
+        /// AppBuilder::new()
+        ///     .network()
+        ///     .run::<MyNetworkApp>();
+        /// ```
+        #[inline]
+        pub fn network(self) -> AppBuilder<crate::manager::NetworkManagers> {
+            <crate::manager::NetworkManagers as ManagerSet>::init_all();
+            AppBuilder {
+                _managers: PhantomData,
+                _main_only: mac_toolbox_core::main_thread::MainThreadOnly,
+            }
         }
     }
 }
@@ -238,7 +241,7 @@ impl<M: ManagerSet + HasManager<CursorManager>> AppBuilder<M> {
     /// ```
     #[inline]
     pub fn run<A: Application<M>>(self) -> ! {
-        let has_networking = M::has::<OpenTransport>();
+        let has_networking = has_networking::<M>();
         let mut ctx: AppContext<M> = AppContext::from_network_available(has_networking);
 
         // Two-phase initialization: new() then init()
@@ -247,4 +250,16 @@ impl<M: ManagerSet + HasManager<CursorManager>> AppBuilder<M> {
 
         run_app(app, ctx, M::has::<crate::manager::MenuManager>())
     }
+}
+
+/// Whether the set has Open Transport (always false with std, which has no
+/// such manager).
+#[inline]
+#[allow(unused_mut, unused_assignments)]
+fn has_networking<M: ManagerSet>() -> bool {
+    let mut has = false;
+    mac_toolbox_core::__with_net! {
+        has = M::has::<crate::manager::OpenTransport>();
+    }
+    has
 }

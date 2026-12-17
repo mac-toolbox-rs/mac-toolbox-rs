@@ -1,4 +1,4 @@
-//! Open Transport networking for Classic Mac OS.
+//! Open Transport and MacTCP networking for a program without std. (With the feature `std` this module is not there: such a program uses `std::net`, from any thread.)
 //!
 //! This module provides TCP/IP networking using Open Transport,
 //! the modern networking API for Mac OS 8 and 9.

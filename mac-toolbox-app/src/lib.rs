@@ -65,7 +65,7 @@
 //! - [`manager::TextEdit`] - Text editing (requires MenuManager)
 //! - [`manager::DialogManager`] - Dialogs and alerts (requires TextEdit)
 //! - [`manager::CursorManager`] - Cursor handling (requires DialogManager)
-//! - [`manager::OpenTransport`] - Networking (requires CursorManager)
+//! - `manager::OpenTransport` - Networking (requires CursorManager; without std only)
 //!
 //! # Convenience Methods
 //!
@@ -75,12 +75,23 @@
 //! // All standard managers
 //! AppBuilder::new().standard().run::<MyApp>();
 //!
-//! // Standard + networking
+//! // Standard + networking (without std; see "Networking" below)
 //! AppBuilder::new().network().run::<MyApp>();
 //!
 //! // Minimal (QuickDraw + FontManager + WindowManager)
 //! AppBuilder::new().minimal().run::<MyApp>();
 //! ```
+//!
+//! # Networking
+//!
+//! With the feature `std` a program's networking is `std::net`, which works
+//! from any thread (a worker reports to the window through a
+//! `std::sync::mpsc` channel that `Application::idle` empties). The
+//! framework's own networking, Open Transport and MacTCP, is then not there:
+//! no `OpenTransport` manager, no `NetworkManagers`, no `.network()`, no
+//! `Network` subsystem, and nothing of it is started, closed or linked.
+//! Without std those are the program's networking (main thread only;
+//! `mac_toolbox_core::net`).
 //!
 //! # Crate Organization
 //!
@@ -110,11 +121,16 @@ pub use mac_toolbox_core as core;
 
 // Re-export API at crate root
 pub use builder::AppBuilder;
-pub use context::{AppContext, Dialogs, Menus, Network, Text, Windows};
+pub use context::{AppContext, Dialogs, Menus, Text, Windows};
 pub use manager::{
-    CursorManager, DialogManager, FontManager, HasSubsystem, MenuManager, NetworkManagers,
-    OpenTransport, QuickDraw, StandardManagers, TextEdit, WindowManager,
+    CursorManager, DialogManager, FontManager, HasSubsystem, MenuManager, QuickDraw,
+    StandardManagers, TextEdit, WindowManager,
 };
+// The networking items: only without std (with std a program uses std::net).
+mac_toolbox_core::__with_net! {
+    pub use context::Network;
+    pub use manager::{NetworkManagers, OpenTransport};
+}
 pub use runtime::{
     Application, Command, Event, FromRawMenuSelection, RawMenuSelection, RawMenuSelectionExt,
 };

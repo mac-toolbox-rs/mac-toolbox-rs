@@ -18,7 +18,7 @@ use mac_toolbox_core::sys;
 /// 2. Runs the event loop, dispatching events to [`Application::update`]
 /// 3. Handles menu bar clicks automatically (if MenuManager is installed)
 /// 4. Calls [`Application::exit`] for application cleanup on quit
-/// 5. Shuts down OpenTransport cleanly (if networking is installed)
+/// 5. Shuts down OpenTransport cleanly (if networking is installed; without std)
 /// 6. Calls `exit_to_shell()` when the application quits
 ///
 /// # Arguments

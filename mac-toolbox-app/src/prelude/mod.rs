@@ -52,8 +52,8 @@
 //!
 //! - Core: [`QuickDraw`], [`FontManager`], [`WindowManager`], [`MenuManager`],
 //!         [`TextEdit`], [`DialogManager`], [`CursorManager`]
-//! - Optional: [`OpenTransport`]
-//! - Groups: [`StandardManagers`], [`NetworkManagers`], [`MinimalManagers`]
+//! - Optional: `OpenTransport` (without std; a std program uses `std::net`)
+//! - Groups: [`StandardManagers`], `NetworkManagers` (without std), [`MinimalManagers`]
 //!
 //! ## Event Types (from core)
 //!
@@ -82,12 +82,18 @@ pub use crate::runtime::{
 // Re-export manager types
 pub use crate::manager::{
     Contains, CursorManager, DialogManager, FontManager, HasManager, HasSubsystem, Manager,
-    ManagerSet, MenuManager, MinimalManagers, NetworkManagers, OpenTransport, QuickDraw,
-    StandardManagers, TextEdit, WindowManager,
+    ManagerSet, MenuManager, MinimalManagers, QuickDraw, StandardManagers, TextEdit,
+    WindowManager,
 };
 
 // Re-export subsystem types
-pub use crate::context::{Dialogs, Menus, Network, Text, Windows};
+pub use crate::context::{Dialogs, Menus, Text, Windows};
+
+// The networking items: only without std (with std a program uses std::net).
+mac_toolbox_core::__with_net! {
+    pub use crate::manager::{NetworkManagers, OpenTransport};
+    pub use crate::context::Network;
+}
 
 // Convenient type aliases for common AppContext configurations
 /// Standard application context (most common).
@@ -102,17 +108,19 @@ pub use crate::context::{Dialogs, Menus, Network, Text, Windows};
 /// ```
 pub type Ctx = AppContext<StandardManagers>;
 
-/// Networking application context.
-///
-/// Use this when your app needs OpenTransport networking:
-/// ```rust,ignore
-/// impl Application<NetworkManagers> for MyApp {
-///     fn new() -> Self { ... }
-///     fn init(&mut self, ctx: &mut NetCtx) { ... }
-///     fn update(&mut self, event: Event, ctx: &mut NetCtx) -> Command { ... }
-/// }
-/// ```
-pub type NetCtx = AppContext<NetworkManagers>;
+mac_toolbox_core::__with_net! {
+    /// Networking application context (without std).
+    ///
+    /// Use this when your app needs OpenTransport networking:
+    /// ```rust,ignore
+    /// impl Application<NetworkManagers> for MyApp {
+    ///     fn new() -> Self { ... }
+    ///     fn init(&mut self, ctx: &mut NetCtx) { ... }
+    ///     fn update(&mut self, event: Event, ctx: &mut NetCtx) -> Command { ... }
+    /// }
+    /// ```
+    pub type NetCtx = AppContext<NetworkManagers>;
+}
 
 // Re-export event types from core (these are wrapped in our extended Event enum)
 pub use mac_toolbox_core::events::{

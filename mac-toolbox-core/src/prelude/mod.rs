@@ -28,14 +28,16 @@
 //! - [`textedit`] - TextEdit (TextEditHandle, TextStyle, etc.)
 //! - [`sound`] - Sound Manager (sys_beep)
 //! - [`strings`] - String types and macros (p!, m!, pstr, mstr)
-//! - [`net`] - Open Transport networking (TcpStream, UdpSocket, DnsResolver)
+//! - `net` - Open Transport networking (TcpStream, UdpSocket, DnsResolver); without std only
 //!
 //! For the application framework (`MacApp`, `Application` trait), see `mac-toolbox-app`.
 
 pub mod controls;
 pub mod events;
 pub mod menus;
-pub mod net;
+mac_toolbox_base::__with_net! {
+    pub mod net;
+}
 pub mod quickdraw;
 pub mod sound;
 pub mod strings;

@@ -4,8 +4,8 @@
 //! This crate holds the parts of mac-toolbox-rs that the standard library port
 //! builds on: windows, QuickDraw, events, files, Pascal and MacRoman strings
 //! (with the Mac OS Roman table), the handle-based collections, Open Transport
-//! and MacTCP networking, and the small Toolbox services those need (start-up
-//! and exit, low-level OS utilities, memory).
+//! and MacTCP networking (`net`, only without std: see below), and the small
+//! Toolbox services those need (start-up and exit, low-level OS utilities, memory).
 //!
 //! It has no procedural-macro dependency, no panic handler and no global
 //! allocator, so it can be built as a dependency of `std` (feature
@@ -23,6 +23,19 @@
 //!   here uses the `alloc` crate: the collections are built on Memory Manager
 //!   handles. (Linking `alloc` would make every program supply a global
 //!   allocator.)
+//! - `std`: the program uses Rust's standard library too (see `console`,
+//!   `main_thread`, `processes::exit_to_shell`).
+//!
+//! # Networking: `std::net` with std, `net` without
+//!
+//! With the feature `std` a program's networking is `std::net` (it works
+//! from any thread). The framework's own networking, the module `net` (Open
+//! Transport and MacTCP: `OpenTransport`, `TcpStream`, `UdpSocket`,
+//! `DnsResolver`, `mactcp`, ...), is then not there at all: not exported,
+//! never started, not linked. A program without std uses `net` (main thread
+//! only; it waits by polling, `net::idle`). The feature decides for the
+//! whole build: when any crate turns on `std` here, `net` is gone for every
+//! crate above as well (they write their networking inside `__with_net!`).
 
 #![no_std]
 // `main_thread::MainThreadOnly`: neither `Send` nor `Sync`, said in so many words.
@@ -90,8 +103,30 @@ pub use quickdraw::QuickDraw;
 // Event Manager
 pub mod events;
 
-// Open Transport and MacTCP networking
+// Open Transport and MacTCP networking: programs without std only (with std, std::net)
+#[cfg(not(feature = "std"))]
 pub mod net;
+
+/// `__with_net! { items }`: the items when this crate has its networking
+/// (`net`, that is without the feature `std`), nothing otherwise. The crates
+/// above write their networking items inside it, so that they follow this
+/// crate's feature and not their own: `std` turned on here by any crate of the
+/// build hides the framework's networking everywhere (cargo unifies features
+/// per crate, so a crate above may itself be built without `std`).
+#[cfg(not(feature = "std"))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __with_net {
+    ($($item:tt)*) => { $($item)* };
+}
+
+/// See the other definition: with `std` the items are left out.
+#[cfg(feature = "std")]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __with_net {
+    ($($item:tt)*) => {};
+}
 
 // Where `println!` goes (std only)
 #[cfg(all(feature = "std", not(target_os = "aux")))]
