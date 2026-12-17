@@ -236,6 +236,7 @@ def write_archive(path, members):
                 f.write(b"\n")
 
 
+STD_IN_OBJECT = re.compile(rb"_3std2rt|ZN3std2rt")
 RSRC_SECTION = ".mac_rsrc"
 RSRC_MAGIC = b"MacRsrc\x02"
 
@@ -552,11 +553,13 @@ def main():
 
     # A program that uses std runs over the C library, which owns start-up.
     # With fat LTO (the 68k default) std is inside the program's one object
-    # and no libstd rlib is passed: std's start function names it there.
+    # and no libstd rlib is passed: the names of std's run-time module
+    # (std::rt, in either mangling) show it there. Its start function alone
+    # does not: it can be inlined away.
     # This decides the stack options below too.
     uses_libc = cpu != "aux" and any(
         re.match(r"libstd-[0-9a-f]+\.rlib$", os.path.basename(p)) or
-        (p.endswith(".o") and b"3std2rt10lang_start" in open(p, "rb").read())
+        (p.endswith(".o") and STD_IN_OBJECT.search(open(p, "rb").read()))
         for p in inputs)
     for key, env in (("size", "MAC_SIZE"), ("min-size", "MAC_MIN_SIZE"),
                      ("stack", "MAC_STACK"), ("stack-paint", "MAC_STACK_PAINT")):
