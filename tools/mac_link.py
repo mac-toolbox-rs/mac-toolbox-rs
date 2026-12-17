@@ -708,6 +708,14 @@ def main():
     folder, base = os.path.split(plain)
     if os.path.basename(folder) == "deps":
         folder = os.path.dirname(folder)
+    else:
+        # cargo's newer layout links in <profile>/build/<package>/<hash>/out
+        # and copies the program to <profile> (an example's .bin file goes
+        # there too: nothing here tells an example from a program).
+        m = re.match(r"(.*)[/\\]build[/\\][^/\\]+[/\\][0-9a-f]{16}[/\\]out$",
+                     folder)
+        if m:
+            folder = m.group(1)
     with open(os.path.join(folder, base + ".bin"), "wb") as f:
         f.write(macres.macbinary(name, ftype, creator, data, rsrc))
     # The same as a Mac file: both forks, and the type and creator.
