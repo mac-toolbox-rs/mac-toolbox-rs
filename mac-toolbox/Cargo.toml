@@ -18,8 +18,8 @@ app = ["dep:mac-toolbox-app"]
 # `run_app!`, `run_dialog!`, `p_rsrc!`). Not a default: linking it always
 # brings its stock alerts (ALRT and DITL 20000 and 20001) into the program.
 gui = ["dep:mac-toolbox-gui", "dep:mac-toolbox-gui-macros"]
-# The program also uses Rust's standard library (`#[mac_main(std)]` or a plain
-# `fn main`; `run_app!` and `run_dialog!` write the std entry point).
+# The program also uses Rust's standard library. Its entry point is then an
+# ordinary `fn main` (no attribute; `run_app!` and `run_dialog!` write one).
 std = ["mac-toolbox-core/std", "mac-toolbox-app?/std", "mac-toolbox-gui?/std"]
 # MacRoman <-> UTF-8 (`encoding`, `Display`, `chars()`).
 utf8 = ["mac-toolbox-core/utf8"]

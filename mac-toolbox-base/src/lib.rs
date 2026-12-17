@@ -86,3 +86,8 @@ pub mod net;
 // Where `println!` goes (std only)
 #[cfg(all(feature = "std", not(target_os = "aux")))]
 pub mod console;
+
+// The panic hook of a program that uses std: the panic alert, when the
+// program has its resources (mac-toolbox-core's feature `panic_alert`)
+#[cfg(feature = "std")]
+pub mod panic_alert;

@@ -195,6 +195,9 @@ pub fn switch_items(dialog: Dialog, hide_first: i16, hide_count: i16, show_first
 /// One event of a modal dialog, which is always an item: the Dialog Manager does the rest.
 #[inline(always)]
 pub fn modal_hit() -> i16 {
+    // With std: the console window's text has been seen (see mac-toolbox-base's `console`).
+    #[cfg(all(feature = "std", not(target_os = "aux")))]
+    mac_toolbox_core::console::mark_seen();
     let mut item = MaybeUninit::<i16>::uninit();
     unsafe { sys::ModalDialog(null_mut(), item.as_mut_ptr()); item.assume_init() }
 }

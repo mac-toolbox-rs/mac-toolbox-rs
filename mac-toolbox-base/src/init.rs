@@ -76,9 +76,20 @@ pub fn quickdraw_started() -> bool {
 /// This must be called first before any other Toolbox manager.
 /// It initializes the QuickDraw graphics system using the crate's
 /// internal QDGlobals storage.
+///
+/// With std (feature `std`) the first call also does what `#[mac_main]` does
+/// for a program without std, so that an ordinary `fn main` needs nothing
+/// more: on A/UX it enters the Macintosh environment
+/// ([`crate::processes::enter`]), and it sets the framework's panic hook if
+/// that is not set yet (on A/UX; elsewhere it is set before `main`; see
+/// [`crate::panic_alert`]).
 #[inline]
 pub fn init_graf() {
     if once(GRAF) {
+        #[cfg(all(feature = "std", target_os = "aux"))]
+        crate::processes::enter();
+        #[cfg(feature = "std")]
+        crate::panic_alert::install_once();
         unsafe { qd_init_graf(qd_globals_mut_ptr()) };
     }
 }

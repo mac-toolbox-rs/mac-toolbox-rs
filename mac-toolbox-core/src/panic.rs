@@ -6,9 +6,9 @@
 //!
 //! # Resource Requirements
 //!
-//! The panic alert requires ALRT and DITL resources at ID 32100.
-//! These are automatically registered by the `#[mac_main]` macro
-//! when the `panic_alert` feature is enabled.
+//! The panic alert requires ALRT and DITL resources at ID 32100: without std `#[mac_main]`
+//! writes them; with std this module defines them, and `mac-toolbox-base` sets the hook that
+//! shows the alert before `main` runs (`mac_toolbox_base::panic_alert`).
 
 use core::fmt::Write;
 
@@ -347,54 +347,33 @@ pub fn show_panic_alert_with_message(
 }
 
 /// With std (feature `std`): make a panic show the alert and end the program,
-/// in place of std's message on standard error. `#[mac_main(std)]` calls it
-/// when the program has the feature `panic_alert`; a plain `fn main` may call
-/// it itself. A panic in any thread shows the alert and ends the program.
+/// in place of std's message on standard error. The framework installs it by
+/// itself, before `main` (see `mac_toolbox_base::panic_alert`), so a program
+/// with the feature `panic_alert` and a plain `fn main` need not call it.
 #[cfg(feature = "std")]
-pub fn install_alert_hook() {
-    std::panic::set_hook(std::boxed::Box::new(|info| {
-        let message = match info.payload().downcast_ref::<&str>() {
-            Some(text) => *text,
-            None => match info.payload().downcast_ref::<std::string::String>() {
-                Some(text) => text.as_str(),
-                None => "Box<dyn Any>",
-            },
-        };
-        match info.location() {
-            Some(loc) => show_alert_text(message, loc.file(), loc.line(), loc.column()),
-            None => show_alert_text(message, "<unknown>", 0, 0),
-        }
-    }));
-}
+pub use mac_toolbox_base::panic_alert::install_alert_hook;
 
-/// The panic alert for std's panic hook: the Toolbox is started only as far
-/// as it is not yet (with std each manager is started once, see `init`).
-#[cfg(feature = "std")]
-fn show_alert_text(message: &str, file: &str, line: u32, col: u32) -> ! {
-    static EMPTY: [u8; 1] = [0];
-    crate::init::init_graf();
-    crate::init::init_fonts();
-    crate::init::init_windows();
-    crate::init::init_menus();
-    crate::init::te_init();
-    crate::init::init_dialogs();
-    let location = 1 + file.len().min(200) + 1 + count_digits(line) + 1 + count_digits(col);
-    let mut buf = Pstr255::new();
-    let _ = buf.write_str(message);
-    let room = Pstr255::MAX_LEN.saturating_sub(location);
-    if buf.len() > room {
-        buf.as_raw_buffer_mut()[0] = room as u8;
-    }
-    let _ = buf.write_str("\r");
-    let mut end = file.len().min(200);
-    while !file.is_char_boundary(end) {
-        end -= 1;
-    }
-    let _ = buf.write_str(&file[..end]);
-    let _ = write!(buf, ":{}:{}", line, col);
-    unsafe {
-        ParamText(buf.as_ptr(), EMPTY.as_ptr(), EMPTY.as_ptr(), EMPTY.as_ptr());
-        StopAlert(PANIC_ALERT_ID, core::ptr::null_mut());
-    }
-    crate::processes::exit_to_shell()
-}
+// With std: the alert's resources, as the resource macros define theirs (a
+// static in the section `.mac_rsrc`, which `tools/mac_link.py` writes to the
+// resource fork; a record of mac-toolbox-rsrc-macros/src/registry.rs:
+// "MacRsrc", version 2, the type, the ID, no attributes, no name, the length,
+// the data). The bytes are those `#[mac_main]` writes without std. Their
+// presence is what makes mac-toolbox-base's panic hook show the alert.
+
+// ALRT 32100: 360 by 130 at 0,0, DITL 32100, stages 0x5555 (beep, bold
+// button 1), then the System 7 position word (alertPositionMainScreen).
+#[cfg(all(feature = "std", any(target_arch = "m68k", target_arch = "powerpc")))]
+#[used]
+#[link_section = ".mac_rsrc"]
+static PANIC_ALRT: [u8; 34] = *b"MacRsrc\x02ALRT\x7d\x64\x00\x00\x00\x00\x00\x0e\
+\x00\x00\x00\x00\x00\x82\x01\x68\x7d\x64\x55\x55\x30\x0a";
+
+// DITL 32100: an OK button (95,150 to 115,210) and a disabled static text
+// "^0" (10,72 to 80,350), which `ParamText` fills with the message.
+#[cfg(all(feature = "std", any(target_arch = "m68k", target_arch = "powerpc")))]
+#[used]
+#[link_section = ".mac_rsrc"]
+static PANIC_DITL: [u8; 54] = *b"MacRsrc\x02DITL\x7d\x64\x00\x00\x00\x00\x00\x22\
+\x00\x01\
+\x00\x00\x00\x00\x00\x5f\x00\x96\x00\x73\x00\xd2\x04\x02OK\
+\x00\x00\x00\x00\x00\x0a\x00\x48\x00\x50\x01\x5e\x88\x02^0";

@@ -54,7 +54,6 @@ use mac_toolbox_app::prelude::*;
 use mac_toolbox_core::console::{self, Output};
 use mac_toolbox_core::events::post_app_event;
 use mac_toolbox_core::strings::Pstr255;
-use mac_toolbox_macros::mac_main;
 use mac_toolbox_rsrc::{menu_bar_rsrc, menu_rsrc};
 
 #[menu_rsrc(id = 128, title = "\x14")]
@@ -431,7 +430,8 @@ fn overflow(depth: u32) -> u32 {
     overflow(depth + 1) + u32::from(block[0]) + u32::from(frame[1])
 }
 
-#[mac_main(std)]
+// An ordinary `fn main`: std's start-up calls it. The framework does the rest
+// (the panic alert's hook with `panic_alert`, the `at_exit` hooks at the end).
 fn main() {
     if option_env!("STD_DEMO_OVERFLOW") == Some("1") {
         // The marker, made at run time and kept (never printed).

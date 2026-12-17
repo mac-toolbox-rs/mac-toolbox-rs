@@ -21,7 +21,7 @@ mac-toolbox-core         mac-toolbox-base re-exported, plus menus, dialogs, cont
 mac-toolbox-app          Application framework: managers, the event loop, the Application trait
 mac-toolbox-gui          GUI layer written as for egui: windows and menus become resources at compile time
 mac-toolbox-gui-macros   #[window], #[menu_bar] and p_rsrc!() behind it
-mac-toolbox-macros       #[mac_main], p!() and m!()
+mac-toolbox-macros       #[mac_main] (the entry point without std), p!() and m!()
 mac-toolbox-rsrc         Resource definitions (menus, dialogs, alerts, windows, strings)
 mac-toolbox-rsrc-macros  The macros behind them; they encode each resource at compile time
 macpak                   Host tool: gives a PEF binary made some other way its cfrg, SIZE and vers
@@ -50,7 +50,7 @@ mac-toolbox = { path = "../mac-toolbox-rs/mac-toolbox", features = ["std"] }
 |---|---|
 | `app` (default) | The application framework (`Application`, `AppBuilder`, the managers, `#[manager]`) |
 | `gui` | `mac-toolbox-gui`: windows and menus written as for egui (`use mac_toolbox::gui::*`) |
-| `std` | The program also uses Rust's standard library (`#[mac_main(std)]` or a plain `fn main`) |
+| `std` | The program also uses Rust's standard library; its entry point is a plain `fn main` (see "With Rust's standard library") |
 | `utf8` | MacRoman and UTF-8 (`encoding`, `Display`, `chars()`) |
 | `panic_alert` | A panic shows a stop alert with its message; the program declares no feature of its own |
 | `alloc` | Reserved, no effect yet (a program without std gets an allocator from `#[mac_main(with_alloc)]`) |
@@ -188,6 +188,32 @@ fn main() {
 ```
 
 Its only dependency is `mac-toolbox`. `mac-toolbox/examples/facade_demo.rs` is a fuller one written the same way (menus, an About box, a `STR#`, a manager of its own). `mac-toolbox-app/examples/` has complete programs on the individual crates: `trait_app` (the shape above, in full), `toolbox_demo` (menus, a dialog, a scroll bar, a volume lookup), `all_resources` and `resource_check` (every resource type), and `net_check` (Open Transport and MacTCP).
+
+## With Rust's standard library
+
+With the feature `std` a program is an ordinary Rust program: no `#![no_std]`, no `#![no_main]`,
+and `main` is a plain `fn main` with no attribute (std's start-up calls it):
+
+```rust
+#![forbid(unsafe_code)]
+
+use mac_toolbox::prelude::*;
+
+fn main() {
+    println!("hello from println!");               // the console window
+    AppBuilder::new().standard().run::<Hello>();   // the Hello above
+}
+```
+
+`#[mac_main]` is only for programs without std. What it does there, the framework does by itself
+with std: with `panic_alert` a panic shows the stop alert (the hook is installed before `main`
+runs), on A/UX the first start of the Toolbox enters the Macintosh environment, and the
+`processes::at_exit` hooks (open network streams released, Open Transport closed) run when `main`
+returns or the program calls `std::process::exit`, as after `File > Quit`. The console window
+that `println!` opens waits at the end for a key ("[Finished: press a key or click]") only when
+it shows text that was written after the program last asked for an event: a "hello" waits, a
+program that returns from `main` after its event loop does not. `#[mac_main(std)]` is still
+accepted and changes nothing. `run_app!` and `run_dialog!` write a plain `fn main` with `std`.
 
 ## A window written as for egui
 

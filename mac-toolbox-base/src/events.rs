@@ -389,6 +389,9 @@ impl core::fmt::Debug for EventRecord {
 /// ```
 #[inline]
 pub fn get_next_event(mask: u16, event: &mut EventRecord) -> bool {
+    // With std: the console window's text has been seen (see `console`).
+    #[cfg(all(feature = "std", not(target_os = "aux")))]
+    crate::console::mark_seen();
     unsafe { sys::GetNextEvent(mask as i16, event.as_mut_ptr()) != 0 }
 }
 
@@ -1298,6 +1301,9 @@ unsafe fn wait_next_event_raw(
     sleep: u32,
     mouse_rgn: sys::RgnHandle,
 ) -> bool {
+    // With std: the console window's text has been seen (see `console`).
+    #[cfg(all(feature = "std", not(target_os = "aux")))]
+    crate::console::mark_seen();
     if crate::compat::has_wait_next_event() {
         sys::WaitNextEvent(mask as i16, event.as_mut_ptr(), sleep as i32, mouse_rgn) != 0
     } else {
@@ -1315,6 +1321,9 @@ unsafe fn wait_next_event_raw(
 #[cfg(feature = "std")]
 #[inline]
 pub fn yield_to_threads() {
+    // The program is about to ask for an event (see `console::mark_seen`).
+    #[cfg(not(target_os = "aux"))]
+    crate::console::mark_seen();
     std::thread::yield_now()
 }
 

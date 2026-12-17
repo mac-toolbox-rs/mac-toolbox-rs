@@ -107,28 +107,23 @@ macro_rules! run_app {
     };
 }
 
-/// `run_dialog!` for a program that uses std (feature `std`).
+/// `run_dialog!` for a program that uses std (feature `std`): an ordinary
+/// `fn main`, which std's start-up calls (the program's crate needs no
+/// `mac-toolbox-core` for it).
 #[cfg(feature = "std")]
 #[macro_export]
 macro_rules! run_dialog {
     ($dialog:expr) => {
-        #[cfg(any(target_arch = "m68k", target_arch = "powerpc"))]
-        #[$crate::__mac_main(std)]
-        fn main() { $crate::__rt::run_one_dialog(&mut $dialog) }
-        #[cfg(not(any(target_arch = "m68k", target_arch = "powerpc")))]
         pub fn main() { $crate::__rt::run_one_dialog(&mut $dialog) }
     };
 }
 
-/// `run_app!` for a program that uses std (feature `std`).
+/// `run_app!` for a program that uses std (feature `std`): an ordinary
+/// `fn main`, which std's start-up calls.
 #[cfg(feature = "std")]
 #[macro_export]
 macro_rules! run_app {
     ($app:ty) => {
-        #[cfg(any(target_arch = "m68k", target_arch = "powerpc"))]
-        #[$crate::__mac_main(std)]
-        fn main() { $crate::__rt::run::<$app>() }
-        #[cfg(not(any(target_arch = "m68k", target_arch = "powerpc")))]
         pub fn main() { $crate::__rt::run::<$app>() }
     };
 }

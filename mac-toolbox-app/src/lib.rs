@@ -48,6 +48,11 @@
 //! }
 //! ```
 //!
+//! That is a program without std (`#![no_std]`, `#![no_main]`). With the
+//! feature `std` the same program has an ordinary `fn main` and no
+//! attribute; the framework installs the panic alert's hook and runs the
+//! `at_exit` hooks by itself (`examples/std_demo.rs`).
+//!
 //! # Manager System
 //!
 //! The manager system provides zero-cost compile-time verification that

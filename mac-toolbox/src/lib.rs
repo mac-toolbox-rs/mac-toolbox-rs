@@ -15,7 +15,9 @@
 //!   `strings`, `collections`, `handle`, `init`, `os`, `processes`, `sound`,
 //!   `sys` (the raw bindings), `console` (feature `std`), `encoding` (`utf8`),
 //!   `panic` (`panic_alert`), and the macros `p!`, `m!`, `hvec!` and
-//!   `#[mac_main]` (and `#[manager]` with the feature `app`). A path
+//!   `#[mac_main]` (the entry point of a program without std; with the
+//!   feature `std` the program's `main` is an ordinary `fn main`), and
+//!   `#[manager]` with the feature `app`. A path
 //!   `mac_toolbox_core::x` is `mac_toolbox::x`, and `mac_toolbox_macros::x`
 //!   is `mac_toolbox::x`, with one exception: `mac_toolbox::prelude` is this
 //!   crate's prelude (below), which with the feature `app` is the app
@@ -47,6 +49,25 @@
 //! The panic alert follows this crate's feature `panic_alert`; the program
 //! declares no feature of its own.
 //!
+//! A program with the feature `std` is an ordinary Rust program: no
+//! `#![no_std]`, no `#![no_main]`, no attribute on `fn main`:
+//!
+//! ```rust,ignore
+//! use mac_toolbox::prelude::*;
+//!
+//! fn main() {
+//!     println!("hello");                          // the console window
+//!     AppBuilder::new().standard().run::<MyApp>();
+//! }
+//! ```
+//!
+//! The framework does by itself what `#[mac_main]` does for a program
+//! without std: with `panic_alert` a panic shows the alert (the hook is
+//! installed before `main`), on A/UX the first start of the Toolbox enters
+//! its environment, and the `processes::at_exit` hooks (open network
+//! streams released) run when `main` returns or the program calls
+//! `std::process::exit`. `run_app!` and `run_dialog!` write a plain `fn main`.
+//!
 //! On the development computer (anything but the two Mac CPUs) only `rsrc`,
 //! the macros and `gui` (with its pretend Toolbox) are there.
 #![no_std]
@@ -61,11 +82,14 @@ extern crate self as mac_toolbox;
 #[cfg(any(target_arch = "m68k", target_arch = "powerpc"))]
 pub use mac_toolbox_core::*;
 
-/// Marks a function as the program's `main`: `#[mac_main]`,
-/// `#[mac_main(with_alloc)]` (a global allocator over the Memory Manager) or
-/// `#[mac_main(std)]` (a program that uses Rust's standard library). See
-/// `mac_toolbox_macros::mac_main`. A renamed dependency writes
-/// `#[mac_main(crate = new_name)]`.
+/// Marks a function as the `main` of a program without std (`#![no_std]`,
+/// `#![no_main]`): `#[mac_main]`, or `#[mac_main(with_alloc)]` (a global
+/// allocator over the Memory Manager). See `mac_toolbox_macros::mac_main`. A
+/// renamed dependency writes `#[mac_main(crate = new_name)]`.
+///
+/// A program with the feature `std` does not need it: its entry point is an
+/// ordinary `fn main`. (`#[mac_main(std)]` is still accepted and changes
+/// nothing.)
 pub use mac_toolbox_macros::__facade_mac_main as mac_main;
 
 /// `#[manager(depends_on = StandardManagers)]`: a manager of the program's
@@ -210,15 +234,15 @@ macro_rules! __mac_toolbox_run_dialog {
     };
 }
 
+// With std the program's `main` is an ordinary one, on a Mac as on the
+// development computer: std's start-up calls it, and the framework does the
+// rest (see `mac_toolbox_base::panic_alert` and `processes::at_exit`).
+
 #[cfg(all(feature = "gui", feature = "std"))]
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __mac_toolbox_run_app {
     ($app:ty) => {
-        #[cfg(any(target_arch = "m68k", target_arch = "powerpc"))]
-        #[$crate::__private::macros::__facade_mac_main(crate = $crate, std)]
-        fn main() { $crate::__private::gui::__rt::run::<$app>() }
-        #[cfg(not(any(target_arch = "m68k", target_arch = "powerpc")))]
         pub fn main() { $crate::__private::gui::__rt::run::<$app>() }
     };
 }
@@ -228,10 +252,6 @@ macro_rules! __mac_toolbox_run_app {
 #[macro_export]
 macro_rules! __mac_toolbox_run_dialog {
     ($dialog:expr) => {
-        #[cfg(any(target_arch = "m68k", target_arch = "powerpc"))]
-        #[$crate::__private::macros::__facade_mac_main(crate = $crate, std)]
-        fn main() { $crate::__private::gui::__rt::run_one_dialog(&mut $dialog) }
-        #[cfg(not(any(target_arch = "m68k", target_arch = "powerpc")))]
         pub fn main() { $crate::__private::gui::__rt::run_one_dialog(&mut $dialog) }
     };
 }
@@ -301,11 +321,11 @@ pub mod __private {
     pub use mac_toolbox_gui_macros as gui_macros;
 
     pub use crate::__mac_toolbox_panic_handler as panic_handler;
-    pub use crate::__mac_toolbox_std_prologue as std_prologue;
 }
 
-// The panic handler `#[mac_main]` writes into a program without std, and what
-// it writes first in `main` with std: chosen by this crate's `panic_alert`.
+// The panic handler `#[mac_main]` writes into a program without std, chosen
+// by this crate's `panic_alert`. (With std there is nothing to write: the
+// framework installs the panic alert's hook itself.)
 
 #[cfg(feature = "panic_alert")]
 #[doc(hidden)]
@@ -339,20 +359,4 @@ macro_rules! __mac_toolbox_panic_handler {
             $crate::__private::core::processes::exit_to_shell()
         }
     };
-}
-
-#[cfg(feature = "panic_alert")]
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __mac_toolbox_std_prologue {
-    () => {
-        $crate::__private::core::panic::install_alert_hook();
-    };
-}
-
-#[cfg(not(feature = "panic_alert"))]
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __mac_toolbox_std_prologue {
-    () => {};
 }

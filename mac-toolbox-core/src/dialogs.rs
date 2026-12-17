@@ -265,6 +265,9 @@ pub fn modal_dialog(dialog_id: ResourceId<DialogMarker>) -> i16 {
         }
 
         let mut item_hit: i16 = 0;
+        // With std: the console window's text has been seen.
+        #[cfg(all(feature = "std", not(target_os = "aux")))]
+        crate::console::mark_seen();
         ModalDialog(ptr::null_mut(), &mut item_hit);
 
         DisposeDialog(dialog);
@@ -337,6 +340,9 @@ impl DialogBox {
     /// number (from 1). The dialog must be visible and in front.
     pub fn wait_for_item(&self) -> i16 {
         let mut item_hit: i16 = 0;
+        // With std: the console window's text has been seen.
+        #[cfg(all(feature = "std", not(target_os = "aux")))]
+        crate::console::mark_seen();
         unsafe { ModalDialog(ptr::null_mut(), &mut item_hit) };
         item_hit
     }

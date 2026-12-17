@@ -18,13 +18,25 @@
 //!   bottom of the screen, opened on the first output. It starts the Toolbox
 //!   through [`crate::init`] (each manager once, with the program's QuickDraw
 //!   globals), saves and restores the current port around each write, and is
-//!   redrawn by the framework's event loop ([`update`]). When the program ends
-//!   by another way than [`crate::processes::exit_to_shell`] (a panic without
-//!   the panic alert, `std::process::abort`: the C library's `abort` ends
-//!   through `_exit`, which calls [`__mac_console_close`]) and the window is
-//!   open, it waits for a key or a click so that the last lines can be read.
-//!   The window is an ordinary document window (no close box): the program's
-//!   event loop sees mouse-downs in it like in its own windows.
+//!   redrawn by the framework's event loop ([`update`]). The window is an
+//!   ordinary document window (no close box): the program's event loop sees
+//!   mouse-downs in it like in its own windows.
+//!
+//!   **At the end** the window may wait for a key or a click, with
+//!   "[Finished: press a key or click]", so that the last lines can be read.
+//!   The rule: it waits when text was written to it after the program last
+//!   asked for an event, so that the user may not have seen it, and the
+//!   program did not end through [`crate::processes::exit_to_shell`]
+//!   (`Command::Quit`, `ui.quit()`, the panic alert), which never waits.
+//!   "Asked for an event" is any of the framework's event calls
+//!   (`events::wait_next_event`, `get_next_event`, `yield_to_threads`, the
+//!   app framework's and mac-toolbox-gui's loops, the modal dialog calls),
+//!   which call [`mark_seen`]; a program whose own loop calls the Toolbox
+//!   directly calls it too. So a program that prints and ends (a "hello",
+//!   std's panic message before `abort`, the C library's stack overflow
+//!   report) waits, and one with windows of its own that returns from `main`
+//!   or calls `std::process::exit` after its event loop does not, unless it
+//!   printed after its last event.
 //! - [`Output::File`]: a text file named after the program ("Demo Output" for
 //!   Demo) in the program's folder, with each "\n" as the Mac's "\r", as the
 //!   SDK's console file does.
@@ -57,8 +69,12 @@ struct Console {
     output: Output,
     /// 0: not open yet; 1: open; -1: failed or closed.
     state: i8,
-    /// Wait for a key at the end when the window is open.
+    /// Wait for a key at the end when the window is open (false after
+    /// `exit_to_shell`).
     wait_at_exit: bool,
+    /// Text was written to the window after the program last asked for an
+    /// event (see the module: the rule for the wait at the end).
+    unseen: bool,
     win: sys::WindowPtr,
     scrolled: sys::RgnHandle,
     cols: i16,
@@ -78,6 +94,7 @@ static mut CONSOLE: Console = Console {
     output: Output::Window,
     state: 0,
     wait_at_exit: true,
+    unseen: false,
     win: null_mut(),
     scrolled: null_mut(),
     cols: 0,
@@ -123,6 +140,16 @@ pub fn window_is_open() -> bool {
 /// meant to, so the console window does not wait for a key.
 pub(crate) fn ending_cleanly() {
     console().wait_at_exit = false;
+}
+
+/// The program asks for an event, so what the console window shows now has
+/// been on the screen while the user could act: if nothing is written after
+/// this, the window does not wait for a key when the program ends (see the
+/// module). The framework's event calls do this; a program whose own event
+/// loop calls the Toolbox directly calls it before each `WaitNextEvent`.
+#[inline]
+pub fn mark_seen() {
+    console().unseen = false;
 }
 
 /// If `window` is the console window, redraw it between `BeginUpdate` and
@@ -343,6 +370,7 @@ pub extern "C" fn __mac_console_write(buf: *const c_void, n: usize) {
             if c.state > 0 {
                 let win = c.win;
                 with_port(win, || put(c, bytes));
+                c.unseen = true;
             }
         }
     }
@@ -384,6 +412,9 @@ fn wait_for_key(c: &mut Console) {
 /// The C library calls this from `_exit`, the program's last step.
 #[no_mangle]
 pub extern "C" fn __mac_console_close() {
+    // Every std program links this function: it keeps the panic hook's
+    // constructor in the program (see `panic_alert`).
+    crate::panic_alert::keep_constructor();
     let c = console();
     if c.state > 0 {
         match c.output {
@@ -392,7 +423,7 @@ pub extern "C" fn __mac_console_close() {
                 sys::FlushVol(core::ptr::null(), 0);
             },
             Output::Window => {
-                if c.wait_at_exit {
+                if c.wait_at_exit && c.unseen {
                     let win = c.win;
                     with_port(win, || put(c, b"\n[Finished: press a key or click]"));
                     wait_for_key(c);

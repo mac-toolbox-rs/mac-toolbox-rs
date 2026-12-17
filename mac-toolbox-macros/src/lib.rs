@@ -158,11 +158,13 @@ fn is_result_type(ret: &ReturnType) -> bool {
 ///
 /// - `#[mac_main]` - Default, no global allocator (use handle-based types)
 /// - `#[mac_main(with_alloc)]` - Enables global allocator for `alloc` crate types (`Vec`, `Box`, `String`)
-/// - `#[mac_main(std)]` - For a program that uses Rust's standard library (no `#![no_std]`,
-///   no `#![no_main]`; the framework crates with their feature `std`): an ordinary `fn main`
-///   that std's start-up calls, with no panic handler and no allocator (std has both). With
-///   the feature `panic_alert` it installs a panic hook that shows the alert. Returning from
-///   `main` ends the program through `exit_to_shell`, as without std.
+/// - `#[mac_main(std)]` - **No longer needed.** A program that uses Rust's standard library
+///   (no `#![no_std]`, no `#![no_main]`; the framework crates with their feature `std`) writes
+///   an ordinary `fn main`, which std's start-up calls; the framework does the rest by itself
+///   (the panic alert's hook is installed before `main`, A/UX's environment is entered when the
+///   Toolbox is started, and the `at_exit` hooks run when `main` returns or the program calls
+///   `std::process::exit`). The attribute is still accepted, and gives the function back as it
+///   is: `#[mac_main(std)] fn main() { .. }` is `fn main() { .. }`.
 ///
 /// # Example (default - handle-based types)
 ///
@@ -486,31 +488,16 @@ fn mac_main_impl(attr: TokenStream, input: TokenStream, facade: Option<&proc_mac
         }
     } };
 
-    // With std, the entry point is std's: the C library's start-up calls the
-    // `main` that rustc makes, which runs this ordinary `fn main` after std's
-    // own start-up. std has the panic handler and the global allocator; with
-    // the feature `panic_alert` a panic hook shows the alert instead of
-    // std's message.
+    // With std the attribute is no longer needed, and gives the function
+    // back as it is: the entry point is std's (the C library's start-up calls
+    // the `main` that rustc makes, which runs this ordinary `fn main`), std
+    // has the panic handler and the global allocator, and the framework does
+    // what this used to write (mac-toolbox-base: `panic_alert` installs the
+    // alert's hook before `main`, `init::init_graf` enters A/UX's
+    // environment, `processes::at_exit` hooks run at the C library's `exit`;
+    // the alert's resources are defined there too).
     if with_std {
-        let prologue = if let Some(root) = facade {
-            quote! { #root::std_prologue! {} }
-        } else {
-            quote! {
-                #[cfg(feature = "panic_alert")]
-                ::mac_toolbox_core::panic::install_alert_hook();
-            }
-        };
-        let output = quote! {
-            fn main() {
-                #prologue
-                ::mac_toolbox_core::processes::enter();
-                #main_call
-                ::mac_toolbox_core::processes::exit_to_shell()
-            }
-
-            #panic_resources
-        };
-        return TokenStream::from(output);
+        return TokenStream::from(quote! { #item_fn });
     }
 
     // The program's entry point is `main`, as in C:
