@@ -106,13 +106,13 @@ impl Lock {
     /// the lock lives.
     #[inline]
     unsafe fn lock_high(h: sys::Handle, no_purge: bool) -> (Lock, *mut u8) {
-        let state = sys::HGetState(h);
+        let state = crate::compat::h_get_state(h);
         if no_purge {
             sys::HNoPurge(h);
         }
         // `MoveHHi` of a locked block does nothing (memLockedErr).
         if state as u8 & 0x80 == 0 && sys::HandleZone(h) == sys::ApplicationZone() {
-            sys::MoveHHi(h);
+            crate::compat::move_hhi(h);
         }
         sys::HLock(h);
         (Lock { handle: h, state }, *h as *mut u8)
@@ -125,7 +125,7 @@ impl Drop for Lock {
         if !self.handle.is_null() {
             // Safety: the handle is still valid (the guard's borrow kept it
             // from being disposed of), and this puts back the state it had.
-            unsafe { sys::HSetState(self.handle, self.state) }
+            unsafe { crate::compat::h_set_state(self.handle, self.state) }
         }
     }
 }

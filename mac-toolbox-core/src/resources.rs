@@ -109,7 +109,18 @@ impl Resource {
     #[inline]
     pub fn get_in_current_file(res_type: ResType, id: i16) -> Option<Self> {
         crate::main_thread::assert_main("resources::Resource::get_in_current_file");
+        if crate::compat::is_64k_rom() {
+            // No Get1Resource (A81F) on the 64K ROM: the whole chain, then
+            // kept only if it came from the current file.
+            return Self::found(unsafe { sys::GetResource(res_type.0, id) }).filter(Resource::in_current_file);
+        }
         Self::found(unsafe { sys::Get1Resource(res_type.0, id) })
+    }
+
+    /// True when the resource came from the current resource file.
+    #[inline]
+    fn in_current_file(&self) -> bool {
+        unsafe { sys::HomeResFile(self.0) == sys::CurResFile() }
     }
 
     /// The resource of this type with this name.
@@ -151,11 +162,11 @@ impl Resource {
             if start.is_null() {
                 return f(&[]);
             }
-            let state = sys::HGetState(self.0);
+            let state = crate::compat::h_get_state(self.0);
             sys::HLock(self.0);
             let size = sys::GetHandleSize(self.0).max(0) as usize;
             let result = f(core::slice::from_raw_parts(start as *const u8, size));
-            sys::HSetState(self.0, state);
+            crate::compat::h_set_state(self.0, state);
             result
         }
     }
@@ -189,14 +200,22 @@ pub mod attrs {
 #[inline]
 pub fn types() -> Types {
     crate::main_thread::assert_main("resources::types");
-    Types { _main_only: crate::main_thread::MainThreadOnly, next: 1, count: unsafe { sys::Count1Types() } }
+    // The 64K ROM has no Count1Types (A81C): every open file's types, each
+    // kept only if the current file has a resource of it (see `next`).
+    let count = unsafe { if crate::compat::is_64k_rom() { sys::CountTypes() } else { sys::Count1Types() } };
+    Types { _main_only: crate::main_thread::MainThreadOnly, next: 1, count }
 }
 
 /// The resources of one type in the current resource file.
 #[inline]
 pub fn of_type(res_type: ResType) -> Resources {
     crate::main_thread::assert_main("resources::of_type");
-    Resources { _main_only: crate::main_thread::MainThreadOnly, res_type, next: 1, count: unsafe { sys::Count1Resources(res_type.0) } }
+    // The 64K ROM has no Count1Resources (A80D): every open file's, each
+    // kept only if it is in the current file (see `next`).
+    let count = unsafe {
+        if crate::compat::is_64k_rom() { sys::CountResources(res_type.0) } else { sys::Count1Resources(res_type.0) }
+    };
+    Resources { _main_only: crate::main_thread::MainThreadOnly, res_type, next: 1, count }
 }
 
 /// The error code of the last Resource Manager call; 0 when it succeeded.
@@ -227,13 +246,41 @@ impl Iterator for Types {
     type Item = ResType;
 
     fn next(&mut self) -> Option<ResType> {
-        if self.next > self.count {
-            return None;
+        while self.next <= self.count {
+            let mut code: sys::ResType = 0;
+            if crate::compat::is_64k_rom() {
+                unsafe { sys::GetIndType(&mut code, self.next) };
+                self.next += 1;
+                if !current_file_has_type(code) {
+                    continue;
+                }
+            } else {
+                unsafe { sys::Get1IndType(&mut code, self.next) };
+                self.next += 1;
+            }
+            return Some(ResType(code));
         }
-        let mut code: sys::ResType = 0;
-        unsafe { sys::Get1IndType(&mut code, self.next) };
-        self.next += 1;
-        Some(ResType(code))
+        None
+    }
+}
+
+/// On the 64K ROM: does the current resource file have a resource of `code`?
+#[inline]
+fn current_file_has_type(code: sys::ResType) -> bool {
+    unsafe {
+        let current = sys::CurResFile();
+        let count = sys::CountResources(code);
+        sys::SetResLoad(0);
+        let mut found = false;
+        for index in 1..=count {
+            let h = sys::GetIndResource(code, index);
+            if !h.is_null() && sys::HomeResFile(h) == current {
+                found = true;
+                break;
+            }
+        }
+        sys::SetResLoad(1);
+        found
     }
 }
 
@@ -252,7 +299,23 @@ impl Iterator for Resources {
     fn next(&mut self) -> Option<Resource> {
         // One the Resource Manager cannot give (out of memory, say) is passed over.
         while self.next <= self.count {
-            let handle = unsafe { sys::Get1IndResource(self.res_type.0, self.next) };
+            let handle = unsafe {
+                if crate::compat::is_64k_rom() {
+                    // No Get1IndResource (A80E): look without loading, and
+                    // load only one of the current file.
+                    sys::SetResLoad(0);
+                    let h = sys::GetIndResource(self.res_type.0, self.next);
+                    sys::SetResLoad(1);
+                    if h.is_null() || sys::HomeResFile(h) != sys::CurResFile() {
+                        core::ptr::null_mut()
+                    } else {
+                        sys::LoadResource(h);
+                        h
+                    }
+                } else {
+                    sys::Get1IndResource(self.res_type.0, self.next)
+                }
+            };
             self.next += 1;
             if let Some(resource) = Resource::found(handle) {
                 return Some(resource);
@@ -334,3 +397,142 @@ mod handle_impls {
         }
     }
 }
+
+// ============================================================================
+// Resource files of the program's own: preferences, documents with
+// resources. In a module of its own, at the end (see above).
+// ============================================================================
+
+mod res_file_impls {
+    use super::*;
+    use crate::error::{OsError, OsResult};
+    use crate::handle::RawHandle;
+
+    /// A resource file the program opened (`OpenResFile`), to read and
+    /// write resources in: a preferences file, a document's resource fork.
+    /// Every call works on the Macintosh 128K's 64K ROM and MFS too. The
+    /// file is written out and closed when dropped (`CloseResFile`, which
+    /// updates it); the application's own file is never closed this way.
+    /// Main thread only.
+    #[derive(Debug)]
+    pub struct ResFile {
+        ref_num: i16,
+        _main_only: crate::main_thread::MainThreadOnly,
+    }
+
+    /// The Resource Manager's error as a result.
+    #[inline]
+    fn res_result() -> OsResult<()> {
+        OsError::check(unsafe { sys::ResError() })
+    }
+
+    impl ResFile {
+        /// Creates the file `name` on the default volume with an empty
+        /// resource fork (`CreateResFile`), or adds one to a file that has
+        /// none. A file that already has a resource fork is left alone
+        /// (`dupFNErr`, -48). Its type and creator are 0: set them with
+        /// `files::set_file_info`.
+        #[inline]
+        pub fn create(name: &pstr) -> OsResult<()> {
+            crate::main_thread::assert_main("resources::ResFile::create");
+            unsafe { sys::CreateResFile(name.as_ptr()) };
+            res_result()
+        }
+
+        /// Opens the resource fork of `name` on the default volume
+        /// (`OpenResFile`) and makes it the current resource file, the
+        /// first that `Resource::get` looks in.
+        #[inline]
+        pub fn open(name: &pstr) -> OsResult<ResFile> {
+            crate::main_thread::assert_main("resources::ResFile::open");
+            let ref_num = unsafe { sys::OpenResFile(name.as_ptr()) };
+            if ref_num == -1 {
+                let err = unsafe { sys::ResError() };
+                return Err(OsError(if err == 0 { -1 } else { err }));
+            }
+            Ok(ResFile { ref_num, _main_only: crate::main_thread::MainThreadOnly })
+        }
+
+        /// The Resource Manager's reference number of the file.
+        #[inline]
+        pub fn ref_num(&self) -> i16 {
+            self.ref_num
+        }
+
+        /// Runs `f` with this file as the current resource file, and puts
+        /// the one before back.
+        #[inline]
+        pub fn using<R>(&self, f: impl FnOnce() -> R) -> R {
+            unsafe {
+                let before = sys::CurResFile();
+                sys::UseResFile(self.ref_num);
+                let result = f();
+                sys::UseResFile(before);
+                result
+            }
+        }
+
+        /// Adds a resource with these bytes (`AddResource`; written to the
+        /// disk by [`update`](Self::update) or when the file is closed). An
+        /// existing resource of the type and ID is replaced.
+        #[inline]
+        pub fn add(&self, res_type: ResType, id: i16, name: &pstr, data: &[u8]) -> OsResult<()> {
+            crate::main_thread::assert_main("resources::ResFile::add");
+            let handle = RawHandle::try_from_bytes(data).map_err(|_| OsError(-108))?;
+            self.using(|| unsafe {
+                // Replace: the old one goes first.
+                let old = if crate::compat::is_64k_rom() {
+                    let h = sys::GetResource(res_type.0, id);
+                    if !h.is_null() && sys::HomeResFile(h) == self.ref_num { h } else { core::ptr::null_mut() }
+                } else {
+                    sys::Get1Resource(res_type.0, id)
+                };
+                if !old.is_null() {
+                    sys::RemoveResource(old);
+                    sys::DisposeHandle(old);
+                }
+                let raw = handle.into_raw();
+                sys::AddResource(raw, res_type.0, id, name.as_ptr());
+                let err = sys::ResError();
+                if err != 0 {
+                    sys::DisposeHandle(raw);
+                    return Err(OsError(err));
+                }
+                sys::WriteResource(raw);
+                res_result()
+            })
+        }
+
+        /// Calls `f` with the bytes of the resource of this type and ID in
+        /// this file only; `None` when it has none.
+        #[inline]
+        pub fn with_resource<R>(&self, res_type: ResType, id: i16, f: impl FnOnce(&[u8]) -> R) -> Option<R> {
+            crate::main_thread::assert_main("resources::ResFile::with_resource");
+            self.using(|| Resource::get_in_current_file(res_type, id).map(|r| r.with_data(f)))
+        }
+
+        /// Writes the file's changed resources and map to the disk
+        /// (`UpdateResFile`).
+        #[inline]
+        pub fn update(&self) -> OsResult<()> {
+            unsafe { sys::UpdateResFile(self.ref_num) };
+            res_result()
+        }
+
+        /// Writes and closes the file (`CloseResFile`), with its error.
+        #[inline]
+        pub fn close(self) -> OsResult<()> {
+            let this = core::mem::ManuallyDrop::new(self);
+            unsafe { sys::CloseResFile(this.ref_num) };
+            res_result()
+        }
+    }
+
+    impl Drop for ResFile {
+        #[inline]
+        fn drop(&mut self) {
+            unsafe { sys::CloseResFile(self.ref_num) };
+        }
+    }
+}
+pub use res_file_impls::ResFile;

@@ -361,3 +361,6 @@ impl QuickDraw {
         unsafe { qd_dk_gray(qd_globals_ptr()) }
     }
 }
+
+// Reading a pixel back, inverting a rectangle (added at the end)
+pub use drawing::{get_pixel, invert_rect};

@@ -189,6 +189,26 @@ fn main() {
 
 Its only dependency is `mac-toolbox`. `mac-toolbox/examples/facade_demo.rs` is a fuller one written the same way (menus, an About box, a `STR#`, a manager of its own). `mac-toolbox-app/examples/` has complete programs on the individual crates: `trait_app` (the shape above, in full), `toolbox_demo` (menus, a dialog, a scroll bar, a volume lookup), `all_resources` and `resource_check` (every resource type), and `net_check` (Open Transport and MacTCP).
 
+## The first Macs: 128K, 512K, 512Ke
+
+A program without std runs on every 68k Mac from the Macintosh 128K (System 1.1) on; the
+same binary runs on later machines. Rust's standard library needs a Macintosh Plus with 1 MB
+or more.
+
+| Machine | Systems | Rust | Networking |
+|---|---|---|---|
+| 128K, 512K (64K ROM) | 1.1, 2.0 | without std | serial ports (`serial`); AppleTalk has no API yet |
+| 512Ke (128K ROM, 512 KB) | 1.1 to 3.2 | without std | serial; AppleTalk has no API yet |
+| Plus (1 MB) and later | 3.0 and later | std possible | serial; TCP/IP with MacTCP (System 6/7) or Open Transport |
+
+Without std a program manages its memory itself (handles, `HVec`, `mem`; `#[mac_main(with_alloc)]`
+for `Vec` and `Box`), and uses the framework's `files` (create, read, write, seek, rename, delete,
+list, type and creator, Standard File), `resources::ResFile` (preferences files) and `serial`.
+Calls the oldest ROM lacks fall back at run time. A 128K leaves about 75 KB for the program's
+code and its heap together; keep `core::fmt` (`{:?}` above all) out of small programs.
+`mac-toolbox-core/examples/early_*.rs` test all of this; `tools/run-early.py` runs a program
+in Snow on these machines and reads its result file back (CLAUDE.md, "Old 68k systems").
+
 ## With Rust's standard library
 
 With the feature `std` a program is an ordinary Rust program: no `#![no_std]`, no `#![no_main]`,

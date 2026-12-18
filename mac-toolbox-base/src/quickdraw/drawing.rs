@@ -476,3 +476,19 @@ pub const PAT_OR: i16 = 9;
 pub const PAT_XOR: i16 = 10;
 /// BIC pattern with destination.
 pub const PAT_BIC: i16 = 11;
+
+/// True when the pixel at (`h`, `v`), in the current port's local
+/// coordinates, is black (`GetPixel`; on a color screen: not the
+/// background). For a program that checks what it drew.
+#[inline]
+pub fn get_pixel(h: i16, v: i16) -> bool {
+    crate::main_thread::assert_main("quickdraw::get_pixel");
+    unsafe { sys::GetPixel(h, v) != 0 }
+}
+
+/// Inverts the pixels of a rectangle (`InverRect`).
+#[inline]
+pub fn invert_rect(r: &Rect) {
+    crate::main_thread::assert_main("quickdraw::invert_rect");
+    unsafe { sys::InvertRect(&r.0) }
+}

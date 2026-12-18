@@ -239,6 +239,10 @@ impl BWWindowRef {
     /// Zoom the window in or out.
     #[inline]
     pub fn zoom(&self, part_code: i16, front: bool) {
+        // The 64K ROM has no zoom box (ZoomWindow, A83A): nothing to do.
+        if crate::compat::is_64k_rom() {
+            return;
+        }
         unsafe { sys::ZoomWindow(self.0, part_code, if front { 1 } else { 0 }) }
     }
 
@@ -261,6 +265,10 @@ impl BWWindowRef {
     /// The `part_code` should be the part code from FindWindow (inZoomIn or inZoomOut).
     #[inline]
     pub fn track_box(&self, start: crate::quickdraw::Point, part_code: i16) -> bool {
+        // The 64K ROM has no zoom box (TrackBox, A83B).
+        if crate::compat::is_64k_rom() {
+            return false;
+        }
         unsafe { sys::TrackBox(self.0, start.to_sys(), part_code) != 0 }
     }
 }
@@ -654,6 +662,10 @@ impl WindowId {
     /// Zoom the window in or out.
     #[inline]
     pub fn zoom(&self, part_code: i16, front: bool) {
+        // The 64K ROM has no zoom box (ZoomWindow, A83A): nothing to do.
+        if crate::compat::is_64k_rom() {
+            return;
+        }
         unsafe { sys::ZoomWindow(self.0, part_code, if front { 1 } else { 0 }) }
     }
 
@@ -676,6 +688,10 @@ impl WindowId {
     /// The `part_code` should be the part code from FindWindow (inZoomIn or inZoomOut).
     #[inline]
     pub fn track_box(&self, start: crate::quickdraw::Point, part_code: i16) -> bool {
+        // The 64K ROM has no zoom box (TrackBox, A83B).
+        if crate::compat::is_64k_rom() {
+            return false;
+        }
         unsafe { sys::TrackBox(self.0, start.to_sys(), part_code) != 0 }
     }
 
@@ -847,6 +863,10 @@ impl WindowHandle {
     /// Zoom the window in or out.
     #[inline]
     pub fn zoom(&self, part_code: i16, front: bool) {
+        // The 64K ROM has no zoom box (ZoomWindow, A83A): nothing to do.
+        if crate::compat::is_64k_rom() {
+            return;
+        }
         unsafe { sys::ZoomWindow(self.0, part_code, if front { 1 } else { 0 }) }
     }
 
@@ -869,6 +889,10 @@ impl WindowHandle {
     /// The `part_code` should be the part code from FindWindow (inZoomIn or inZoomOut).
     #[inline]
     pub fn track_box(&self, start: crate::quickdraw::Point, part_code: i16) -> bool {
+        // The 64K ROM has no zoom box (TrackBox, A83B).
+        if crate::compat::is_64k_rom() {
+            return false;
+        }
         unsafe { sys::TrackBox(self.0, start.to_sys(), part_code) != 0 }
     }
 

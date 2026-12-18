@@ -177,7 +177,16 @@ impl RGBColor {
     #[inline]
     pub fn invert(&mut self) {
         crate::main_thread::assert_main("quickdraw::RGBColor::invert");
-        unsafe { sys::InvertColor(&mut self.0) };
+        if crate::compat::has_color_quickdraw() || crate::compat::trap_available(0xAA35) {
+            unsafe { sys::InvertColor(&mut self.0) };
+        } else {
+            // No Color QuickDraw (InvertColor, AA35, is not there): the
+            // complement of each component, what InvertColor gives with
+            // the default color table.
+            self.0.red = !self.0.red;
+            self.0.green = !self.0.green;
+            self.0.blue = !self.0.blue;
+        }
     }
 
     /// Return an inverted copy of the color.

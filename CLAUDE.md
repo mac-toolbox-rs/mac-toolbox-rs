@@ -320,7 +320,40 @@ Tested (2026-12-17, toolchain `classic-mac-proto`; the std port's runner):
 
 ## Old 68k systems
 
-`mac_toolbox_core::compat` says whether the Mac has Color QuickDraw and `WaitNextEvent`. Window creation and the event loop fall back to `NewWindow` and `GetNextEvent` when it does not. Other calls are not checked: `Gestalt`, color drawing and anything newer than the machine will crash on a Macintosh Plus.
+One 68k binary without std runs from the Macintosh 128K to Mac OS 9: the framework checks at run time for what each ROM and System has (`mac_toolbox_core::compat`) and falls back. Tested 2026-12-18 in Snow (`tools/run-early.py`), not on real machines.
+
+| Machine | ROM | RAM, app heap | Systems | Rust |
+|---|---|---|---|---|
+| Macintosh 128K | 64K | 128 KB, 80,084 bytes | 1.1, 2.0 (MFS, 400K) | without std |
+| Macintosh 512K | 64K | 512 KB, 441,300 | 1.1, 2.0 | without std |
+| Macintosh 512Ke | 128K | 512 KB, 441,300 | 1.1 to 3.2 (HFS from 3.0) | without std |
+| Macintosh Plus and later | 128K and up | 1 MB and up | 3.0 and up | std possible (feature `std`) |
+
+**The checks** (`compat`): `is_64k_rom()` (ROM85 $28E bit 15), `trap_available(trap)` (the SDK's `TrapAvailable`; on the 64K ROM OS and Toolbox traps share one 512-entry table, so a missing trap runs another routine: a system error 02, not 12), `has_hfs()` (FSFCBLen $3F6 > 0), `has_styled_text()`, plus Color QuickDraw and `WaitNextEvent`. Each check is safe on the 64K ROM. What falls back:
+- Handles: `HGetState`/`HSetState` read and write the master pointer's flags byte, `MoveHHi` does nothing on the 64K ROM (`compat::h_get_state`, `h_set_state`, `move_hhi`, `h_lock_hi`); temporary memory says `Unknown(-4)` without `_OSDispatch`.
+- `os::sys_environs` builds the record when `SysEnvirons` is missing (before System 4.1: machine type -1 on the 64K ROM).
+- RGB colors map to the eight classic colors; `RGBColor::invert` is computed; `ZoomWindow`/`TrackBox` are skipped; `ControlHandle::draw` draws all of the window's controls; `TEAutoView`/`TESelView` do nothing and `TEPinScroll` is `TEScroll`; styled TextEdit is plain; the `Get1*`/`Count1*` resource calls search the chain and keep the current file's; mac-toolbox-gui's `show_items`/`hide_items` move items 16,384 pixels as `ShowDItem`/`HideDItem` do (port set, old place erased); MacTCP's resolver skips `FindFolder`.
+
+**APIs added for these machines (no `unsafe` in programs):**
+- `files` (without std; std has `std::fs`): `File` (open a data or resource fork, `read` with a short count at the end, `write`, `seek` with `SeekFrom`, `len`, `set_len`), `create`, `delete`, `rename`, `file_info`/`set_file_info` (type, creator, flags), `entries(vol)` (indexed `PBGetFInfo`: the files of an MFS volume, or of the default folder on HFS), `flush_volume`, `default_volume_ref`, and Standard File: `ask_open(types)`, `ask_save(prompt, name)` → `Chosen`. All are flat (name + volume) calls, so they work on MFS and HFS.
+- `resources::ResFile`: create or open a resource file (a preferences file, or the program's own), `add` (replaces), `with_resource`, `update`, `close`.
+- `serial` (both builds): `SerialPort::open(Port::Modem | Port::Printer)`, `configure(Config::new(9600))` (`SerReset`), `set_input_buffer`, `write`, `available`, `read`, `read_timeout`, `status`, `set_local_loopback` (the SCC's internal loop-back, for a test with nothing plugged in).
+- Also: `menus::menu_select`, `menu_key`, `Menu::add_resource_names`; `ControlHandle::create`; `TextEditHandle::create`; `DialogBox::item_text`, `set_item_text`, `item_kind`, `draw`; `quickdraw::get_pixel`, `invert_rect`; `mem::heap_growth_room`.
+
+**Networking by machine.** 128K and 512K: the serial ports (the ROM's drivers); AppleTalk is a RAM driver on the System disk and has no API here yet. 512Ke: serial, and AppleTalk's `.MPP` in ROM (no API yet). TCP/IP needs MacTCP or Open Transport, which want the 128K ROM, more memory and a later System: in practice a Plus with 1 MB and System 6 or 7; this library has no MacTCP disk, so none of that was run. `net` (MacTCP, Open Transport) fails cleanly with an error where the driver is missing. An AppleTalk API would be `MPPOpen` (and on the 64K ROM opening `.ATP` separately, which the SDK's `ATPLoad` does not do), then NBP lookup, DDP sockets and ATP requests over the existing raw bindings; Snow has a LocalTalk bridge to test it with.
+
+**Size and memory on a 128K.** The program's CODE 1 (code, data, bss and relocations) is loaded into the 80 KB application heap, and the rest is heap: after `init_all` and one window, CODE plus free memory is about 75 KB. The test programs are 21 to 28 KB of CODE (most of it `core::fmt`) and leave 43 to 54 KB free. Measured costs, 68k, fat LTO, opt-level z, over a 1.4 KB program with a window: `write!` of an integer 4.3 KB; `{:?}` of a framework value 11 KB (Debug impls and formatting); the files API 2.9 KB; serial 2.4 KB; `ResFile` 1.7 KB; `HVec` 1.2 KB; a `Vec` with `MacAllocator` 1.2 KB. opt-level s is within 0.4% of z; no LTO adds 30%; keep fat LTO on 68k. A practical ceiling is about 40 KB of CODE, which leaves about 35 KB of heap. To save room: no `{:?}`, few `format_args!`; the stack is 8 KB.
+
+**Run them.** `tools/run-early.py` boots a copy of a system disk from the library in Snow (through snow-harness's Python module), makes the program the disk's startup program (the boot blocks' startup name; on HFS in the System Folder), runs it with optional clicks and keys (`--do click,X,Y`, `type,TEXT`, `key,cmd+q`, `wait,N`, `shot,NAME`), stops when it returns or shows a system error, and copies result files back out of the disk. `tools/mfs.py` lists, adds, extracts and removes files on a 400K MFS image and sets the startup program (`ls`, `add --macbinary`, `get`, `rm`, `boot --startup`, `new`). `tools/early-matrix.py` runs the six `early_*` examples of mac-toolbox-core on every machine:
+
+```bash
+CARGO_PROFILE_RELEASE_LTO=fat cargo build --release --target m68k-unknown-macosclassic -p mac-toolbox-core --example early_files
+python3 tools/run-early.py --machine 128k --system 1.1 --app target/m68k-unknown-macosclassic/release/examples/early_files.bin \
+    --name "Early Files" --result "Files Result" --do click,100,100 --do wait,10 --do click,273,148 --do wait,5 --do click,231,132 --out runs/files-128k
+python3 tools/early-matrix.py --runs 3 --out runs/matrix      # all six programs, 128K/512K (1.1, 2.0), 512Ke (3.2), Plus (3.0)
+```
+
+The `early_*` programs (hello, memory, files, resources, toolbox, serial) draw each check and write it to a text file on the disk ("Files Result" ...). Hello and files ask for a click in their first 10 seconds and skip their interactive checks without one. The serial loop-back needs a Snow with the SCC's loop-back (Snow a5040e3d and later; snow-harness pins e08f0995, which lacks it: `SNOW_HARNESS_LIB` points `run-early.py` at a harness built with it). Standard File's Cancel buttons are at (273, 148)/(231, 132) on Systems 1 and 2 and (377, 221)/(334, 216) on System 3.
 
 ## mac-toolbox-gui
 

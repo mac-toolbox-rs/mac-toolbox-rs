@@ -740,6 +740,10 @@ impl TextEditId {
     /// exceed the visible width.
     #[inline]
     pub fn set_auto_view(&self, enable: bool) {
+        // The 64K ROM has no TEAutoView (A813): TextEdit does not scroll by itself there.
+        if crate::compat::is_64k_rom() {
+            return;
+        }
         unsafe { sys::TEAutoView(if enable { 1 } else { 0 }, self.0) }
     }
 
@@ -749,6 +753,9 @@ impl TextEditId {
     /// the selected text is visible.
     #[inline]
     pub fn scroll_to_selection(&self) {
+        if crate::compat::is_64k_rom() {
+            return; // no TESelView (A811) on the 64K ROM
+        }
         unsafe { sys::TESelView(self.0) }
     }
 
@@ -760,6 +767,11 @@ impl TextEditId {
     /// This scrolls "pinned" - it won't scroll beyond the text bounds.
     #[inline]
     pub fn scroll(&self, dh: i16, dv: i16) {
+        if crate::compat::is_64k_rom() {
+            // No TEPinScroll (A812) on the 64K ROM: TEScroll, not pinned.
+            unsafe { sys::TEScroll(dh, dv, self.0) };
+            return;
+        }
         unsafe { sys::TEPinScroll(dh, dv, self.0) }
     }
 
@@ -775,6 +787,9 @@ impl TextEditId {
     /// - `-1`: Test the flag (returns current state)
     #[inline]
     pub fn feature_flag(&self, feature: i16, action: i16) -> i16 {
+        if !crate::compat::has_styled_text() {
+            return 0; // TEDispatch (A83D) is not there: no feature flags
+        }
         unsafe { sys::TEFeatureFlag(feature, action, self.0) }
     }
 
@@ -809,6 +824,9 @@ impl TextEditId {
     /// ```
     pub fn set_style(&self, mode: StyleMode, style: &TextStyle, redraw: bool) {
         let sys_style = style.to_sys();
+        if !crate::compat::has_styled_text() {
+            return; // plain TextEdit only (before System 4.1, and the 64K ROM)
+        }
         unsafe {
             sys::TESetStyle(
                 mode.to_raw(),
@@ -850,6 +868,9 @@ impl TextEditId {
     pub fn get_style(&self) -> (bool, TextStyle) {
         let mut mode: i16 = StyleMode::ALL.to_raw();
         let mut sys_style = sys::TextStyle::default();
+        if !crate::compat::has_styled_text() {
+            return (false, TextStyle::from_sys(sys_style)); // plain TextEdit only
+        }
         let continuous = unsafe { sys::TEContinuousStyle(&mut mode, &mut sys_style, self.0) != 0 };
         (continuous, TextStyle::from_sys(sys_style))
     }
@@ -1426,3 +1447,31 @@ mod interop_impls {
 }
 
 pub use interop_impls::MAX_TEXT_LEN;
+
+// ============================================================================
+// Making a TextEdit record without the app framework (at the end).
+// ============================================================================
+
+mod create_impls {
+    use super::*;
+
+    impl TextEditHandle {
+        /// A new plain TextEdit record in `window` (`TENew`), showing
+        /// `view` and wrapping text to `dest` (often the same rectangle).
+        /// The window's port is made current. `None` when there is no
+        /// memory for it.
+        #[inline]
+        pub fn create(window: &impl crate::windows::Window, dest: &Rect, view: &Rect) -> Option<TextEditHandle> {
+            crate::main_thread::assert_main("textedit::TextEditHandle::create");
+            let handle = unsafe {
+                sys::SetPort(window.as_ptr());
+                sys::TENew(&dest.0, &view.0)
+            };
+            if handle.is_null() {
+                None
+            } else {
+                Some(TextEditHandle(handle))
+            }
+        }
+    }
+}

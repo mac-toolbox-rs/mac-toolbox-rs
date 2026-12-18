@@ -76,3 +76,22 @@ pub fn purge_mem(needed: usize) {
     let needed = needed.min(mac_toolbox_sys::Size::MAX as usize) as mac_toolbox_sys::Size;
     unsafe { mac_toolbox_sys::PurgeMem(needed) }
 }
+
+/// How far the application heap can still grow, in bytes: from its end
+/// (low-memory `HeapEnd`) to its limit (`ApplLimit`), above which the stack
+/// is. The heap starts small and grows on demand, so free memory is
+/// [`free_mem`] plus this. Reads low memory only: no compaction, no purge
+/// (unlike [`max_mem`]). 0 on PowerPC, where the heap is made whole.
+#[inline]
+pub fn heap_growth_room() -> usize {
+    #[cfg(target_arch = "m68k")]
+    unsafe {
+        let end = core::ptr::read_volatile(0x114 as *const u32);
+        let limit = core::ptr::read_volatile(0x130 as *const u32);
+        (limit & 0x00FF_FFFF).saturating_sub(end & 0x00FF_FFFF) as usize
+    }
+    #[cfg(not(target_arch = "m68k"))]
+    {
+        0
+    }
+}

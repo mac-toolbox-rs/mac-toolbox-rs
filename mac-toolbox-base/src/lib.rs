@@ -140,6 +140,8 @@
 #![no_std]
 // `main_thread::MainThreadOnly`: neither `Send` nor `Sync`, said in so many words.
 #![feature(negative_impls)]
+// `serial`: the SCC's local loop-back is set with interrupts off (68k inline assembly).
+#![cfg_attr(target_arch = "m68k", feature(asm_experimental_arch))]
 // With std: the weak fallback of `main_thread::threads_running` (the C
 // library's count of threads, when it has one).
 #![cfg_attr(all(feature = "std", not(target_os = "aux")), feature(linkage))]
@@ -301,3 +303,6 @@ pub mod console;
 // program has its resources (mac-toolbox-core's feature `panic_alert`)
 #[cfg(feature = "std")]
 pub mod panic_alert;
+
+// The serial ports (the Serial Driver), with and without std
+pub mod serial;

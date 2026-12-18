@@ -404,3 +404,55 @@ pub fn param_text(texts: &[&crate::strings::pstr]) {
     let text = |i: usize| texts.get(i).copied().unwrap_or(empty).as_ptr();
     unsafe { sys::ParamText(text(0), text(1), text(2), text(3)) };
 }
+
+// ============================================================================
+// A dialog's items (at the end).
+// ============================================================================
+
+mod item_impls {
+    use super::*;
+
+    impl DialogBox {
+        /// The text of an edit-text or static-text item (`GetDItem`,
+        /// `GetIText`).
+        #[inline]
+        pub fn item_text(&self, item: i16) -> crate::strings::Pstr255 {
+            let mut text = crate::strings::Pstr255::new();
+            let (mut kind, mut handle, mut bounds) = (0i16, ptr::null_mut(), sys::Rect::default());
+            unsafe {
+                sys::GetDialogItem(self.0, item, &mut kind, &mut handle, &mut bounds);
+                if !handle.is_null() {
+                    sys::GetDialogItemText(handle, text.as_mut_ptr());
+                }
+            }
+            text
+        }
+
+        /// Sets the text of an edit-text or static-text item (`SetIText`).
+        #[inline]
+        pub fn set_item_text(&self, item: i16, text: &crate::strings::pstr) {
+            let (mut kind, mut handle, mut bounds) = (0i16, ptr::null_mut(), sys::Rect::default());
+            unsafe {
+                sys::GetDialogItem(self.0, item, &mut kind, &mut handle, &mut bounds);
+                if !handle.is_null() {
+                    sys::SetDialogItemText(handle, text.as_ptr());
+                }
+            }
+        }
+
+        /// The kind of an item (`GetDItem`: 4 a button, 5 a check box, 8
+        /// static text, 16 edit text, plus 128 when disabled).
+        #[inline]
+        pub fn item_kind(&self, item: i16) -> i16 {
+            let (mut kind, mut handle, mut bounds) = (0i16, ptr::null_mut(), sys::Rect::default());
+            unsafe { sys::GetDialogItem(self.0, item, &mut kind, &mut handle, &mut bounds) };
+            kind
+        }
+
+        /// Draws the dialog's items (`DrawDialog`).
+        #[inline]
+        pub fn draw(&self) {
+            unsafe { sys::DrawDialog(self.0) };
+        }
+    }
+}

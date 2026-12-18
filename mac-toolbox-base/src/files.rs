@@ -369,3 +369,13 @@ mod on_main {
         function(argument)
     }
 }
+
+// ============================================================================
+// Files themselves (without std): create, open, read, write, list, Standard
+// File. With std, std::fs does all of it and this is not compiled.
+// ============================================================================
+
+#[cfg(not(feature = "std"))]
+mod io;
+#[cfg(not(feature = "std"))]
+pub use io::*;

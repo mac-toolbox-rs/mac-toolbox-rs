@@ -186,6 +186,11 @@ impl ControlId {
     /// Draw this control.
     #[inline]
     pub fn draw(&self) {
+        // The 64K ROM has no Draw1Control (A96D): all the window's controls.
+        if crate::compat::is_64k_rom() {
+            unsafe { sys::DrawControls((**self.0).contrlOwner) };
+            return;
+        }
         unsafe { sys::Draw1Control(self.0) }
     }
 
@@ -716,5 +721,43 @@ mod action {
     /// Tracks with no action procedure at all, as the thumb of a scroll bar needs.
     pub(super) fn track_plain(control: sys::ControlHandle, start: Point) -> i16 {
         unsafe { sys::TrackControl(control, start.to_sys(), ptr::null_mut()) }
+    }
+}
+
+// ============================================================================
+// Making a control without the app framework. At the end (see the crate's
+// note on panic locations).
+// ============================================================================
+
+mod create_impls {
+    use super::*;
+
+    impl ControlHandle {
+        /// A new control in `window` (`NewControl`): `proc_id` is one of
+        /// [`proc_id`]'s, `title` its text (empty for a scroll bar).
+        /// `None` when there is no memory for it. The control belongs to
+        /// the window and goes with it.
+        #[allow(clippy::too_many_arguments)]
+        #[inline]
+        pub fn create(
+            window: &impl crate::windows::Window,
+            bounds: &crate::quickdraw::Rect,
+            title: &crate::strings::pstr,
+            visible: bool,
+            value: i16,
+            min: i16,
+            max: i16,
+            proc_id: i16,
+        ) -> Option<ControlHandle> {
+            crate::main_thread::assert_main("controls::ControlHandle::create");
+            let handle = unsafe {
+                sys::NewControl(window.as_ptr(), &bounds.0, title.as_ptr(), visible as u8, value, min, max, proc_id, 0)
+            };
+            if handle.is_null() {
+                None
+            } else {
+                Some(ControlHandle(handle))
+            }
+        }
     }
 }

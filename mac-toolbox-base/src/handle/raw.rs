@@ -358,6 +358,12 @@ impl RawHandle {
                     }
                 }
                 AllocStrategy::Temporary => {
+                    // _OSDispatch (A88F): MultiFinder or System 7. Without it
+                    // (System 1 to 5 without MultiFinder, the 64K ROM) there
+                    // is no temporary memory: unimpErr (-4).
+                    if !crate::compat::trap_available(0xA88F) {
+                        return Err(HandleError::Unknown(-4));
+                    }
                     let mut err: sys::OSErr = 0;
                     let h = sys::TempNewHandle(size as sys::Size, &mut err);
                     if err != 0 {
@@ -458,7 +464,7 @@ impl RawHandle {
     #[inline]
     pub fn lock_high(&self) -> *mut u8 {
         unsafe {
-            sys::HLockHi(self.as_raw());
+            crate::compat::h_lock_hi(self.as_raw());
             *self.handle.as_ptr()
         }
     }
@@ -467,7 +473,7 @@ impl RawHandle {
     #[inline]
     pub fn move_high(&self) {
         unsafe {
-            sys::MoveHHi(self.as_raw());
+            crate::compat::move_hhi(self.as_raw());
         }
     }
 
@@ -529,7 +535,7 @@ impl RawHandle {
     /// ```
     #[inline]
     pub fn get_flags(&self) -> HandleFlags {
-        HandleFlags::from_raw(unsafe { sys::HGetState(self.as_raw()) })
+        HandleFlags::from_raw(unsafe { crate::compat::h_get_state(self.as_raw()) })
     }
 
     /// Set the handle's state flags.
@@ -539,7 +545,7 @@ impl RawHandle {
     #[inline]
     pub fn set_flags(&self, flags: HandleFlags) {
         unsafe {
-            sys::HSetState(self.as_raw(), flags.to_raw());
+            crate::compat::h_set_state(self.as_raw(), flags.to_raw());
         }
     }
 
@@ -562,6 +568,9 @@ impl RawHandle {
     #[inline]
     pub fn temp_max_mem() -> usize {
         crate::main_thread::assert_main("handle::RawHandle::temp_max_mem");
+        if !crate::compat::trap_available(0xA88F) {
+            return 0; // no temporary memory (see try_new_with_strategy)
+        }
         let mut grow: sys::Size = 0;
         let size = unsafe { sys::TempMaxMem(&mut grow) };
         size.max(0) as usize
@@ -571,6 +580,9 @@ impl RawHandle {
     #[inline]
     pub fn temp_free_mem() -> usize {
         crate::main_thread::assert_main("handle::RawHandle::temp_free_mem");
+        if !crate::compat::trap_available(0xA88F) {
+            return 0;
+        }
         let size = unsafe { sys::TempFreeMem() };
         size.max(0) as usize
     }
@@ -621,10 +633,10 @@ mod interop_impls {
                 if size == 0 || (*h).is_null() {
                     return f(&[]);
                 }
-                let state = sys::HGetState(h);
+                let state = crate::compat::h_get_state(h);
                 sys::HLock(h);
                 let result = f(core::slice::from_raw_parts(*h as *const u8, size));
-                sys::HSetState(h, state);
+                crate::compat::h_set_state(h, state);
                 result
             }
         }
@@ -638,10 +650,10 @@ mod interop_impls {
                 if size == 0 || (*h).is_null() {
                     return f(&mut []);
                 }
-                let state = sys::HGetState(h);
+                let state = crate::compat::h_get_state(h);
                 sys::HLock(h);
                 let result = f(core::slice::from_raw_parts_mut(*h as *mut u8, size));
-                sys::HSetState(h, state);
+                crate::compat::h_set_state(h, state);
                 result
             }
         }

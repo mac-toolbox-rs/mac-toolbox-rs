@@ -475,3 +475,33 @@ mod interop_impls {
         }
     }
 }
+
+// ============================================================================
+// Menu tracking for a program's own event loop (at the end).
+// ============================================================================
+
+/// Tracks a click in the menu bar until the button is released
+/// (`MenuSelect`); the menu and item chosen, or `None`. The chosen menu's
+/// title stays highlighted until [`MenuBar::unhighlight`].
+#[inline]
+pub fn menu_select(start: crate::quickdraw::Point) -> Option<MenuSelection> {
+    crate::main_thread::assert_main("menus::menu_select");
+    MenuSelection::from_raw(unsafe { sys::MenuSelect(start.to_sys()) })
+}
+
+/// The menu item that has the Command-key equivalent `key` (`MenuKey`), or
+/// `None`. The menu's title is highlighted as for [`menu_select`].
+#[inline]
+pub fn menu_key(key: u8) -> Option<MenuSelection> {
+    crate::main_thread::assert_main("menus::menu_key");
+    MenuSelection::from_raw(unsafe { sys::MenuKey(key as i16) })
+}
+
+impl Menu {
+    /// Adds the names of every resource of a type as items (`AddResMenu`):
+    /// `*b"DRVR"` for the desk accessories of the Apple menu.
+    #[inline]
+    pub fn add_resource_names(&self, res_type: [u8; 4]) {
+        unsafe { sys::AppendResMenu(self.handle, u32::from_be_bytes(res_type)) };
+    }
+}

@@ -221,3 +221,6 @@ pub mod prelude;
 // Panic alert support (requires panic_alert feature)
 #[cfg(feature = "panic_alert")]
 pub mod panic;
+
+// The serial ports (mac-toolbox-base's)
+pub use mac_toolbox_base::serial;

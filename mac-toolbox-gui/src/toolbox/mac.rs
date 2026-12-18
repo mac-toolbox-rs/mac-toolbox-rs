@@ -189,11 +189,68 @@ pub fn install_outline(dialog: Dialog, item: i16) {
 
 #[inline]
 pub fn show_items(dialog: Dialog, first: i16, count: i16) {
-    for item in first..first + count { unsafe { sys::ShowDialogItem(ptr(dialog), item) } }
+    for item in first..first + count {
+        if mac_toolbox_core::compat::is_64k_rom() {
+            move_item_64k(dialog, item, false);
+        } else {
+            unsafe { sys::ShowDialogItem(ptr(dialog), item) }
+        }
+    }
 }
 #[inline]
 pub fn hide_items(dialog: Dialog, first: i16, count: i16) {
-    for item in first..first + count { unsafe { sys::HideDialogItem(ptr(dialog), item) } }
+    for item in first..first + count {
+        if mac_toolbox_core::compat::is_64k_rom() {
+            move_item_64k(dialog, item, true);
+        } else {
+            unsafe { sys::HideDialogItem(ptr(dialog), item) }
+        }
+    }
+}
+/// `HideDItem`/`ShowDItem` (A827, A828) as the 128K ROM does them, for the
+/// 64K ROM, which lacks them: a hidden item's rectangle is moved 16,384
+/// pixels to the right (and its control hidden), and its old place erased
+/// and redrawn.
+#[cold]
+fn move_item_64k(dialog: Dialog, item: i16, hide: bool) {
+    let mut kind = 0i16;
+    let mut handle: sys::Handle = null_mut();
+    let mut bounds = sys::Rect::default();
+    unsafe {
+        let d = ptr(dialog);
+        sys::GetDialogItem(d, item, &mut kind, &mut handle, &mut bounds);
+        if (bounds.left < 8192) != hide {
+            return; // already where it should be
+        }
+        let dh: i16 = if hide { 16384 } else { -16384 };
+        // InvalRect works in the current port, which must be the dialog's
+        // window (ShowDItem and HideDItem set it themselves).
+        let mut saved = MaybeUninit::<sys::GrafPtr>::uninit();
+        sys::GetPort(saved.as_mut_ptr());
+        sys::SetPort(d);
+        if hide {
+            sys::EraseRect(&bounds);
+            sys::InvalRect(&bounds);
+        }
+        bounds.left += dh;
+        bounds.right += dh;
+        sys::SetDialogItem(d, item, kind, handle, &bounds);
+        if kind & 0x7F >= 4 && kind & 0x7F <= 7 && !handle.is_null() {
+            // ctrlItem + btnCtrl/chkCtrl/radCtrl/resCtrl: the control itself
+            let control = handle as sys::ControlHandle;
+            if hide {
+                sys::HideControl(control);
+            }
+            sys::MoveControl(control, bounds.left, bounds.top);
+            if !hide {
+                sys::ShowControl(control);
+            }
+        }
+        if !hide {
+            sys::InvalRect(&bounds);
+        }
+        sys::SetPort(saved.assume_init());
+    }
 }
 pub fn switch_items(dialog: Dialog, hide_first: i16, hide_count: i16, show_first: i16, show_count: i16) {
     hide_items(dialog, hide_first, hide_count);

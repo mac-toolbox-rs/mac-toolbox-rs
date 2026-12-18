@@ -575,7 +575,10 @@ unsafe fn find_resolver() -> sys::Handle {
     const ON_SYSTEM_DISK: i16 = -32768;
     let dnrp = four(b"dnrp");
     let mut refnum = -1;
-    for folder in [four(b"ctrl"), four(b"extn"), four(b"macs")] {
+    // FindFolder (A823) is System 7's; before it (MacTCP on System 6) the
+    // resolver is looked for in the open resource files only.
+    let folders = if crate::compat::trap_available(0xA823) { 3 } else { 0 };
+    for &folder in [four(b"ctrl"), four(b"extn"), four(b"macs")].iter().take(folders) {
         let (mut vol, mut dir) = (0i16, 0i32);
         if sys::FindFolder(ON_SYSTEM_DISK, folder, 0, &mut vol, &mut dir) == 0 {
             refnum = open_panel(vol, dir);

@@ -163,7 +163,7 @@ impl<T> Hrc<T> {
     #[inline]
     pub fn lock_high(&self) -> HrcRef<'_, T> {
         unsafe {
-            sys::MoveHHi(self.handle);
+            crate::compat::move_hhi(self.handle);
             sys::HLock(self.handle);
             let ptr = *self.handle as *const HrcInner<T>;
             HrcRef {
@@ -226,7 +226,7 @@ impl<T> Hrc<T> {
     #[inline]
     pub fn move_high(&self) {
         unsafe {
-            sys::MoveHHi(self.handle);
+            crate::compat::move_hhi(self.handle);
         }
     }
 }

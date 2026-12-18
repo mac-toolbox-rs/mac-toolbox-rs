@@ -86,6 +86,29 @@ pub fn sys_environs() -> Option<SysEnvRec> {
         sysVRefNum: 0,
     };
 
+    // SysEnvirons (A090) came with System 4.1: the Macintosh 128K and 512K
+    // and a 512Ke or Plus with System 3 do not have it (the 64K ROM would
+    // run another routine). There the record is filled in from what the
+    // ROM tells: machine envMac (-1) on the 64K ROM, env512KE (1) or
+    // envMacPlus (2) on the 128K ROM by the memory size; system version 0
+    // (unknown), a 68000, no FPU, no Color QuickDraw, the startup volume
+    // from low-memory BootDrive.
+    if !crate::compat::trap_available(0xA090) {
+        #[cfg(target_arch = "m68k")]
+        unsafe {
+            env.environsVersion = 1;
+            env.machineType = if crate::compat::is_64k_rom() {
+                -1
+            } else if core::ptr::read_volatile(0x108 as *const u32) <= 512 * 1024 {
+                1
+            } else {
+                2
+            };
+            env.processor = 1;
+            env.sysVRefNum = core::ptr::read_volatile(0x210 as *const i16);
+            return Some(SysEnvRec(env));
+        }
+    }
     let err = unsafe { sys::SysEnvirons(1, &mut env) };
     if err == 0 {
         Some(SysEnvRec(env))
