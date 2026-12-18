@@ -51,3 +51,7 @@ name = "allocator"
 [[example]]
 name = "std_core"
 required-features = ["std"]
+
+[[example]]
+name = "mem_plan"
+required-features = ["std"]

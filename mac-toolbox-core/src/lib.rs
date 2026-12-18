@@ -139,7 +139,7 @@ pub use mac_toolbox_sys as sys;
 // collections and networking live in `mac-toolbox-base` (which the standard
 // library port can depend on) and are re-exported here under their old paths.
 pub use mac_toolbox_base::{
-    collections, compat, error, events, files, handle, init, mem, net, os, processes, quickdraw,
+    collections, compat, error, events, files, handle, init, mem, memplan, net, os, processes, quickdraw,
     strings,
 };
 
@@ -150,6 +150,7 @@ pub use mac_toolbox_base::encoding;
 // Where `println!` goes in a program that uses std
 #[cfg(all(feature = "std", not(target_os = "aux")))]
 pub use mac_toolbox_base::console;
+pub use mac_toolbox_base::mac_memory;
 
 // `hvec!`, exported at the base crate's root
 pub use mac_toolbox_base::hvec;

@@ -63,6 +63,9 @@ pub mod processes;
 // MacMemory memory management
 pub mod mem;
 
+// The C library's memory plan (mac_memory!) and temporary buffers.
+pub mod memplan;
+
 // Volumes
 pub mod files;
 
