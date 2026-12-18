@@ -92,10 +92,15 @@ impl<M: ManagerSet> AppContext<M> {
         mac_toolbox_core::events::get_double_click_time()
     }
 
-    /// Get the current tick count.
+    mac_toolbox_core::__std_replaces! { "with the feature `std` measure time with std::time::Instant (monotonic, any thread); an event's when() and double_click_time() are ticks and compare with each other";
+    /// Get the current tick count. For programs without std: with the
+    /// feature `std` it is not public, and a program measures time with
+    /// `std::time::Instant` (an event's `when()` and `double_click_time()`
+    /// stay: they are ticks and compare with each other).
     #[inline]
     pub fn tick_count(&self) -> u32 {
         unsafe { sys::TickCount() }
+    }
     }
 
     // ========================================================================

@@ -24,8 +24,8 @@ rustc-dep-of-std = ["dep:core", "dep:alloc", "mac-toolbox-sys/rustc-dep-of-std"]
 # -Zbuild-std): the C library std runs on owns start-up, the heap and exit.
 # Adds `console` (where println! goes), makes the `init` calls start each
 # manager once, and hides what std replaces (`processes::exit_to_shell`,
-# `os::get_date_time`, `files`, `net`). Turns on `utf8`: std's text is UTF-8,
-# and the Toolbox interop (`strings`) converts it exactly.
+# `os::get_date_time`, `os::tick_count`, `os::delay`, `files`, `net`). Turns on
+# `utf8`: std's text is UTF-8, and the Toolbox interop (`strings`) converts it exactly.
 std = ["mac-toolbox-sys/std", "utf8"]
 
 [dependencies]

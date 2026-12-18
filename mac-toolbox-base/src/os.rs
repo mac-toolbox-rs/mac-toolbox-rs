@@ -113,7 +113,10 @@ pub fn get_date_time() -> u32 {
 // Timing
 // ============================================================================
 
-/// Delay execution for a specified number of ticks.
+crate::__std_replaces! { "with the feature `std` use std::thread::sleep(Duration) (any thread; the program's other threads run meanwhile)";
+/// Delay execution for a specified number of ticks. For programs without
+/// std: with the feature `std` it is not public, and a program calls
+/// `std::thread::sleep` (from any thread).
 ///
 /// # Arguments
 ///
@@ -136,8 +139,15 @@ pub fn delay(ticks: u32) -> u32 {
     unsafe { mac_toolbox_sys::Delay(ticks as i32, &mut final_ticks) }
     final_ticks as u32
 }
+}
 
-/// Get the current tick count.
+crate::__std_replaces! { "with the feature `std` measure time with std::time::Instant (monotonic, any thread); an event's when() and double_click_time() are ticks and compare with each other";
+/// Get the current tick count. For programs without std: with the feature
+/// `std` it is not public, and a program measures time with
+/// `std::time::Instant` (from any thread). The Toolbox's own tick values
+/// stay: an event's `when()`, `double_click_time()` and `caret_time()` are
+/// ticks, and compare with each other (two clicks are a double click when
+/// their `when()`s are at most `double_click_time()` apart).
 ///
 /// Returns the number of ticks (1/60th of a second) since system startup.
 ///
@@ -151,6 +161,7 @@ pub fn delay(ticks: u32) -> u32 {
 pub fn tick_count() -> u32 {
     crate::main_thread::assert_main("os::tick_count");
     unsafe { mac_toolbox_sys::TickCount() as u32 }
+}
 }
 
 // ============================================================================

@@ -37,6 +37,11 @@
 //!   report) waits, and one with windows of its own that returns from `main`
 //!   or calls `std::process::exit` after its event loop does not, unless it
 //!   printed after its last event.
+//!
+//!   The window shows text as MacRoman, the Mac's own: the UTF-8 that std
+//!   writes is converted as it is drawn (a character MacRoman lacks shows as
+//!   `?`; bytes that are not UTF-8 are drawn as they are), also when one write
+//!   ends inside a character. The file below keeps the bytes as written.
 //! - [`Output::File`]: a text file named after the program ("Demo Output" for
 //!   Demo) in the program's folder, with each "\n" as the Mac's "\r", as the
 //!   SDK's console file does.
@@ -86,6 +91,11 @@ struct Console {
     width: i16,
     grid: [[u8; MAXCOLS]; MAXROWS],
     file: i16,
+    /// The UTF-8 character that a write to the window left unfinished: its
+    /// bytes so far, how many, and how many it has in all (0: none).
+    u8: [u8; 4],
+    u8have: u8,
+    u8need: u8,
 }
 
 // One console; the program's threads are cooperative, and none of these
@@ -106,6 +116,9 @@ static mut CONSOLE: Console = Console {
     width: 6,
     grid: [[b' '; MAXCOLS]; MAXROWS],
     file: 0,
+    u8: [0; 4],
+    u8have: 0,
+    u8need: 0,
 };
 
 fn console() -> &'static mut Console {
@@ -312,6 +325,63 @@ fn put(c: &mut Console, mut bytes: &[u8]) {
     }
 }
 
+/// Put UTF-8 on the screen as MacRoman, the window's text: a character
+/// MacRoman lacks is `?`, and bytes that are not UTF-8 are put as they are (so
+/// MacRoman text still shows). A character may begin in one write and end in
+/// the next. The current port is the console window.
+fn put_utf8(c: &mut Console, bytes: &[u8]) {
+    let mut out = [0u8; 64];
+    let mut k = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        if k > out.len() - 5 {
+            put(c, &out[..k]);
+            k = 0;
+        }
+        let b = bytes[i];
+        if c.u8need != 0 {
+            if b & 0xC0 == 0x80 {
+                c.u8[c.u8have as usize] = b;
+                c.u8have += 1;
+                i += 1;
+                if c.u8have == c.u8need {
+                    let seq = &c.u8[..c.u8have as usize];
+                    match core::str::from_utf8(seq).ok().and_then(|s| s.chars().next()) {
+                        Some(ch) => {
+                            out[k] = crate::encoding::char_to_macroman(ch).unwrap_or(b'?');
+                            k += 1;
+                        }
+                        None => {
+                            out[k..k + seq.len()].copy_from_slice(seq);
+                            k += seq.len();
+                        }
+                    }
+                    c.u8need = 0;
+                }
+                continue;
+            }
+            // Cut short: its bytes as they are, then this byte afresh.
+            let n = c.u8have as usize;
+            out[k..k + n].copy_from_slice(&c.u8[..n]);
+            k += n;
+            c.u8need = 0;
+            continue;
+        }
+        i += 1;
+        if (0xC2..=0xF4).contains(&b) {
+            c.u8[0] = b;
+            c.u8have = 1;
+            c.u8need = if b < 0xE0 { 2 } else if b < 0xF0 { 3 } else { 4 };
+        } else {
+            out[k] = b; // ASCII, or a byte that cannot begin UTF-8
+            k += 1;
+        }
+    }
+    if k > 0 {
+        put(c, &out[..k]);
+    }
+}
+
 fn open_file(c: &mut Console) {
     c.state = -1;
     const SUFFIX: &[u8] = b" Output";
@@ -378,7 +448,7 @@ pub extern "C" fn __mac_console_write(buf: *const c_void, n: usize) {
             }
             if c.state > 0 {
                 let win = c.win;
-                with_port(win, || put(c, bytes));
+                with_port(win, || put_utf8(c, bytes));
                 c.unseen = true;
             }
         }
@@ -432,6 +502,13 @@ pub extern "C" fn __mac_console_close() {
                 sys::FlushVol(core::ptr::null(), 0);
             },
             Output::Window => {
+                if c.u8need != 0 {
+                    // An unfinished character: its bytes as they are.
+                    let (seq, n) = (c.u8, c.u8have as usize);
+                    c.u8need = 0;
+                    let win = c.win;
+                    with_port(win, || put(c, &seq[..n]));
+                }
                 if c.wait_at_exit && c.unseen {
                     let win = c.win;
                     with_port(win, || put(c, b"\n[Finished: press a key or click]"));

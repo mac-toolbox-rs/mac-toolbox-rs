@@ -212,7 +212,10 @@ runs), on A/UX the first start of the Toolbox enters the Macintosh environment, 
 returns or the program calls `std::process::exit`, as after `File > Quit`. The console window
 that `println!` opens waits at the end for a key ("[Finished: press a key or click]") only when
 it shows text that was written after the program last asked for an event: a "hello" waits, a
-program that returns from `main` after its event loop does not. `#[mac_main(std)]` is still
+program that returns from `main` after its event loop does not. The window draws std's UTF-8 as
+MacRoman (`é`, curly quotes, `€` as the Mac shows them; a character MacRoman lacks as `?`; bytes
+that are not UTF-8 as they are), also when one write ends inside a character; `Output::File`
+keeps the bytes as written. `#[mac_main(std)]` is still
 accepted and changes nothing. `run_app!` and `run_dialog!` write a plain `fn main` with `std`.
 
 ### Threads
@@ -302,6 +305,8 @@ that names the std API):
 |---|---|
 | `processes::exit_to_shell()` | `std::process::exit(0)`, or return from `main` |
 | `os::get_date_time()` | `std::time::SystemTime::now()` |
+| `os::tick_count()`, `AppContext::tick_count()` | `std::time::Instant` |
+| `os::delay(ticks)` | `std::thread::sleep(duration)` |
 | `files::default_volume()`, `volume_on_drive()`, `VolumeInfo` | `std::env::current_dir()` (the application's folder) and `std::fs` |
 | `mac_toolbox::net` | `std::net` |
 | `MacAllocator` as `#[global_allocator]`, `#[mac_main(with_alloc)]` | std's allocator |
@@ -329,9 +334,18 @@ found at run time; `PBHGetVInfo` before System 7.5.2) and are made on the main t
 whichever thread asks, as the C library makes a thread's `std::fs` calls. Without std the clock is local already: `DateTime::from_mac_seconds(get_date_time())`.
 
 `processes::at_exit`, the machine queries (`os::sys_environs`, ...), the Memory Manager's handles
-and collections, Pascal strings and every Toolbox call stay. So do `os::tick_count` and
-`os::delay` for now: on a 68k Quadra `std::time::Instant` can step back and `thread::sleep` end
-up to 83 ms early (the `Microseconds` trap, a C library fix to come).
+and collections, Pascal strings and every Toolbox call stay, and so do the Toolbox's own tick
+values: an event's `when()`, `double_click_time()` and `caret_time()` are ticks (1/60 s) and
+compare with each other; the framework's event loop, `wake_every` and the caret go by `TickCount`
+as before. Time a std program measures itself is `Instant`, and its pauses are `thread::sleep`
+(which lets the program's other threads run; `os::delay` stopped them).
+
+On 68k that needs a C library whose clock cannot go back (clang-retro-mac-sdk 70e2201): a
+Quadra's `Microseconds` trap, which `Instant` and `thread::sleep` read, now and then gives one
+reading 83 ms ahead and the next back. With that C library `Instant` is monotonic and a sleep is
+never short (checked on a Quadra 800 and Mac OS 9). **A 68k program linked against an older C
+library, such as the toolchain's bundled one before that commit, still sees the jump, and with std
+the framework no longer has `tick_count` or `delay` to fall back on.** PowerPC was never affected.
 
 ### Toolbox interop
 

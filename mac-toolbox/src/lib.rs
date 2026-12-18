@@ -85,7 +85,8 @@
 //! or `RawHandle::try_from_bytes`, and back with `String::from(&pstr)` and
 //! `Vec::from(&hvec)`; the list is in [`strings::toolbox_interop`], and
 //! `examples/interop_window.rs` uses each one. With `std` the framework's
-//! `processes::exit_to_shell`, `os::get_date_time`, `files` and the global
+//! `processes::exit_to_shell`, `os::get_date_time`, `os::tick_count`,
+//! `os::delay`, `AppContext::tick_count`, `files` and the global
 //! `MacAllocator` are not public: std's API replaces them (see
 //! mac-toolbox-base's docs, "With std, std's API where std has one").
 //!

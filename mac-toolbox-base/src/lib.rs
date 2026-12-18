@@ -36,6 +36,8 @@
 //! |---|---|
 //! | `processes::exit_to_shell()` | `std::process::exit(0)`, or return from `main` |
 //! | `os::get_date_time()` | `std::time::SystemTime::now()` |
+//! | `os::tick_count()`, `AppContext::tick_count()` (mac-toolbox-app) | `std::time::Instant` |
+//! | `os::delay(ticks)` | `std::thread::sleep(duration)` |
 //! | `files::default_volume()`, `files::volume_on_drive()`, `files::VolumeInfo` | `std::env::current_dir()` (the application's folder) and `std::fs` (a relative path starts there) |
 //! | `net` (below) | `std::net` |
 //! | `MacAllocator` as `#[global_allocator]`, `#[mac_main(with_alloc)]` (mac-toolbox-core) | std's allocator (the C library's `malloc`) |
@@ -44,11 +46,25 @@
 //! private``, with a "use of deprecated function" warning beside it that names
 //! the std API (`processes::exit_to_shell` and the others are compiled
 //! `pub(crate)` and `#[deprecated]` with std: see `__std_replaces!`; the
-//! framework's own code still calls them). `os::tick_count` and `os::delay`
-//! stay public with std for now: on 68k `std::time::Instant` and
-//! `std::thread::sleep` read the `Microseconds` trap, which now and then gives
-//! one reading 83.3 ms ahead (seen on a Quadra 800 in QEMU), so an `Instant`
-//! can go back and a sleep can end that much early; `TickCount` does not.
+//! framework's own code still calls them). A method (`AppContext::tick_count`)
+//! gives ``method `tick_count` is private`` without the note: rustc reports a
+//! private method that way.
+//!
+//! **On 68k `Instant` and `thread::sleep` need a C library with the monotonic
+//! clock** (clang-retro-mac-sdk 70e2201, "a 68k clock that cannot go back"). On 68k
+//! they read the `Microseconds` trap, which on a Quadra (seen in QEMU, System
+//! 7.6.1) now and then gives one reading 83.3 ms ahead and the next back; that
+//! C library's `__mac_microseconds` never goes back, so an `Instant` is
+//! monotonic and a sleep is never short. A 68k program linked against an
+//! older C library (the toolchain's bundled one, before that commit) still has
+//! the jumping clock, and with std the framework no longer offers
+//! `tick_count`/`delay` instead. PowerPC (`UpTime`) never jumped. The
+//! Toolbox's own tick values stay public: an event's `when()`,
+//! `double_click_time()` and `caret_time()` are ticks and compare with each
+//! other (a double click is two clicks whose `when()`s are at most
+//! `double_click_time()` apart); the framework's own timing (the event loop's
+//! idle cadence, mac-toolbox-gui's `wake_every`, the caret) reads `TickCount`
+//! as before.
 //!
 //! Where the std API is not the same thing:
 //!
@@ -82,6 +98,11 @@
 //!   number (both from any thread, on the same basis as `std::fs`: the call is
 //!   made on the main thread; the whole sizes where the system has
 //!   `PBXGetVolInfo`, System 7.5.2 and later).
+//! - **Timing.** `Instant` counts microseconds, `TickCount` 1/60 s; the two
+//!   are not interchangeable, and an `Instant` is not an event's `when()`.
+//!   `thread::sleep` on the main thread lets the program's other threads run
+//!   (the C library's `nanosleep` yields); `os::delay` (the `Delay` trap)
+//!   stopped them all.
 //! - **Line ends.** Rust's `"\n"` is not the Toolbox's `"\r"`, and no
 //!   conversion changes it by itself: `strings::to_mac_line_ends` before text
 //!   goes to TextEdit or a dialog, `strings::from_mac_line_ends` for text
