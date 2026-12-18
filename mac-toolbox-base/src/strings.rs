@@ -1436,9 +1436,11 @@ mod interop_impls {
 /// - **Line ends.** A conversion changes no ASCII character: Rust's line end
 ///   `"\n"` stays byte 0x0A, and the Toolbox's line end is `"\r"` (0x0D).
 ///   TextEdit breaks lines at `"\r"` only and draws `"\n"` as a box; a
-///   Mac text file has `"\r"` too. Replace first
-///   (`text.replace('\n', "\r")`), and the other way for text that comes
-///   from TextEdit or a Mac file.
+///   Mac text file has `"\r"` too. Convert first, by choice:
+///   [`to_mac_line_ends`](super::to_mac_line_ends) (`"\n"` and `"\r\n"` to
+///   `"\r"`) before the conversion, and
+///   [`from_mac_line_ends`](super::from_mac_line_ends) (`"\r"` and `"\r\n"`
+///   to `"\n"`) for text that comes from TextEdit or a Mac file (std).
 /// - **The euro sign.** `'€'` is byte 0xDB, as in Mac OS 8.5 and later. An
 ///   older system's fonts have the currency sign `'¤'` there, or nothing
 ///   (System 7.6.1 draws a box).
@@ -1447,6 +1449,63 @@ mod interop_impls {
 ///   (U+0301), as macOS file names are, is
 ///   [`TextError::Unmappable`](super::TextError::Unmappable) for the accent.
 pub mod toolbox_interop {}
+
+// ============================================================================
+// Line ends (opt-in): Rust's "\n" and the Mac's "\r"
+// ============================================================================
+
+/// `text` with the Mac's line ends: each `"\r\n"` and each `"\n"` becomes
+/// `"\r"` (0x0D), the line end of TextEdit, the Dialog Manager's static text
+/// and Mac text files. Borrowed when there is no `"\n"` (std).
+///
+/// Nothing converts line ends by itself: [`to_macroman`],
+/// `Pstr255::try_from` and the other conversions keep every ASCII character
+/// as it is, so a program calls this first for text the Toolbox shows on
+/// several lines, `to_macroman(&to_mac_line_ends(&text))`. A lone `"\r"`
+/// stays. Give it the whole text: of a `"\r\n"` cut in two between calls
+/// (text read in pieces) each half becomes a line end, here and in
+/// [`from_mac_line_ends`].
+#[cfg(feature = "std")]
+#[inline]
+pub fn to_mac_line_ends(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.contains('\n') {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    let mut out = std::string::String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find('\n') {
+        let line = &rest[..at];
+        out.push_str(line.strip_suffix('\r').unwrap_or(line));
+        out.push('\r');
+        rest = &rest[at + 1..];
+    }
+    out.push_str(rest);
+    std::borrow::Cow::Owned(out)
+}
+
+/// `text` with Rust's line ends: each `"\r\n"` and each lone `"\r"` becomes
+/// `"\n"`, for text that comes from TextEdit, a dialog item or a Mac text
+/// file (after [`from_macroman`] or `String::from(&pstr)`). Borrowed when
+/// there is no `"\r"` (std).
+#[cfg(feature = "std")]
+#[inline]
+pub fn from_mac_line_ends(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.contains('\r') {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    let mut out = std::string::String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find('\r') {
+        out.push_str(&rest[..at]);
+        out.push('\n');
+        rest = &rest[at + 1..];
+        if let Some(after) = rest.strip_prefix('\n') {
+            rest = after;
+        }
+    }
+    out.push_str(rest);
+    std::borrow::Cow::Owned(out)
+}
 
 // ============================================================================
 // Unit Tests

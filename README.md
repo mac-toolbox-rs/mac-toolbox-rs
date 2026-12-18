@@ -308,8 +308,25 @@ that names the std API):
 
 Not quite the same: `std::process::exit` leaves the console window waiting for a key when the
 program printed after its last event (`console::mark_seen()` first ends at once, as
-`exit_to_shell` did); `SystemTime` is UTC where `get_date_time` was the Mac's local clock (std has
-no local time); and std has no call for a volume's free space.
+`exit_to_shell` did); `SystemTime` is UTC where `get_date_time` was the Mac's local clock, and std
+has no local time; std has no call for a volume's free space; and Rust's line end is `"\n"`, the
+Toolbox's `"\r"`. For those the framework has calls of its own, public with and without std:
+
+```rust
+let now = os::local_date_time(SystemTime::now());   // os::DateTime: year, month, ..., day_of_week (local)
+let offset = os::gmt_offset();                       // seconds east of UTC, daylight saving included
+let zone = os::location();                           // Option<os::Location>: the control panel's setting now
+let disk = files::volume_stats_of("/Macintosh HD")?; // name, ref_num, free_bytes, total_bytes, block_size, locked
+let here = files::volume_stats(0)?;                  // by reference number (0: the current volume)
+te.insert(mstr::from_bytes(&strings::to_macroman(&strings::to_mac_line_ends(&text))?));
+```
+
+`gmt_offset`, `local_date_time`, `DateTime` and the volume calls work on any thread (the offset is
+the zone the C library made `SystemTime` UTC with, read on the main thread at start-up, so
+`local_date_time(SystemTime::now())` is what the Mac's clock says); `location` reads parameter RAM
+now and is the main thread's. The volume calls give the volume's whole sizes (`PBXGetVolInfo`,
+found at run time; `PBHGetVInfo` before System 7.5.2) and are made on the main thread for
+whichever thread asks, as the C library makes a thread's `std::fs` calls. Without std the clock is local already: `DateTime::from_mac_seconds(get_date_time())`.
 
 `processes::at_exit`, the machine queries (`os::sys_environs`, ...), the Memory Manager's handles
 and collections, Pascal strings and every Toolbox call stay. So do `os::tick_count` and
@@ -333,8 +350,11 @@ dialogs::param_text(&[&title]);
 let back = String::from(&*title);                   // and Vec::from(&h), resource.to_vec()
 ```
 
-A conversion changes no ASCII character: make Rust's line end `"\n"` the Mac's `"\r"` yourself
-for TextEdit and Mac text files (`text.replace('\n', "\r")`).
+A conversion changes no ASCII character, so line ends are converted by choice:
+`strings::to_mac_line_ends(&text)` makes each `"\n"` (and `"\r\n"`) the Mac's `"\r"` for TextEdit,
+dialog text and Mac text files, and `strings::from_mac_line_ends` turns text from them back.
+`p!`/`m!` and the resource macros use the same Mac OS Roman table as the run-time conversions
+(base's `encoding.rs`), so `p!("“")` equals `Pstr255::try_from("“")`.
 The Toolbox's text is Mac OS Roman, one byte a character, 255 at most in a Pascal string; with
 `std` the feature `utf8` is on, so every Mac OS Roman character converts both ways. The full list
 is in `strings::toolbox_interop`; `mac-toolbox/examples/interop_window.rs` uses each one.

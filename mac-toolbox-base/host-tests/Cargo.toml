@@ -19,3 +19,11 @@ std = ["utf8"]
 
 [lib]
 path = "src/lib.rs"
+
+# The compile-time literals (`p!`, `m!`) and mac-toolbox-rsrc's const lookup,
+# checked against base's table (one Mac OS Roman table for every crate).
+# `p!` names `::mac_toolbox_core::strings`, which this crate is to its tests
+# (`extern crate self as mac_toolbox_core`).
+[dev-dependencies]
+mac-toolbox-macros = { path = "../../mac-toolbox-macros" }
+mac-toolbox-rsrc = { path = "../../mac-toolbox-rsrc" }

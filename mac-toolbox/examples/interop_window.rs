@@ -18,7 +18,7 @@
 //!   that `try_from` gives for the line too long and the one it cannot map
 //! - a menu item's text: `Menu::set_item_text`, read back with `item_text`
 //! - a TextEdit insert: `strings::to_macroman(&str)` and `TextEditHandle::insert`
-//!   (with each `\n` made the Mac's `\r` first)
+//!   (with `strings::to_mac_line_ends` first: each `\n` becomes the Mac's `\r`)
 //! - an `HVec<u8>` and a `RawHandle` filled from the `Vec<u8>`, compared back
 //!   with `Vec::from`
 //! - the other way: a `STR#` resource read into a `Pstr255` and made a
@@ -239,8 +239,9 @@ mod program {
             // The file text, read with std::fs on the worker, into TextEdit.
             match &made.file {
                 // Rust's line end is "\n", the Toolbox's "\r": TextEdit breaks
-                // a line at "\r" and draws "\n" as a box.
-                Ok((path, text)) => match (strings::to_macroman(&text.replace('\n', "\r")), &self.text) {
+                // a line at "\r" and draws "\n" as a box. Nothing converts
+                // line ends by itself; `to_mac_line_ends` does, by choice.
+                Ok((path, text)) => match (strings::to_macroman(&strings::to_mac_line_ends(text)), &self.text) {
                     (Ok(bytes), Some(te)) => {
                         let before = te.len();
                         let ok = te.insert(mstr::from_bytes(&bytes));

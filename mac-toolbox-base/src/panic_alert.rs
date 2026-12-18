@@ -144,6 +144,8 @@ extern "C" fn install_at_start() {
     // On the main thread, before `main`: the bounds of its stack, which tell
     // it apart from the other threads (see `main_thread`).
     crate::main_thread::record_main_stack();
+    // The C library's time zone, read here on the main thread (`os::gmt_offset`).
+    crate::os::read_zone_at_start();
     install_once();
 }
 

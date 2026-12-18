@@ -96,6 +96,10 @@ dependencies = [
 [[package]]
 name = "mac-toolbox-base-host-tests"
 version = "0.1.0"
+dependencies = [
+ "mac-toolbox-macros",
+ "mac-toolbox-rsrc",
+]
 
 [[package]]
 name = "mac-toolbox-core"

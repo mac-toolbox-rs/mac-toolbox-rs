@@ -62,22 +62,41 @@
 //! - **The time.** `os::get_date_time` is the Mac's clock, which is local
 //!   time; `SystemTime::now()` is UTC, worked out from the clock and the time
 //!   zone of the Map (or Date & Time) control panel, and right only when
-//!   that is set. std has no local time; with std the framework has no call
-//!   for it either.
+//!   that is set. std has no local time: `os::local_date_time(time)` gives
+//!   a `SystemTime`'s local calendar reading (`os::DateTime`), and
+//!   `os::gmt_offset()` the zone's offset in seconds, daylight saving
+//!   included (both from any thread; the zone the C library made
+//!   `SystemTime` UTC with, read at start-up, so `local_date_time(SystemTime::now())`
+//!   is what the clock says). `os::location()` reads the control panel's
+//!   setting now (main thread), with the daylight saving flag; `None` on a
+//!   system without `ReadLocation` (the 64K ROM; a Macintosh Plus with
+//!   System 3 has it), where the offset is 0.
 //! - **The current folder.** `std::env::current_dir()` and relative paths
 //!   are the File Manager's default directory at the time of the call: the
 //!   application's folder when the program starts, and after that what
 //!   `std::env::set_current_dir` made it (a file dialog of the framework that
 //!   is cancelled does not change it). The volume's name is the first part of the path
-//!   (`/Macintosh HD/...`); the free space of a volume (`VolumeInfo`) has no
-//!   std call.
+//!   (`/Macintosh HD/...`). A volume's free space and size have no std call:
+//!   `files::volume_stats_of(path)` gives them (and the volume's name) for
+//!   the volume a path is on, `files::volume_stats(ref_num)` by reference
+//!   number (both from any thread, on the same basis as `std::fs`: the call is
+//!   made on the main thread; the whole sizes where the system has
+//!   `PBXGetVolInfo`, System 7.5.2 and later).
+//! - **Line ends.** Rust's `"\n"` is not the Toolbox's `"\r"`, and no
+//!   conversion changes it by itself: `strings::to_mac_line_ends` before text
+//!   goes to TextEdit or a dialog, `strings::from_mac_line_ends` for text
+//!   that comes back (std).
 //!
 //! What stays with std: `processes::at_exit` (std has no exit hooks; they run
 //! at `std::process::exit` and at the return from `main` too), `os::sys_environs`
-//! and the other machine queries, the Memory Manager (`handle`, `collections`,
+//! and the other machine queries (`os::location`, `os::gmt_offset`,
+//! `files::volume_stats`), the Memory Manager (`handle`, `collections`,
 //! `mem`), Pascal and MacRoman strings, `encoding`, and every Toolbox call.
 //! Those are the main thread's, as the Toolbox is (`main_thread`): a worker
-//! makes std data and sends it to the main thread, which converts it.
+//! makes std data and sends it to the main thread, which converts it. The
+//! exceptions are pure or std-like: `os::gmt_offset`, `os::local_date_time`,
+//! `os::DateTime`, `files::volume_stats(_of)` and the text conversions work
+//! on any thread.
 //!
 //! # Toolbox interop
 //!
