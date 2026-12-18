@@ -42,6 +42,9 @@ impl<'a> Text<'a> {
         // Set port to the window
         unsafe { sys::SetPort(window.as_ptr()) };
 
+        if !mac_toolbox_core::mem::has_room(mac_toolbox_core::mem::ROOM_TEXT_EDIT) {
+            return None;
+        }
         let handle = unsafe { sys::TENew(&bounds.0, &bounds.0) };
         if handle.is_null() {
             return None;
@@ -72,6 +75,9 @@ impl<'a> Text<'a> {
 
         // Plain TextEdit where there is no styled TextEdit (TEStyleNew,
         // A83E: System 4.1 and later); the style calls then do nothing.
+        if !mac_toolbox_core::mem::has_room(mac_toolbox_core::mem::ROOM_TEXT_EDIT) {
+            return None;
+        }
         let handle = if mac_toolbox_core::compat::has_styled_text() {
             unsafe { sys::TEStyleNew(&bounds.0, &bounds.0) }
         } else {

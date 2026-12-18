@@ -162,40 +162,56 @@ pub trait AlertItems: Sized + Copy {
 /// Shows a generic alert dialog.
 ///
 /// The alert is defined by ALRT and DITL resources with the given ID.
-/// Returns the item number that was clicked (1-based).
+/// Returns the item number that was clicked (1-based), or -1 when the heap
+/// has no room for the alert ([`crate::mem::has_room`]; nothing is shown).
 #[inline]
 pub fn alert(alert_id: ResourceId<AlertMarker>) -> i16 {
     crate::main_thread::assert_main("dialogs::alert");
+    if !crate::mem::has_room(crate::mem::ROOM_DIALOG) {
+        return -1;
+    }
     unsafe { Alert(alert_id.get(), modal_filter()) }
 }
 
 /// Shows a note alert (information icon).
 ///
 /// Use for informational messages that don't indicate a problem.
-/// Returns the item number that was clicked (1-based).
+/// Returns the item number that was clicked (1-based), or -1 when the heap
+/// has no room for the alert (nothing is shown).
 #[inline]
 pub fn note_alert(alert_id: ResourceId<AlertMarker>) -> i16 {
     crate::main_thread::assert_main("dialogs::note_alert");
+    if !crate::mem::has_room(crate::mem::ROOM_DIALOG) {
+        return -1;
+    }
     unsafe { NoteAlert(alert_id.get(), modal_filter()) }
 }
 
 /// Shows a caution alert (warning icon).
 ///
 /// Use to warn the user about a potentially dangerous action.
-/// Returns the item number that was clicked (1-based).
+/// Returns the item number that was clicked (1-based), or -1 when the heap
+/// has no room for the alert (nothing is shown).
 #[inline]
 pub fn caution_alert(alert_id: ResourceId<AlertMarker>) -> i16 {
     crate::main_thread::assert_main("dialogs::caution_alert");
+    if !crate::mem::has_room(crate::mem::ROOM_DIALOG) {
+        return -1;
+    }
     unsafe { CautionAlert(alert_id.get(), modal_filter()) }
 }
 
 /// Shows a stop alert (error icon).
 ///
 /// Use to indicate a serious problem or error condition.
-/// Returns the item number that was clicked (1-based).
+/// Returns the item number that was clicked (1-based), or -1 when the heap
+/// has no room for the alert (nothing is shown).
 #[inline]
 pub fn stop_alert(alert_id: ResourceId<AlertMarker>) -> i16 {
     crate::main_thread::assert_main("dialogs::stop_alert");
+    if !crate::mem::has_room(crate::mem::ROOM_DIALOG) {
+        return -1;
+    }
     unsafe { StopAlert(alert_id.get(), modal_filter()) }
 }
 
@@ -282,6 +298,9 @@ pub fn stop_alert_typed<T: AlertItems>() -> Option<T> {
 #[inline]
 pub fn modal_dialog(dialog_id: ResourceId<DialogMarker>) -> i16 {
     crate::main_thread::assert_main("dialogs::modal_dialog");
+    if !crate::mem::has_room(crate::mem::ROOM_DIALOG) {
+        return 0;
+    }
     unsafe {
         let dialog = GetNewDialog(dialog_id.get(), ptr::null_mut(), -1isize as *mut _);
         if dialog.is_null() {
@@ -354,6 +373,9 @@ impl DialogBox {
     /// missing or there is no memory for it.
     pub fn from_resource(dialog_id: ResourceId<DialogMarker>) -> Option<Self> {
         crate::main_thread::assert_main("dialogs::DialogBox::from_resource");
+        if !crate::mem::has_room(crate::mem::ROOM_DIALOG) {
+            return None;
+        }
         let dialog = unsafe { GetNewDialog(dialog_id.get(), ptr::null_mut(), -1isize as *mut _) };
         if dialog.is_null() {
             None

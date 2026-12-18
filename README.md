@@ -205,7 +205,10 @@ Without std a program manages its memory itself (handles, `HVec`, `mem`; `#[mac_
 for `Vec` and `Box`), and uses the framework's `files` (create, read, write, seek, rename, delete,
 list, type and creator, Standard File), `resources::ResFile` (preferences files) and `serial`.
 Calls the oldest ROM lacks fall back at run time. A 128K leaves about 75 KB for the program's
-code and its heap together; keep `core::fmt` (`{:?}` above all) out of small programs.
+code and its heap together; keep `core::fmt` (`{:?}` above all) out of small programs. When the
+heap is full, the framework's windows, controls, TextEdit records and dialogs come back `None`
+(the ROM itself would crash), and with `panic_alert` a panic still shows its alert (3 KB is set
+aside for it at start).
 `mac-toolbox-core/examples/early_*.rs` test all of this; `tools/run-early.py` runs a program
 in Snow on these machines and reads its result file back (CLAUDE.md, "Old 68k systems").
 

@@ -334,6 +334,9 @@ pub const CONFIRM_ID: i16 = 20001;
 
 fn stock_alert(words: Words, id: i16) -> i16 {
     let mut item = 0;
+    if !mac_toolbox_core::mem::has_room(mac_toolbox_core::mem::ROOM_DIALOG) {
+        return item;
+    }
     with_words(words, |text| unsafe {
         sys::ParamText(text, NOTHING, NOTHING, NOTHING);
         #[cfg(all(feature = "std", not(target_os = "aux")))]

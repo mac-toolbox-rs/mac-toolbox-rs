@@ -50,7 +50,8 @@ pub fn has_wait_next_event() -> bool {
     }
 }
 
-/// `NewCWindow` where there is Color QuickDraw, `NewWindow` elsewhere.
+/// `NewCWindow` where there is Color QuickDraw, `NewWindow` elsewhere; null
+/// when the heap has no room for a window ([`crate::mem::has_room`]).
 ///
 /// # Safety
 ///
@@ -67,6 +68,9 @@ pub unsafe fn new_cwindow(
     go_away: sys::Boolean,
     ref_con: i32,
 ) -> sys::WindowPtr {
+    if !crate::mem::has_room(crate::mem::ROOM_WINDOW) {
+        return core::ptr::null_mut();
+    }
     if has_color_quickdraw() {
         sys::NewCWindow(storage, bounds, title, visible, proc_id, behind, go_away, ref_con)
     } else {
@@ -74,7 +78,8 @@ pub unsafe fn new_cwindow(
     }
 }
 
-/// `GetNewCWindow` where there is Color QuickDraw, `GetNewWindow` elsewhere.
+/// `GetNewCWindow` where there is Color QuickDraw, `GetNewWindow` elsewhere;
+/// null when the heap has no room for a window.
 ///
 /// # Safety
 ///
@@ -85,6 +90,9 @@ pub unsafe fn get_new_cwindow(
     storage: *mut core::ffi::c_void,
     behind: sys::WindowPtr,
 ) -> sys::WindowPtr {
+    if !crate::mem::has_room(crate::mem::ROOM_WINDOW) {
+        return core::ptr::null_mut();
+    }
     if has_color_quickdraw() {
         sys::GetNewCWindow(id, storage, behind)
     } else {
@@ -229,9 +237,32 @@ pub fn has_hfs() -> bool {
     }
 }
 
-/// `HGetState`; on the 64K ROM, which lacks it, the flags byte of the
-/// master pointer (24-bit Memory Manager: bit 7 locked, 6 purgeable, 5
-/// resource), which is what `HGetState` returns.
+/// True when `HGetState` and `HSetState` (A069, A06A) can be called: not on
+/// the 64K ROM, and not on a 128K ROM Mac (a 512Ke or a Plus) started from
+/// System 1 or 2, whose System file leaves those two entries of the trap
+/// table at `_Unimplemented` (seen in Snow: system error 12 at `HGetState`).
+/// Asked once per run; the answer is kept.
+#[cfg(target_arch = "m68k")]
+#[inline]
+fn has_handle_state() -> bool {
+    use core::sync::atomic::{AtomicU8, Ordering::Relaxed};
+    // 0: not asked yet, 1: there, 2: not there.
+    static HANDLE_STATE: AtomicU8 = AtomicU8::new(0);
+    match HANDLE_STATE.load(Relaxed) {
+        1 => true,
+        2 => false,
+        _ => {
+            let there = !is_64k_rom() && trap_available(0xA069) && trap_available(0xA06A);
+            HANDLE_STATE.store(if there { 1 } else { 2 }, Relaxed);
+            there
+        }
+    }
+}
+
+/// `HGetState`; where it is missing (the 64K ROM, and System 1 and 2 on a
+/// 128K ROM: see [`has_handle_state`]), the flags byte of the master
+/// pointer (24-bit Memory Manager: bit 7 locked, 6 purgeable, 5 resource),
+/// which is what `HGetState` returns.
 ///
 /// # Safety
 ///
@@ -239,14 +270,14 @@ pub fn has_hfs() -> bool {
 #[inline]
 pub unsafe fn h_get_state(h: sys::Handle) -> i8 {
     #[cfg(target_arch = "m68k")]
-    if is_64k_rom() {
+    if !has_handle_state() {
         return core::ptr::read_volatile(h as *const i8) & (0xE0u8 as i8);
     }
     sys::HGetState(h)
 }
 
-/// `HSetState`; on the 64K ROM it writes the flags byte of the master
-/// pointer (see [`h_get_state`]).
+/// `HSetState`; where it is missing (see [`h_get_state`]) it writes the
+/// flags byte of the master pointer.
 ///
 /// # Safety
 ///
@@ -254,7 +285,7 @@ pub unsafe fn h_get_state(h: sys::Handle) -> i8 {
 #[inline]
 pub unsafe fn h_set_state(h: sys::Handle, state: i8) {
     #[cfg(target_arch = "m68k")]
-    if is_64k_rom() {
+    if !has_handle_state() {
         let flags = h as *mut u8;
         let kept = core::ptr::read_volatile(flags) & 0x1F;
         core::ptr::write_volatile(flags, kept | (state as u8 & 0xE0));

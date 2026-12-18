@@ -29,13 +29,14 @@ const ALERT_POSITION_MAIN_SCREEN: u16 = 0x300A;
 /// Generate ALRT binary data for the panic handler.
 fn generate_panic_alrt_binary() -> Vec<u8> {
     let mut data = Vec::with_capacity(14);
-    // Alert dimensions: 360px wide, 130px tall
-    // Position at 0,0 - we'll use auto-positioning via extended ALRT format.
-    // The extended format adds 2 bytes for positioning code after the standard 12 bytes.
-    data.extend_from_slice(&0i16.to_be_bytes()); // top
-    data.extend_from_slice(&0i16.to_be_bytes()); // left
-    data.extend_from_slice(&130i16.to_be_bytes()); // bottom (height)
-    data.extend_from_slice(&360i16.to_be_bytes()); // right (width)
+    // Alert dimensions: 360px wide, 130px tall, placed on a 512 x 342
+    // screen: centred, a third of the way down, below the menu bar. Before
+    // System 7 that rectangle is where the alert is drawn (the position word
+    // after it is System 7's, which then centres it on the main screen).
+    data.extend_from_slice(&60i16.to_be_bytes()); // top
+    data.extend_from_slice(&76i16.to_be_bytes()); // left
+    data.extend_from_slice(&190i16.to_be_bytes()); // bottom
+    data.extend_from_slice(&436i16.to_be_bytes()); // right
     data.extend_from_slice(&PANIC_ALERT_ID.to_be_bytes()); // DITL ID
     data.extend_from_slice(&0x5555u16.to_be_bytes()); // Stages: beep + bold button 1
     // Extended ALRT: positioning code (System 7+)
@@ -536,6 +537,7 @@ fn mac_main_impl(attr: TokenStream, input: TokenStream, facade: Option<&proc_mac
         #[no_mangle]
         pub extern "C" fn main() -> ! {
             ::mac_toolbox_core::processes::enter();
+            ::mac_toolbox_core::__at_start();
             #main_call
             ::mac_toolbox_core::processes::exit_to_shell()
         }

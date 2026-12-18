@@ -66,6 +66,42 @@ pub fn max_mem(grow: Option<&mut usize>) -> usize {
     result as usize
 }
 
+/// Bytes kept free for a window (`NewWindow`, `GetNewWindow`): its record,
+/// regions and title, with a margin. See [`has_room`].
+pub const ROOM_WINDOW: usize = 1024;
+/// Bytes kept free for a control (`NewControl`, `GetNewControl`).
+pub const ROOM_CONTROL: usize = 512;
+/// Bytes kept free for a TextEdit record (`TENew`, `TEStyleNew`).
+pub const ROOM_TEXT_EDIT: usize = 768;
+/// Bytes kept free for a dialog or an alert (`GetNewDialog`, `Alert`): the
+/// dialog record, its item list and the TextEdit record of its texts.
+pub const ROOM_DIALOG: usize = 2048;
+
+/// True when a block of `bytes` can be had now (the Memory Manager compacts
+/// and purges the heap to find it, as it would for the real request): a
+/// trial `NewHandle` that is given back at once.
+///
+/// The Toolbox's own constructors (`NewWindow`, `NewControl`, `TENew`,
+/// `GetNewDialog`, the alerts) do not check their allocations: on the 64K
+/// ROM of the Macintosh 128K and 512K, and on later ROMs for some of them, a
+/// full heap is a system error rather than a nil result. The framework's
+/// constructors ask this first, with the `ROOM_*` sizes above, and give
+/// `None` (or their documented failure value) when the answer is no.
+#[inline]
+pub fn has_room(bytes: usize) -> bool {
+    crate::main_thread::assert_main("mem::has_room");
+    let bytes = bytes.min(mac_toolbox_sys::Size::MAX as usize) as mac_toolbox_sys::Size;
+    unsafe {
+        let trial = mac_toolbox_sys::NewHandle(bytes);
+        if trial.is_null() {
+            false
+        } else {
+            mac_toolbox_sys::DisposeHandle(trial);
+            true
+        }
+    }
+}
+
 /// Purge the application heap: every unlocked purgeable block is released
 /// (`PurgeMem`), until `needed` contiguous bytes are free (`usize::MAX` for
 /// all). A pinned block (`handle::Pinned`) or a lent one is locked and

@@ -70,6 +70,14 @@ impl File {
     }
 
     /// Opens the resource fork of the file as plain bytes (`OpenRF`).
+    ///
+    /// On an HFS volume the File Manager itself writes into bytes 16 to 127
+    /// of a resource fork when the fork is closed (the part of a resource
+    /// file's header kept for the system; seen in Snow: a copy of the
+    /// file's directory entry at bytes 48 to 125). Bytes written there come
+    /// back changed after a close; MFS leaves them alone. Keep plain data
+    /// out of the first 128 bytes, or store it as resources with
+    /// `resources::ResFile`.
     #[inline]
     pub fn open_resource_fork(name: &pstr, vol: i16) -> OsResult<File> {
         crate::main_thread::assert_main("files::File::open_resource_fork");

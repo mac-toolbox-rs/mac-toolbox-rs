@@ -829,10 +829,13 @@ impl<'a, T> HVecRefMut<'a, T> {
     pub fn try_push(&mut self, value: T) -> Result<(), HandleError> {
         let len = self.vec.len.get();
         if len >= self.vec.capacity() {
-            // Unlock, grow, re-lock, update our pointer
+            // Unlock, grow, re-lock, update our pointer. Re-lock even when
+            // the grow fails: the guard keeps using `self.ptr`, and the block
+            // may have moved while it was unlocked.
             self.vec.raw.unlock();
-            self.vec.grow()?;
+            let grown = self.vec.grow();
             self.ptr = self.vec.raw.lock() as *mut T;
+            grown?;
         }
 
         unsafe {
@@ -876,10 +879,11 @@ impl<'a, T> HVecRefMut<'a, T> {
         }
 
         // Unlock, reserve, re-lock, update our pointer
+        // Re-lock (and refresh the pointer) whether or not the reserve worked.
         self.vec.raw.unlock();
-        self.vec.reserve(additional)?;
+        let reserved = self.vec.reserve(additional);
         self.ptr = self.vec.raw.lock() as *mut T;
-        Ok(())
+        reserved
     }
 
     /// Pop an element from the vector.

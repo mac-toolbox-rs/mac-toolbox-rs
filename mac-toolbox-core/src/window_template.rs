@@ -42,6 +42,9 @@ pub trait WindowTemplate: Sized + Copy {
     #[inline]
     fn create_bw(self) -> Option<OwnedBWWindow> {
         crate::main_thread::assert_main("windows::WindowTemplate::create_bw");
+        if !crate::mem::has_room(crate::mem::ROOM_WINDOW) {
+            return None;
+        }
         let ptr = unsafe {
             sys::GetNewWindow(self.resource_id(), ptr::null_mut(), -1i32 as sys::WindowRef)
         };

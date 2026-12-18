@@ -21,6 +21,45 @@ use mac_toolbox_sys::{
 /// Reserved resource ID for the panic alert.
 pub const PANIC_ALERT_ID: i16 = 32100;
 
+/// Bytes set aside at start for the alert: the managers' second start, the
+/// dialog record, its items and their TextEdit record (an estimate with a
+/// margin; in Snow the alert showed with the heap otherwise full on the
+/// 128K, 512K, 512Ke and Plus).
+const RESERVE_SIZE: i32 = 3 * 1024;
+
+/// The block set aside by [`reserve_memory`] (null: none). Nonrelocatable,
+/// made first thing, so it sits at the bottom of the heap out of the way.
+static mut RESERVE: mac_toolbox_sys::Ptr = core::ptr::null_mut();
+
+/// Sets aside the memory the panic alert needs, so that a panic when the
+/// heap is full (the usual way a program on a Macintosh 128K or 512K runs
+/// out) still shows the alert: [`show_panic_alert_with_message`] frees it
+/// first. `#[mac_main]` calls it before `main` (feature `panic_alert`).
+#[inline]
+pub fn reserve_memory() {
+    // Safety: the main thread, at start, before anything else runs.
+    unsafe {
+        if (*core::ptr::addr_of!(RESERVE)).is_null() {
+            *core::ptr::addr_of_mut!(RESERVE) = mac_toolbox_sys::NewPtr(RESERVE_SIZE);
+        }
+    }
+}
+
+/// Gives the reserve back to the heap, and what can be purged with it.
+#[inline]
+fn release_reserve() {
+    // Safety: the main thread; the handle is ours and used nowhere else.
+    unsafe {
+        let reserve = *core::ptr::addr_of!(RESERVE);
+        if !reserve.is_null() {
+            *core::ptr::addr_of_mut!(RESERVE) = core::ptr::null_mut();
+            mac_toolbox_sys::DisposePtr(reserve);
+        }
+        mac_toolbox_sys::PurgeMem(0x7FFF_FFFF);
+        mac_toolbox_sys::CompactMem(0x7FFF_FFFF);
+    }
+}
+
 /// Display a panic alert with just the line number, then exit.
 ///
 /// This is a simpler version that avoids dereferencing the file string pointer,
@@ -35,6 +74,7 @@ pub const PANIC_ALERT_ID: i16 = 32100;
 /// This function never returns - it displays the alert and then exits.
 pub fn show_panic_alert_with_line(line: u32) -> ! {
     crate::main_thread::assert_main("panic::show_panic_alert_with_line");
+    release_reserve();
     // Use static mutable buffers for Pascal strings
     // Pre-initialize with "panic at line " prefix (14 bytes)
     static mut PSTR_BUF: [u8; 256] = [0; 256];
@@ -290,6 +330,7 @@ pub fn show_panic_alert_with_message(
 ) -> ! {
     crate::main_thread::assert_main("panic::show_panic_alert_with_message");
     static EMPTY: [u8; 1] = [0];
+    release_reserve();
 
     unsafe {
         // Initialize Toolbox managers needed for alerts
@@ -363,13 +404,15 @@ pub use mac_toolbox_base::panic_alert::install_alert_hook;
 // the data). The bytes are those `#[mac_main]` writes without std. Their
 // presence is what makes mac-toolbox-base's panic hook show the alert.
 
-// ALRT 32100: 360 by 130 at 0,0, DITL 32100, stages 0x5555 (beep, bold
-// button 1), then the System 7 position word (alertPositionMainScreen).
+// ALRT 32100: 360 by 130 at (60, 76) to (190, 436) (below the menu bar of
+// a 512 by 342 screen, where it is drawn before System 7), DITL 32100,
+// stages 0x5555 (beep, bold button 1), then the System 7 position word
+// (alertPositionMainScreen).
 #[cfg(all(feature = "std", any(target_arch = "m68k", target_arch = "powerpc")))]
 #[used]
 #[link_section = ".mac_rsrc"]
 static PANIC_ALRT: [u8; 34] = *b"MacRsrc\x02ALRT\x7d\x64\x00\x00\x00\x00\x00\x0e\
-\x00\x00\x00\x00\x00\x82\x01\x68\x7d\x64\x55\x55\x30\x0a";
+\x00\x3c\x00\x4c\x00\xbe\x01\xb4\x7d\x64\x55\x55\x30\x0a";
 
 // DITL 32100: an OK button (95,150 to 115,210) and a disabled static text
 // "^0" (10,72 to 80,350), which `ParamText` fills with the message.

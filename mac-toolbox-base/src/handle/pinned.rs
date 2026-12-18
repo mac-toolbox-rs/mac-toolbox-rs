@@ -131,7 +131,7 @@ impl<T: ?Sized + Send + 'static> Pinned<T> {
         // and made purgeable again only as it was before `pin`; the size
         // shrinks back if `pin` grew it (shrinking never fails).
         unsafe {
-            sys::HSetState(h, this.state);
+            crate::compat::h_set_state(h, this.state);
             if sys::GetHandleSize(h).max(0) as usize != this.size {
                 sys::SetHandleSize(h, this.size as sys::Size);
             }
@@ -291,7 +291,7 @@ fn pin_block(raw: RawHandle) -> Result<(NonNull<*mut u8>, i8, usize, *mut u8), (
     // Safety: the main thread; `raw` is a valid, loaded handle that we own.
     unsafe {
         let h = raw.as_raw();
-        let state = sys::HGetState(h);
+        let state = crate::compat::h_get_state(h);
         let size = sys::GetHandleSize(h).max(0) as usize;
         if size < LINK {
             sys::SetHandleSize(h, LINK as sys::Size);
@@ -301,7 +301,7 @@ fn pin_block(raw: RawHandle) -> Result<(NonNull<*mut u8>, i8, usize, *mut u8), (
         }
         sys::HNoPurge(h);
         if state as u8 & 0x80 == 0 && sys::HandleZone(h) == sys::ApplicationZone() {
-            sys::MoveHHi(h);
+            crate::compat::move_hhi(h);
         }
         sys::HLock(h);
         // The exit hooks' runner reclaims what came back before the program

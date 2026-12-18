@@ -154,40 +154,97 @@ impl<T> Handle<T> {
         self.raw.is_purged()
     }
 
+    /// Locks the handle (moved high first when `high`) and returns its data,
+    /// or `None`, with the handle left as it was, when it has been purged.
+    #[inline]
+    fn locked_ptr(&self, high: bool) -> Option<*mut T> {
+        if self.raw.is_purged() {
+            return None;
+        }
+        let ptr = if high { self.raw.lock_high() } else { self.raw.lock() };
+        if ptr.is_null() {
+            self.raw.unlock();
+            return None;
+        }
+        Some(ptr as *mut T)
+    }
+
+    /// [`locked_ptr`](Self::locked_ptr), panicking on a purged handle: a
+    /// purged handle has no contents, and its master pointer is nil.
+    #[inline]
+    #[track_caller]
+    fn locked_ptr_or_panic(&self, high: bool) -> *mut T {
+        match self.locked_ptr(high) {
+            Some(ptr) => ptr,
+            None => panic!("Handle: the handle was purged"),
+        }
+    }
+
     /// Lock the handle and return an immutable reference to its contents.
     ///
     /// The handle is automatically unlocked when the guard is dropped.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the handle has been purged (see
+    /// [`make_purgeable`](Self::make_purgeable)); [`try_lock`](Self::try_lock)
+    /// returns `None` instead.
     #[inline]
+    #[track_caller]
     pub fn lock(&self) -> HandleRef<'_, T> {
-        let ptr = self.raw.lock();
         HandleRef {
             handle: self,
-            ptr: ptr as *const T,
+            ptr: self.locked_ptr_or_panic(false),
         }
+    }
+
+    /// [`lock`](Self::lock), or `None` if the handle has been purged.
+    #[inline]
+    pub fn try_lock(&self) -> Option<HandleRef<'_, T>> {
+        Some(HandleRef {
+            handle: self,
+            ptr: self.locked_ptr(false)?,
+        })
     }
 
     /// Lock the handle and return a mutable reference to its contents.
     ///
     /// The handle is automatically unlocked when the guard is dropped.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the handle has been purged;
+    /// [`try_lock_mut`](Self::try_lock_mut) returns `None` instead.
     #[inline]
+    #[track_caller]
     pub fn lock_mut(&self) -> HandleRefMut<'_, T> {
-        let ptr = self.raw.lock();
         HandleRefMut {
             handle: self,
-            ptr: ptr as *mut T,
+            ptr: self.locked_ptr_or_panic(false),
         }
+    }
+
+    /// [`lock_mut`](Self::lock_mut), or `None` if the handle has been purged.
+    #[inline]
+    pub fn try_lock_mut(&self) -> Option<HandleRefMut<'_, T>> {
+        Some(HandleRefMut {
+            handle: self,
+            ptr: self.locked_ptr(false)?,
+        })
     }
 
     /// Move the handle high in the heap, then lock it for immutable access.
     ///
     /// This is useful for reducing heap fragmentation. The handle is
     /// moved to the top of the heap before being locked.
+    ///
+    /// Panics if the handle has been purged, like [`lock`](Self::lock).
     #[inline]
+    #[track_caller]
     pub fn lock_high(&self) -> HandleRef<'_, T> {
-        let ptr = self.raw.lock_high();
         HandleRef {
             handle: self,
-            ptr: ptr as *const T,
+            ptr: self.locked_ptr_or_panic(true),
         }
     }
 
@@ -195,12 +252,14 @@ impl<T> Handle<T> {
     ///
     /// This is useful for reducing heap fragmentation. The handle is
     /// moved to the top of the heap before being locked.
+    ///
+    /// Panics if the handle has been purged, like [`lock`](Self::lock).
     #[inline]
+    #[track_caller]
     pub fn lock_high_mut(&self) -> HandleRefMut<'_, T> {
-        let ptr = self.raw.lock_high();
         HandleRefMut {
             handle: self,
-            ptr: ptr as *mut T,
+            ptr: self.locked_ptr_or_panic(true),
         }
     }
 
@@ -213,7 +272,10 @@ impl<T> Handle<T> {
     /// Mark the handle as purgeable.
     ///
     /// Purgeable handles may be freed by the Memory Manager under pressure.
-    /// Check `is_purged()` before accessing after making purgeable.
+    /// After that the contents are gone: [`lock`](Self::lock),
+    /// [`with`](Self::with) and the other accessors panic, and
+    /// [`try_lock`](Self::try_lock), [`try_with`](Self::try_with) and
+    /// [`try_with_mut`](Self::try_with_mut) return `None`.
     #[inline]
     pub fn make_purgeable(&self) {
         self.raw.make_purgeable();
@@ -228,9 +290,14 @@ impl<T> Handle<T> {
     /// Take the value out of the handle, consuming it.
     ///
     /// Locks the handle, reads the value, and disposes the handle.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the handle has been purged.
     #[inline]
+    #[track_caller]
     pub fn into_inner(self) -> T {
-        let ptr = self.raw.lock();
+        let ptr = self.locked_ptr_or_panic(false);
         let value = unsafe { ptr::read(ptr as *const T) };
         // Don't run our Drop - we've already read the value
         let raw_ptr = self.raw.as_raw();
@@ -251,13 +318,28 @@ impl<T> Handle<T> {
     /// let h = Handle::new(42u32)?;
     /// let doubled = h.with(|val| *val * 2);
     /// ```
+    ///
+    /// Panics if the handle has been purged; [`try_with`](Self::try_with)
+    /// returns `None` instead.
     #[inline]
+    #[track_caller]
     pub fn with<F, R>(&self, f: F) -> R
     where
         F: FnOnce(&T) -> R,
     {
         let guard = self.lock();
         f(&*guard)
+    }
+
+    /// [`with`](Self::with), or `None` (without calling `f`) if the handle
+    /// has been purged.
+    #[inline]
+    pub fn try_with<F, R>(&self, f: F) -> Option<R>
+    where
+        F: FnOnce(&T) -> R,
+    {
+        let guard = self.try_lock()?;
+        Some(f(&*guard))
     }
 
     /// Apply a mutating function to the locked contents.
@@ -268,13 +350,28 @@ impl<T> Handle<T> {
     /// let h = Handle::new(42u32)?;
     /// h.with_mut(|val| *val *= 2);
     /// ```
+    ///
+    /// Panics if the handle has been purged;
+    /// [`try_with_mut`](Self::try_with_mut) returns `None` instead.
     #[inline]
+    #[track_caller]
     pub fn with_mut<F, R>(&self, f: F) -> R
     where
         F: FnOnce(&mut T) -> R,
     {
         let mut guard = self.lock_mut();
         f(&mut *guard)
+    }
+
+    /// [`with_mut`](Self::with_mut), or `None` (without calling `f`) if the
+    /// handle has been purged.
+    #[inline]
+    pub fn try_with_mut<F, R>(&self, f: F) -> Option<R>
+    where
+        F: FnOnce(&mut T) -> R,
+    {
+        let mut guard = self.try_lock_mut()?;
+        Some(f(&mut *guard))
     }
 
     /// Replace the contents, returning the old value.
@@ -287,6 +384,7 @@ impl<T> Handle<T> {
     /// assert_eq!(old, 42);
     /// ```
     #[inline]
+    #[track_caller]
     pub fn replace(&self, value: T) -> T {
         let mut guard = self.lock_mut();
         mem::replace(&mut *guard, value)
@@ -312,12 +410,15 @@ impl<T> Handle<T> {
     /// Swap the contents of two handles.
     ///
     /// Both handles are locked during the swap.
+    ///
+    /// Panics if either handle has been purged.
     #[inline]
+    #[track_caller]
     pub fn swap(&self, other: &Handle<T>) {
         let guard1 = self.lock_mut();
-        let ptr2 = other.raw.lock();
+        let ptr2 = other.locked_ptr_or_panic(false);
         unsafe {
-            ptr::swap(guard1.ptr, ptr2 as *mut T);
+            ptr::swap(guard1.ptr, ptr2);
         }
         other.raw.unlock();
         // guard1 drops here, unlocking self

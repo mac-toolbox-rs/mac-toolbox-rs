@@ -339,6 +339,9 @@ impl OwnedBWWindow {
         go_away: bool,
     ) -> Option<Self> {
         crate::main_thread::assert_main("windows::OwnedBWWindow::try_new");
+        if !crate::mem::has_room(crate::mem::ROOM_WINDOW) {
+            return None;
+        }
         let window_ref = unsafe {
             sys::NewWindow(
                 ptr::null_mut(),

@@ -222,5 +222,15 @@ pub mod prelude;
 #[cfg(feature = "panic_alert")]
 pub mod panic;
 
+/// Called by `#[mac_main]`'s entry point before the program's `main`: with
+/// the feature `panic_alert`, sets aside the memory the panic alert needs
+/// ([`panic::reserve_memory`]); without it, nothing (no code).
+#[doc(hidden)]
+#[inline(always)]
+pub fn __at_start() {
+    #[cfg(feature = "panic_alert")]
+    panic::reserve_memory();
+}
+
 // The serial ports (mac-toolbox-base's)
 pub use mac_toolbox_base::serial;

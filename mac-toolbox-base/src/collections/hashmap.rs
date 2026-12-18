@@ -376,50 +376,48 @@ where
     }
 
     /// Rehash the map to a larger capacity.
+    ///
+    /// Allocates the larger bucket array as a second handle and moves every
+    /// entry across, so no entry is lost however many there are, and the
+    /// stack holds no copy of the entries. If the new handle cannot be
+    /// allocated the map is left exactly as it was and `Err` is returned.
     fn rehash(&mut self) -> Result<(), HandleError> {
         let old_capacity = self.capacity.get();
-        let new_capacity = old_capacity * 2;
-        let new_size = new_capacity * mem::size_of::<Bucket<K, V>>();
+        let new_capacity = old_capacity
+            .checked_mul(2)
+            .ok_or(HandleError::OutOfMemory)?;
+        let new_size = new_capacity
+            .checked_mul(mem::size_of::<Bucket<K, V>>())
+            .ok_or(HandleError::OutOfMemory)?;
+        let new_raw = RawHandle::try_new(new_size)?;
 
-        // Collect existing entries
-        let ptr = self.raw.lock() as *const Bucket<K, V>;
-        let mut entries = [(None, None); 256]; // Temporary buffer
-        let mut entry_count = 0;
-
-        for i in 0..old_capacity {
-            let bucket = unsafe { &*ptr.add(i) };
-            if let Bucket::Occupied { key, value } = bucket {
-                if entry_count < entries.len() {
-                    entries[entry_count] = (Some(*key), Some(*value));
-                    entry_count += 1;
-                }
-            }
-        }
-        self.raw.unlock();
-
-        // Resize the handle
-        self.raw.resize(new_size)?;
-        self.capacity.set(new_capacity);
-
-        // Reinitialize all buckets to Empty
-        let ptr = self.raw.lock() as *mut Bucket<K, V>;
+        // Both blocks are locked while entries are copied: nothing here
+        // allocates, so neither can move, but locking keeps that true.
+        let src = self.raw.lock() as *const Bucket<K, V>;
+        let dst = new_raw.lock() as *mut Bucket<K, V>;
         for i in 0..new_capacity {
-            unsafe {
-                ptr::write(ptr.add(i), Bucket::Empty);
+            unsafe { ptr::write(dst.add(i), Bucket::Empty) };
+        }
+        let mask = new_capacity - 1;
+        let mut count = 0;
+        for i in 0..old_capacity {
+            if let Bucket::Occupied { key, value } = unsafe { ptr::read(src.add(i)) } {
+                let mut index = key.hhash() as usize & mask;
+                // The new array is at most half full, so an empty bucket is found.
+                while let Bucket::Occupied { .. } = unsafe { &*dst.add(index) } {
+                    index = (index + 1) & mask;
+                }
+                unsafe { ptr::write(dst.add(index), Bucket::Occupied { key, value }) };
+                count += 1;
             }
         }
+        new_raw.unlock();
         self.raw.unlock();
 
-        // Reset length (will be incremented by inserts)
-        self.len.set(0);
-
-        // Reinsert all entries
-        for i in 0..entry_count {
-            if let (Some(key), Some(value)) = entries[i] {
-                self.try_insert(key, value)?;
-            }
-        }
-
+        // The old bucket array is disposed when `_old` drops.
+        let _old = mem::replace(&mut self.raw, new_raw);
+        self.capacity.set(new_capacity);
+        self.len.set(count);
         Ok(())
     }
 

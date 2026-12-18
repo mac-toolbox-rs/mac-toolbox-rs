@@ -44,6 +44,8 @@ MACHINES = {
     "128k-2.0": ("128k", "2.0"),
     "512k-1.1": ("512k", "1.1"),
     "512k-2.0": ("512k", "2.0"),
+    "512ke-1.1": ("512ke", "1.1"),
+    "512ke-2.0": ("512ke", "2.0"),
     "512ke-3.2": ("512ke", "3.2"),
     "plus1mb-3.0": ("plus1mb", "3.0"),
 }
@@ -82,6 +84,7 @@ def run_one(label, program, machine, k):
 
 
 def main():
+    global APPS, OUT
     parser = argparse.ArgumentParser()
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--programs", default=",".join(PROGRAMS))
@@ -90,7 +93,6 @@ def main():
     parser.add_argument("--out", type=Path, default=OUT)
     parser.add_argument("--jobs", type=int, default=2)
     args = parser.parse_args()
-    global APPS, OUT
     APPS, OUT = args.apps.resolve(), args.out.resolve()
     jobs = [(None, p, m, k) for p in args.programs.split(",") for m in args.machines.split(",")
             for k in range(1, args.runs + 1)]

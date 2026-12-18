@@ -23,6 +23,7 @@ The on-disk layout is the one of Inside Macintosh volume II ("File Manager",
 "Data Organization on Volumes") and volume IV for the boot blocks.
 """
 import argparse
+import os
 import struct
 import sys
 import time
@@ -110,13 +111,29 @@ class File:
         return bytes(head) + pad(self.data) + pad(self.rsrc)
 
 
+def _macdisk():
+    """The MOOF floppy reader: `macdisk.py` of toolchain-macos9's std tests (only read),
+    found as tools/lib/macdisk_ref.py (a copy), MACDISK_PY, or in the sibling project
+    (CLASSIC_MAC_PROJECTS, else this repository's parent folder)."""
+    import importlib.util
+    here = Path(__file__).resolve().parent
+    projects = Path(os.environ.get("CLASSIC_MAC_PROJECTS", here.parent.parent))
+    for candidate in (here / "lib" / "macdisk_ref.py", os.environ.get("MACDISK_PY"),
+                      projects / "toolchain-macos9/test-programs/rust-std/macdisk.py"):
+        if candidate and Path(candidate).is_file():
+            sys.dont_write_bytecode = True      # never write a cache next to the source
+            spec = importlib.util.spec_from_file_location("macdisk_ref", candidate)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            return module
+    raise SystemExit("mfs.py: reading a MOOF image needs macdisk.py (set MACDISK_PY)")
+
+
 def load_image(path):
     """The logical sectors of an image file as one bytes object, and the format it was in."""
     blob = Path(path).read_bytes()
     if blob[:4] == b"MOOF":
-        sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
-        import macdisk_ref
-        sectors = macdisk_ref.floppy_sectors(blob)
+        sectors = _macdisk().floppy_sectors(blob)
         bad = [i for i, s in enumerate(sectors) if s is None]
         if bad:
             print(f"mfs.py: warning: {len(bad)} unreadable sectors in {path} (first {bad[0]}), read as zeros",

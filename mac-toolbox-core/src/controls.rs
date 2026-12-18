@@ -750,6 +750,9 @@ mod create_impls {
             proc_id: i16,
         ) -> Option<ControlHandle> {
             crate::main_thread::assert_main("controls::ControlHandle::create");
+            if !crate::mem::has_room(crate::mem::ROOM_CONTROL) {
+                return None;
+            }
             let handle = unsafe {
                 sys::NewControl(window.as_ptr(), &bounds.0, title.as_ptr(), visible as u8, value, min, max, proc_id, 0)
             };

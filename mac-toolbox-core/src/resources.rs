@@ -410,14 +410,54 @@ mod res_file_impls {
 
     /// A resource file the program opened (`OpenResFile`), to read and
     /// write resources in: a preferences file, a document's resource fork.
-    /// Every call works on the Macintosh 128K's 64K ROM and MFS too. The
-    /// file is written out and closed when dropped (`CloseResFile`, which
-    /// updates it); the application's own file is never closed this way.
+    /// Every call works on the Macintosh 128K's 64K ROM and MFS too.
+    ///
+    /// The file is written out and closed (`CloseResFile`, which updates it)
+    /// when the last `ResFile` that opened it is dropped or closed: opening a
+    /// file that is already open as a `ResFile` gives a second `ResFile` for
+    /// the same file, and the file stays open until both are gone. A file
+    /// that was open before, and not through `ResFile` (the application's
+    /// own file, the System file), is only updated (`UpdateResFile`), never
+    /// closed, so the running program's code stays loaded.
     /// Main thread only.
     #[derive(Debug)]
     pub struct ResFile {
         ref_num: i16,
+        /// Whether this is one of the holders counted in `OPENED` (a file
+        /// that `ResFile::open` opened); false for a file open before.
+        counted: bool,
         _main_only: crate::main_thread::MainThreadOnly,
+    }
+
+    /// The most resource files open through `ResFile` at once.
+    const MAX_OPEN: usize = 16;
+
+    /// The files `ResFile::open` opened: (reference number, number of
+    /// `ResFile`s holding it); 0 holders is a free slot. Main thread only.
+    static mut OPENED: [(i16, u16); MAX_OPEN] = [(0, 0); MAX_OPEN];
+
+    /// `OPENED`, on the main thread (every caller asserts it).
+    #[inline]
+    fn opened() -> &'static mut [(i16, u16); MAX_OPEN] {
+        // Safety: only ever reached on the main thread, one call at a time,
+        // and no reference outlives the caller.
+        unsafe { &mut *core::ptr::addr_of_mut!(OPENED) }
+    }
+
+    /// How many resource files are open (the maps chained from
+    /// low-memory `TopMapHndl`; next map at offset 16 of a map).
+    #[inline]
+    fn open_map_count() -> usize {
+        let mut count = 0;
+        unsafe {
+            let mut map = sys::LMGetTopMapHndl();
+            // Bounded: a damaged chain must not hang the program.
+            while !map.is_null() && !(*map).is_null() && count < 256 {
+                count += 1;
+                map = core::ptr::read_unaligned((*map).add(16) as *const sys::Handle);
+            }
+        }
+        count
     }
 
     /// The Resource Manager's error as a result.
@@ -441,16 +481,64 @@ mod res_file_impls {
 
         /// Opens the resource fork of `name` on the default volume
         /// (`OpenResFile`) and makes it the current resource file, the
-        /// first that `Resource::get` looks in.
+        /// first that `Resource::get` looks in. A file that is already open
+        /// is not opened again: see [`ResFile`] for when it is closed.
+        /// `tmfoErr` (-42) when [`ResFile`]s already hold 16 files.
         #[inline]
         pub fn open(name: &pstr) -> OsResult<ResFile> {
             crate::main_thread::assert_main("resources::ResFile::open");
+            let before = open_map_count();
             let ref_num = unsafe { sys::OpenResFile(name.as_ptr()) };
             if ref_num == -1 {
                 let err = unsafe { sys::ResError() };
                 return Err(OsError(if err == 0 { -1 } else { err }));
             }
-            Ok(ResFile { ref_num, _main_only: crate::main_thread::MainThreadOnly })
+            let table = opened();
+            let counted = if open_map_count() > before {
+                // Newly opened: ours to close.
+                match table.iter_mut().find(|slot| slot.1 == 0) {
+                    Some(slot) => *slot = (ref_num, 1),
+                    None => {
+                        unsafe { sys::CloseResFile(ref_num) };
+                        return Err(OsError(-42));
+                    }
+                }
+                true
+            } else if let Some(slot) = table.iter_mut().find(|slot| slot.1 != 0 && slot.0 == ref_num) {
+                // Open through another `ResFile`: one more holder.
+                slot.1 += 1;
+                true
+            } else {
+                // Open before, not by us (the application, the System).
+                false
+            };
+            // `OpenResFile` makes only a file it opens current.
+            unsafe { sys::UseResFile(ref_num) };
+            Ok(ResFile { ref_num, counted, _main_only: crate::main_thread::MainThreadOnly })
+        }
+
+        /// Gives up this holder of the file: `CloseResFile` when it was the
+        /// last one, else `UpdateResFile`; then the Resource Manager's error.
+        #[inline]
+        fn release(&self) -> OsResult<()> {
+            let last = self.counted && {
+                let table = opened();
+                match table.iter_mut().find(|slot| slot.1 != 0 && slot.0 == self.ref_num) {
+                    Some(slot) => {
+                        slot.1 -= 1;
+                        slot.1 == 0
+                    }
+                    None => false,
+                }
+            };
+            unsafe {
+                if last {
+                    sys::CloseResFile(self.ref_num);
+                } else {
+                    sys::UpdateResFile(self.ref_num);
+                }
+            }
+            res_result()
         }
 
         /// The Resource Manager's reference number of the file.
@@ -480,6 +568,12 @@ mod res_file_impls {
             crate::main_thread::assert_main("resources::ResFile::add");
             let handle = RawHandle::try_from_bytes(data).map_err(|_| OsError(-108))?;
             self.using(|| unsafe {
+                // `UseResFile` fails quietly on a file that is not open:
+                // then nothing goes into whatever file is current.
+                if sys::CurResFile() != self.ref_num {
+                    sys::DisposeHandle(handle.into_raw());
+                    return Err(OsError(-193));
+                }
                 // Replace: the old one goes first.
                 let old = if crate::compat::is_64k_rom() {
                     let h = sys::GetResource(res_type.0, id);
@@ -508,7 +602,12 @@ mod res_file_impls {
         #[inline]
         pub fn with_resource<R>(&self, res_type: ResType, id: i16, f: impl FnOnce(&[u8]) -> R) -> Option<R> {
             crate::main_thread::assert_main("resources::ResFile::with_resource");
-            self.using(|| Resource::get_in_current_file(res_type, id).map(|r| r.with_data(f)))
+            self.using(|| {
+                if unsafe { sys::CurResFile() } != self.ref_num {
+                    return None;
+                }
+                Resource::get_in_current_file(res_type, id).map(|r| r.with_data(f))
+            })
         }
 
         /// Writes the file's changed resources and map to the disk
@@ -519,19 +618,20 @@ mod res_file_impls {
             res_result()
         }
 
-        /// Writes and closes the file (`CloseResFile`), with its error.
+        /// Writes and closes the file (`CloseResFile`), with its error; only
+        /// writes it (`UpdateResFile`) while another `ResFile` holds it, or
+        /// when it was open before (see [`ResFile`]).
         #[inline]
         pub fn close(self) -> OsResult<()> {
             let this = core::mem::ManuallyDrop::new(self);
-            unsafe { sys::CloseResFile(this.ref_num) };
-            res_result()
+            this.release()
         }
     }
 
     impl Drop for ResFile {
         #[inline]
         fn drop(&mut self) {
-            unsafe { sys::CloseResFile(self.ref_num) };
+            let _ = self.release();
         }
     }
 }
