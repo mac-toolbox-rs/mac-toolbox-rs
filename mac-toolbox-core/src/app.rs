@@ -925,7 +925,7 @@ impl EventContext {
         max: i16,
         proc_id: i16,
     ) -> Option<crate::controls::ControlHandle> {
-        if !crate::mem::has_room(crate::mem::ROOM_CONTROL) {
+        if !crate::mem::has_room_for_control(proc_id, title.len()) {
             return None;
         }
         let handle = unsafe {
@@ -1109,7 +1109,7 @@ impl EventContext {
         // popupTitleNoStyle (0x8000) means use plain text for title
         let ref_con: i32 = ((menu_id as i32) << 16) | 0x8000; // menu ID in high word, noStyle flag
 
-        if !crate::mem::has_room(crate::mem::ROOM_CONTROL) {
+        if !crate::mem::has_room_for_control(crate::controls::proc_id::POPUP_MENU, title.len()) {
             return None;
         }
         let handle = unsafe {
@@ -1168,7 +1168,7 @@ impl EventContext {
         resource_id: mac_toolbox_rsrc::id::ResourceId<mac_toolbox_rsrc::id::Control>,
         window: &impl crate::windows::Window,
     ) -> Option<crate::controls::ControlHandle> {
-        if !crate::mem::has_room(crate::mem::ROOM_CONTROL) {
+        if !crate::mem::has_room_for_control_resource(resource_id.get()) {
             return None;
         }
         let handle = unsafe { sys::GetNewControl(resource_id.get(), window.as_ptr()) };
@@ -1283,7 +1283,7 @@ impl EventContext {
         // Set port to the window before creating the TextEdit
         let _saved = self.set_port(window);
 
-        if !crate::mem::has_room(crate::mem::ROOM_TEXT_EDIT) {
+        if !crate::mem::has_room_for_text_edit() {
             return None;
         }
         let handle = unsafe { sys::TENew(&bounds.0, &bounds.0) };
@@ -1339,7 +1339,7 @@ impl EventContext {
         let _saved = self.set_port(window);
 
         // Use TEStyleNew instead of TENew for styled text support
-        if !crate::mem::has_room(crate::mem::ROOM_TEXT_EDIT) {
+        if !crate::mem::has_room_for_text_edit() {
             return None;
         }
         let handle = unsafe { sys::TEStyleNew(&bounds.0, &bounds.0) };

@@ -94,16 +94,6 @@ fn program_has_alert() -> bool {
     }
 }
 
-/// Count the number of decimal digits in a u32.
-fn count_digits(mut n: u32) -> usize {
-    let mut count = 1;
-    while n >= 10 {
-        n /= 10;
-        count += 1;
-    }
-    count
-}
-
 /// The panic alert for std's panic hook: the Toolbox is started only as far
 /// as it is not yet (with std each manager is started once, see `init`).
 fn show_alert_text(message: &str, file: &str, line: u32, col: u32) -> ! {
@@ -114,20 +104,13 @@ fn show_alert_text(message: &str, file: &str, line: u32, col: u32) -> ! {
     crate::init::init_menus();
     crate::init::te_init();
     crate::init::init_dialogs();
-    let location = 1 + file.len().min(200) + 1 + count_digits(line) + 1 + count_digits(col);
+    // The location first, on a line of its own, so that it is always seen
+    // (the alert shows four lines), its path from after the last `src/`;
+    // then as much of the message as fits.
     let mut buf = Pstr255::new();
+    let _ = buf.write_str(crate::__short_source_file(file));
+    let _ = write!(buf, ":{}:{}\r", line, col);
     let _ = buf.write_str(message);
-    let room = Pstr255::MAX_LEN.saturating_sub(location);
-    if buf.len() > room {
-        buf.as_raw_buffer_mut()[0] = room as u8;
-    }
-    let _ = buf.write_str("\r");
-    let mut end = file.len().min(200);
-    while !file.is_char_boundary(end) {
-        end -= 1;
-    }
-    let _ = buf.write_str(&file[..end]);
-    let _ = write!(buf, ":{}:{}", line, col);
     unsafe {
         sys::ParamText(buf.as_ptr(), EMPTY.as_ptr(), EMPTY.as_ptr(), EMPTY.as_ptr());
         sys::StopAlert(PANIC_ALERT_ID, core::ptr::null_mut());

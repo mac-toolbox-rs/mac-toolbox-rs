@@ -419,6 +419,15 @@ mod res_file_impls {
     /// that was open before, and not through `ResFile` (the application's
     /// own file, the System file), is only updated (`UpdateResFile`), never
     /// closed, so the running program's code stays loaded.
+    ///
+    /// The current resource file (where `Resource::get` starts looking) is
+    /// changed only for a file that `open` opens, as `OpenResFile` does; a
+    /// file that was already open is not made current (reach it with
+    /// [`using`](Self::using), [`with_resource`](Self::with_resource) and
+    /// [`add`](Self::add)). When a `ResFile` goes while its file is the
+    /// current one, the file that was current before `open` is made current
+    /// again (the program's own file if that one has been closed since), so
+    /// the program still finds its own resources.
     /// Main thread only.
     #[derive(Debug)]
     pub struct ResFile {
@@ -426,6 +435,9 @@ mod res_file_impls {
         /// Whether this is one of the holders counted in `OPENED` (a file
         /// that `ResFile::open` opened); false for a file open before.
         counted: bool,
+        /// The current resource file before `open`, made current again when
+        /// this goes while its file is the current one.
+        previous: i16,
         _main_only: crate::main_thread::MainThreadOnly,
     }
 
@@ -480,14 +492,16 @@ mod res_file_impls {
         }
 
         /// Opens the resource fork of `name` on the default volume
-        /// (`OpenResFile`) and makes it the current resource file, the
+        /// (`OpenResFile`), which makes it the current resource file, the
         /// first that `Resource::get` looks in. A file that is already open
-        /// is not opened again: see [`ResFile`] for when it is closed.
+        /// is not opened again, and not made current: see [`ResFile`] for
+        /// when it is closed and which file is current after it.
         /// `tmfoErr` (-42) when [`ResFile`]s already hold 16 files.
         #[inline]
         pub fn open(name: &pstr) -> OsResult<ResFile> {
             crate::main_thread::assert_main("resources::ResFile::open");
             let before = open_map_count();
+            let previous = unsafe { sys::CurResFile() };
             let ref_num = unsafe { sys::OpenResFile(name.as_ptr()) };
             if ref_num == -1 {
                 let err = unsafe { sys::ResError() };
@@ -512,15 +526,18 @@ mod res_file_impls {
                 // Open before, not by us (the application, the System).
                 false
             };
-            // `OpenResFile` makes only a file it opens current.
-            unsafe { sys::UseResFile(ref_num) };
-            Ok(ResFile { ref_num, counted, _main_only: crate::main_thread::MainThreadOnly })
+            // `OpenResFile` makes a file current only when it opens it: one
+            // that was open before stays where it was in the search order.
+            Ok(ResFile { ref_num, counted, previous, _main_only: crate::main_thread::MainThreadOnly })
         }
 
         /// Gives up this holder of the file: `CloseResFile` when it was the
         /// last one, else `UpdateResFile`; then the Resource Manager's error.
+        /// If the file was the current one, the one before `open` is made
+        /// current again (or the program's own file, when that one is closed).
         #[inline]
         fn release(&self) -> OsResult<()> {
+            let was_current = unsafe { sys::CurResFile() } == self.ref_num;
             let last = self.counted && {
                 let table = opened();
                 match table.iter_mut().find(|slot| slot.1 != 0 && slot.0 == self.ref_num) {
@@ -531,14 +548,18 @@ mod res_file_impls {
                     None => false,
                 }
             };
-            unsafe {
+            let result = unsafe {
                 if last {
                     sys::CloseResFile(self.ref_num);
                 } else {
                     sys::UpdateResFile(self.ref_num);
                 }
+                res_result()
+            };
+            if was_current {
+                restore_current(self.previous);
             }
-            res_result()
+            result
         }
 
         /// The Resource Manager's reference number of the file.
@@ -636,3 +657,16 @@ mod res_file_impls {
     }
 }
 pub use res_file_impls::ResFile;
+
+/// Makes `previous` the current resource file again; where it is no longer
+/// open (`UseResFile` then fails quietly), the program's own file
+/// (`CurApRefNum`). At the end (see the crate's note on panic locations).
+#[inline]
+fn restore_current(previous: i16) {
+    unsafe {
+        sys::UseResFile(previous);
+        if sys::CurResFile() != previous || sys::ResError() != 0 {
+            sys::UseResFile(sys::LMGetCurApRefNum());
+        }
+    }
+}

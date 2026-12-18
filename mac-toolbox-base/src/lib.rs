@@ -306,3 +306,27 @@ pub mod panic_alert;
 
 // The serial ports (the Serial Driver), with and without std
 pub mod serial;
+
+/// The part of a panic's source path that the panic alert shows: what
+/// follows the last `src/` (`handle/raw.rs` for a file of this crate, whose
+/// path is absolute when it is a path dependency), else the file name, so
+/// that `file:line:column` fits on one line of the alert. At the end (see the
+/// note on panic locations in `CLAUDE.md`).
+#[doc(hidden)]
+#[inline]
+pub fn __short_source_file(file: &str) -> &str {
+    // `get`, not indexing: nothing here can panic (a panic path would bring
+    // in `core`'s formatting of strings, kilobytes on 68k).
+    let bytes = file.as_bytes();
+    let mut end = bytes.len();
+    while end >= 4 {
+        if bytes.get(end - 4..end) == Some(b"src/".as_slice()) {
+            return file.get(end..).unwrap_or(file);
+        }
+        end -= 1;
+    }
+    match bytes.iter().rposition(|&b| b == b'/') {
+        Some(slash) => file.get(slash + 1..).unwrap_or(file),
+        None => file,
+    }
+}

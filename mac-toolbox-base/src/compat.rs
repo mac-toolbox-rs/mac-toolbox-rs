@@ -68,7 +68,7 @@ pub unsafe fn new_cwindow(
     go_away: sys::Boolean,
     ref_con: i32,
 ) -> sys::WindowPtr {
-    if !crate::mem::has_room(crate::mem::ROOM_WINDOW) {
+    if !crate::mem::has_room_for_window(proc_id, if title.is_null() { 0 } else { *title as usize }) {
         return core::ptr::null_mut();
     }
     if has_color_quickdraw() {
@@ -90,7 +90,7 @@ pub unsafe fn get_new_cwindow(
     storage: *mut core::ffi::c_void,
     behind: sys::WindowPtr,
 ) -> sys::WindowPtr {
-    if !crate::mem::has_room(crate::mem::ROOM_WINDOW) {
+    if !crate::mem::has_room_for_window_resource(id) {
         return core::ptr::null_mut();
     }
     if has_color_quickdraw() {

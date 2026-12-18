@@ -623,10 +623,10 @@ impl<'a> MacStringRefMut<'a> {
     pub fn try_push(&mut self, byte: u8) -> Result<(), HandleError> {
         let len = self.string.len.get();
         if len >= self.string.capacity() {
-            // Unlock, grow, re-lock, update pointer
+            // Unlock, grow, re-lock and update the pointer even when the grow fails (the guard keeps using it).
             self.string.raw.unlock();
-            self.string.grow()?;
-            self.ptr = self.string.raw.lock() as *mut u8;
+            let grown = self.string.grow();
+            self.ptr = self.string.raw.lock() as *mut u8; grown?; // one line, so later panic locations keep their line numbers
         }
 
         unsafe {

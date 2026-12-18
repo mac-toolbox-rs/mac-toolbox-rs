@@ -1492,7 +1492,7 @@ mod create_impls {
         #[inline]
         pub fn create(window: &impl crate::windows::Window, dest: &Rect, view: &Rect) -> Option<TextEditHandle> {
             crate::main_thread::assert_main("textedit::TextEditHandle::create");
-            if !crate::mem::has_room(crate::mem::ROOM_TEXT_EDIT) {
+            if !crate::mem::has_room_for_text_edit() {
                 return None;
             }
             let handle = unsafe {

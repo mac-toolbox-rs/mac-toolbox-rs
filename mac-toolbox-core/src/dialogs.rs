@@ -167,7 +167,7 @@ pub trait AlertItems: Sized + Copy {
 #[inline]
 pub fn alert(alert_id: ResourceId<AlertMarker>) -> i16 {
     crate::main_thread::assert_main("dialogs::alert");
-    if !crate::mem::has_room(crate::mem::ROOM_DIALOG) {
+    if !crate::mem::has_room_for_alert(alert_id.get(), -1) {
         return -1;
     }
     unsafe { Alert(alert_id.get(), modal_filter()) }
@@ -181,7 +181,7 @@ pub fn alert(alert_id: ResourceId<AlertMarker>) -> i16 {
 #[inline]
 pub fn note_alert(alert_id: ResourceId<AlertMarker>) -> i16 {
     crate::main_thread::assert_main("dialogs::note_alert");
-    if !crate::mem::has_room(crate::mem::ROOM_DIALOG) {
+    if !crate::mem::has_room_for_alert(alert_id.get(), 1) {
         return -1;
     }
     unsafe { NoteAlert(alert_id.get(), modal_filter()) }
@@ -195,7 +195,7 @@ pub fn note_alert(alert_id: ResourceId<AlertMarker>) -> i16 {
 #[inline]
 pub fn caution_alert(alert_id: ResourceId<AlertMarker>) -> i16 {
     crate::main_thread::assert_main("dialogs::caution_alert");
-    if !crate::mem::has_room(crate::mem::ROOM_DIALOG) {
+    if !crate::mem::has_room_for_alert(alert_id.get(), 2) {
         return -1;
     }
     unsafe { CautionAlert(alert_id.get(), modal_filter()) }
@@ -209,7 +209,7 @@ pub fn caution_alert(alert_id: ResourceId<AlertMarker>) -> i16 {
 #[inline]
 pub fn stop_alert(alert_id: ResourceId<AlertMarker>) -> i16 {
     crate::main_thread::assert_main("dialogs::stop_alert");
-    if !crate::mem::has_room(crate::mem::ROOM_DIALOG) {
+    if !crate::mem::has_room_for_alert(alert_id.get(), 0) {
         return -1;
     }
     unsafe { StopAlert(alert_id.get(), modal_filter()) }
@@ -298,7 +298,7 @@ pub fn stop_alert_typed<T: AlertItems>() -> Option<T> {
 #[inline]
 pub fn modal_dialog(dialog_id: ResourceId<DialogMarker>) -> i16 {
     crate::main_thread::assert_main("dialogs::modal_dialog");
-    if !crate::mem::has_room(crate::mem::ROOM_DIALOG) {
+    if !crate::mem::has_room_for_dialog(dialog_id.get()) {
         return 0;
     }
     unsafe {
@@ -373,7 +373,7 @@ impl DialogBox {
     /// missing or there is no memory for it.
     pub fn from_resource(dialog_id: ResourceId<DialogMarker>) -> Option<Self> {
         crate::main_thread::assert_main("dialogs::DialogBox::from_resource");
-        if !crate::mem::has_room(crate::mem::ROOM_DIALOG) {
+        if !crate::mem::has_room_for_dialog(dialog_id.get()) {
             return None;
         }
         let dialog = unsafe { GetNewDialog(dialog_id.get(), ptr::null_mut(), -1isize as *mut _) };

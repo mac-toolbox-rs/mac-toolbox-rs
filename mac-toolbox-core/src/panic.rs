@@ -295,22 +295,12 @@ pub fn show_panic_alert_with_location(
     }
 }
 
-/// Count the number of decimal digits in a u32.
-#[inline]
-fn count_digits(mut n: u32) -> usize {
-    let mut count = 1;
-    while n >= 10 {
-        n /= 10;
-        count += 1;
-    }
-    count
-}
-
 /// Display a panic alert with the panic message and location, then exit.
 ///
-/// Shows the panic message on the first line and the source location
-/// (file:line:col) on the second line. If the message is too long to fit,
-/// it is truncated to preserve the location information.
+/// Shows the source location (file:line:col, the file's path from after
+/// its last `src/`) on the first line and the panic message below it, so
+/// that the location is seen however long the message is; a message too
+/// long for the alert's text is cut.
 ///
 /// # Arguments
 ///
@@ -348,36 +338,15 @@ pub fn show_panic_alert_with_message(
         TEInit();
         InitDialogs(None);
 
-        // Calculate space needed for location line:
-        // newline (1) + file + ":" (1) + line_digits + ":" (1) + col_digits
-        let line_digits = count_digits(line);
-        let col_digits = count_digits(col);
-        let file_len = file.len().min(200); // Cap file length to leave room
-        let location_len = 1 + file_len + 1 + line_digits + 1 + col_digits;
-
-        // Space available for message
-        let message_capacity = Pstr255::MAX_LEN.saturating_sub(location_len);
-
-        // Format the message into a buffer
+        // The location first, on a line of its own, so that it is always
+        // seen (the alert shows four lines); the path shortened to what
+        // follows its last `src/` (a framework file's path is absolute).
         let mut buf = Pstr255::new();
+        let _ = buf.write_str(mac_toolbox_base::__short_source_file(file));
+        let _ = write!(buf, ":{}:{}\r", line, col);
+
+        // Then the message, as much of it as fits in a Pascal string.
         let _ = write!(buf, "{}", message);
-
-        // Truncate message if it's too long to leave room for location
-        if buf.len() > message_capacity {
-            buf.as_raw_buffer_mut()[0] = message_capacity as u8;
-        }
-
-        // Append newline (carriage return on Classic Mac)
-        let _ = buf.write_str("\r");
-
-        // Append file path (truncated if needed)
-        let file_bytes = file.as_bytes();
-        let file_to_write = &file_bytes[..file_len];
-        // Safety: file is valid UTF-8, and we're just taking a prefix
-        let _ = buf.write_str(core::str::from_utf8_unchecked(file_to_write));
-
-        // Append :line:col
-        let _ = write!(buf, ":{}:{}", line, col);
 
         // Set the message text (^0 placeholder)
         ParamText(buf.as_ptr(), EMPTY.as_ptr(), EMPTY.as_ptr(), EMPTY.as_ptr());

@@ -290,16 +290,16 @@ impl Port {
 /// A window that is open: what the program holds of it.
 struct Open<V: Window> { dialog: Dialog, shown: V::Shown, handles: V::Handles }
 
-/// Make the window from its resources. Nothing is shown in it yet.
-fn new_record<V: Window>() -> Open<V> {
+/// Make the window from its resources. Nothing is shown in it yet. `None` when the heap has no room for it.
+fn new_record<V: Window>() -> Option<Open<V>> {
     #[cfg(not(any(target_arch = "m68k", target_arch = "powerpc")))]
     toolbox::register_dialog(V::ID, V::HOST_TITLE, V::HOST_ITEMS);
     let record = Open { dialog: toolbox::get_new_dialog(V::ID), shown: V::SHOWN, handles: V::HANDLES };
-    for item in V::OUTLINES { toolbox::install_outline(record.dialog, *item) }
-    record
+    if record.dialog == 0 { return None } for item in V::OUTLINES { toolbox::install_outline(record.dialog, *item) }
+    Some(record)
 }
 fn open<V: Window>(window: &mut V, cx: &mut Cx) -> Open<V> {
-    let mut record = new_record::<V>();
+    let Some(mut record) = new_record::<V>() else { no_room() };
     deliver(window, &mut record, cx, 0, 0, 0);
     if V::FIRST_FIELD != 0 { toolbox::select_item_text(record.dialog, V::FIRST_FIELD) }
     record
@@ -370,10 +370,10 @@ fn opened<D: Window>(cx: &mut Cx, dialog: Dialog) -> bool {
 
 /// Show a modal dialog and stay in it until its `ui` closes it. `true` if the
 /// program is to quit. The loop has the one call of `ui` there is, so the
-/// compiler puts the function's code here and nothing is called.
+/// compiler puts the function's code here and nothing is called. No room for it: `no_room_modal`.
 fn run_modal<D: Window>(dialog: &mut D, dispose: bool) -> bool {
     let mut cx = Cx { state: OPENING, wake: 0, _main_only: core::marker::PhantomData };
-    let mut record = new_record::<D>();
+    let Some(mut record) = new_record::<D>() else { return no_room_modal(dispose) };
     let mut hit = 0;
     loop {
         // With std, item 0 after the first run is also a pass of the loop made
@@ -439,3 +439,24 @@ pub fn run<A: App>() {
     toolbox::finish();
 }
 
+
+// ---------------------------------------------------------------------------
+// No room for a window (at the end: panic locations above stay where they are)
+// ---------------------------------------------------------------------------
+
+/// The program's own window could not be made (the heap has no room for it,
+/// `toolbox::get_new_dialog`): there is nothing to run.
+#[cold]
+#[inline(never)]
+fn no_room() -> ! { panic!("no memory for the window") }
+
+/// A modal dialog could not be made: a beep, and `false` (not quitting; the
+/// program carries on without it). For a program that is only this dialog
+/// (`dispose` false: `run_dialog`) there is nothing to run: [`no_room`].
+#[cold]
+#[inline(never)]
+fn no_room_modal(dispose: bool) -> bool {
+    if !dispose { no_room() }
+    toolbox::beep();
+    false
+}

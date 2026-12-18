@@ -42,8 +42,8 @@ pub fn flush_events() {
 // ---------------------------------------------------------------------------
 
 #[inline]
-pub fn get_new_dialog(id: i16) -> Dialog {
-    unsafe { sys::GetNewDialog(id, null_mut(), usize::MAX as sys::WindowPtr) as usize as Dialog }
+pub fn get_new_dialog(id: i16) -> Dialog { // 0 when the heap has no room for it (`mem::has_room_for_dialog`): the Dialog Manager does not check
+    if !mac_toolbox_core::mem::has_room_for_dialog(id) { 0 } else { unsafe { sys::GetNewDialog(id, null_mut(), usize::MAX as sys::WindowPtr) as usize as Dialog } }
 }
 #[inline]
 pub fn dispose_dialog(dialog: Dialog) {
@@ -334,7 +334,7 @@ pub const CONFIRM_ID: i16 = 20001;
 
 fn stock_alert(words: Words, id: i16) -> i16 {
     let mut item = 0;
-    if !mac_toolbox_core::mem::has_room(mac_toolbox_core::mem::ROOM_DIALOG) {
+    if !mac_toolbox_core::mem::has_room_for_alert(id, if id == ALERT_ID { 1 } else { 2 }) {
         return item;
     }
     with_words(words, |text| unsafe {

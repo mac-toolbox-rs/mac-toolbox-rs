@@ -129,7 +129,7 @@ impl<'a> Windows<'a> {
         max: i16,
         proc_id: i16,
     ) -> Option<ControlHandle> {
-        if !mac_toolbox_core::mem::has_room(mac_toolbox_core::mem::ROOM_CONTROL) {
+        if !mac_toolbox_core::mem::has_room_for_control(proc_id, title.len()) {
             return None;
         }
         let handle = unsafe {
@@ -264,7 +264,7 @@ impl<'a> Windows<'a> {
         resource_id: mac_toolbox_rsrc::id::ResourceId<mac_toolbox_rsrc::id::Control>,
         window: &impl Window,
     ) -> Option<ControlHandle> {
-        if !mac_toolbox_core::mem::has_room(mac_toolbox_core::mem::ROOM_CONTROL) {
+        if !mac_toolbox_core::mem::has_room_for_control_resource(resource_id.get()) {
             return None;
         }
         let handle = unsafe { sys::GetNewControl(resource_id.get(), window.as_ptr()) };

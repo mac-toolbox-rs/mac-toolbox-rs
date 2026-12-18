@@ -66,16 +66,16 @@ pub fn max_mem(grow: Option<&mut usize>) -> usize {
     result as usize
 }
 
-/// Bytes kept free for a window (`NewWindow`, `GetNewWindow`): its record,
-/// regions and title, with a margin. See [`has_room`].
+/// Bytes kept free for a window besides its title and its `WDEF` (record,
+/// regions, drawing, with a margin). See [`has_room_for_window`].
 pub const ROOM_WINDOW: usize = 1024;
-/// Bytes kept free for a control (`NewControl`, `GetNewControl`).
-pub const ROOM_CONTROL: usize = 512;
+/// Bytes for a control besides its title and `CDEF`: [`has_room_for_control`].
+pub const ROOM_CONTROL: usize = 192;
 /// Bytes kept free for a TextEdit record (`TENew`, `TEStyleNew`).
 pub const ROOM_TEXT_EDIT: usize = 768;
-/// Bytes kept free for a dialog or an alert (`GetNewDialog`, `Alert`): the
-/// dialog record, its item list and the TextEdit record of its texts.
-pub const ROOM_DIALOG: usize = 2048;
+/// Bytes for a dialog or an alert besides its resources, its item list and
+/// the definition procedures they use. See [`has_room_for_dialog`].
+pub const ROOM_DIALOG: usize = 1024;
 
 /// True when a block of `bytes` can be had now (the Memory Manager compacts
 /// and purges the heap to find it, as it would for the real request): a
@@ -85,8 +85,8 @@ pub const ROOM_DIALOG: usize = 2048;
 /// `GetNewDialog`, the alerts) do not check their allocations: on the 64K
 /// ROM of the Macintosh 128K and 512K, and on later ROMs for some of them, a
 /// full heap is a system error rather than a nil result. The framework's
-/// constructors ask this first, with the `ROOM_*` sizes above, and give
-/// `None` (or their documented failure value) when the answer is no.
+/// constructors ask first ([`has_room_for`] and the functions after it, which
+/// add what the Toolbox loads), and give `None` (or their failure value).
 #[inline]
 pub fn has_room(bytes: usize) -> bool {
     crate::main_thread::assert_main("mem::has_room");
@@ -130,4 +130,343 @@ pub fn heap_growth_room() -> usize {
     {
         0
     }
+}
+
+// ============================================================================
+// Room for what the Toolbox makes: its records and what it loads for them.
+// At the end (see the crate's note on panic locations).
+// ============================================================================
+//
+// Measured in Snow (2026-12-18): each kind made after a purge with less and
+// less room, in steps of 16 bytes (32 for alerts), until it failed (system
+// error 25 or a hang on both ROMs, nothing made). "Needs" is the room it
+// was last made with, above the room it failed at. "First" is the first of
+// its kind in a program, made once at a given room: it needs more than the
+// ones after it (what it loads stays, purgeable). "Check" is where the
+// checks below start to refuse (made at / refused at, the same descent
+// against this code): never a failure, always above the need.
+//
+// | Kind (title)                   | 64K ROM, System 1.1    | 128K ROM, System 3.2   |
+// |--------------------------------|------------------------|------------------------|
+// | push button, check box, radio  | 737-752 (CDEF 0: 666)  | 881-896 (CDEF 0: 804)  |
+// |   ("Button")                   |   check 928 / 912      |   check: above 960 *   |
+// | scroll bar ("")                | 1341-1356 (CDEF 1: 1268) | 1341-1356 (CDEF 1: 1268) |
+// |                                |   check 1516 / 1500    |   check: above 960 *   |
+// | window: document, with and     | 561-576 (WDEF 0 in     | 545-560 (WDEF 0 in     |
+// |   without go-away, no-grow     |   memory, not purgeable) |   ROM)                 |
+// |                                |   check 1104 / 1088    |   check 1120 / 1104    |
+// | window: dialog frames          | 545-560; check 1088    | 513-528; check 1072    |
+// | window: rounded (rDocProc)     | 2313-2344 (WDEF 1: 838) | 2537-2568 (WDEF 1: 924) |
+// |                                |   check 2920 / 2888    |   check 3560 / 3528    |
+// | TextEdit record                | 105-120; first 136     | down to 40; first 136  |
+// |                                |   check 840 / 808      |   check 808 / 776      |
+// | alert (note, one static text   | 1449-1480 (CDEF 0)     | 1577-1608 (CDEF 0)     |
+// |   and an OK button)            |   first 1501-1600      |   first 1701-1800      |
+// |                                |   check 2100 / 2000    |   check 2536 / 2504    |
+// | dialog (static text, editable  | first 1301-1400 (one   | 1341-1356;             |
+// |   text, OK button; no title)   |   run hung at 1500)    |   first 1701-1800      |
+// |                                |   check 2800 / 2400    |   check: above 1676 *  |
+//
+// * In that descent the largest free block on the 512Ke stayed under the
+//   room (960 bytes for controls, 1676 for dialogs), and the checks ask for
+//   one block: everything was refused, nothing failed.
+//
+// The definition procedures are what made the old fixed sizes too small:
+// CDEF 0 and 1 come from the System file into the application heap
+// (purgeable) on both ROMs, WDEF 1 too; WDEF 0 is in ROM on the 128K ROM
+// and stays in memory once loaded on the 64K ROM. A control made after a
+// purge needs its CDEF loaded again, and the Control Manager does not
+// check that it could be. So the checks below count, for each resource the
+// Toolbox will load, its size when it is not in memory or may be purged
+// (`resource_room`), on top of a fixed size for the records (the `ROOM_*`
+// constants, with a margin over the measurement), and they make sure there
+// are master pointers for the handles made.
+
+/// The most handles [`has_room_for`] makes sure of master pointers for.
+const MAX_HANDLES: usize = 32;
+
+/// Resource types the Toolbox loads for what it makes.
+const WDEF: u32 = u32::from_be_bytes(*b"WDEF");
+const CDEF: u32 = u32::from_be_bytes(*b"CDEF");
+
+/// The bytes the Toolbox would need to load resource `res_type` `id` now:
+/// its size when it is not in memory, or when it is but may be purged (an
+/// allocation before the Toolbox's own use may purge it, and it is then
+/// loaded again); 0 when it is in memory and stays (in ROM, or not
+/// purgeable, or locked), or when there is no such resource. `None` when
+/// the Resource Manager has no room even to look it up. Nothing is loaded.
+///
+/// Looked up as the Window Manager looks up its `WDEF` on the 128K ROM and
+/// later: the ROM's resources first (`RomMapInsert`), then the open files.
+/// 0 on PowerPC, where these are in ROM or the system heap.
+#[inline]
+pub fn resource_room(res_type: u32, id: i16) -> Option<usize> {
+    crate::main_thread::assert_main("mem::resource_room");
+    #[cfg(target_arch = "m68k")]
+    unsafe {
+        use mac_toolbox_sys as sys;
+        sys::SetResLoad(0);
+        if !crate::compat::is_64k_rom() {
+            // mapFalse: the ROM's map first, and not loaded, for this call.
+            sys::LMSetROMMapInsert(0xFF);
+            sys::LMSetTmpResLoad(0);
+        }
+        let handle = sys::GetResource(res_type, id);
+        let error = sys::ResError();
+        sys::SetResLoad(1);
+        if handle.is_null() {
+            // memFullErr: no master pointer for it.
+            return if error == -108 { None } else { Some(0) };
+        }
+        if !(*handle).is_null() {
+            let state = crate::compat::h_get_state(handle) as u8;
+            // Locked (0x80), or not purgeable (0x40 clear): it stays.
+            return if state & 0x80 != 0 || state & 0x40 == 0 {
+                Some(0)
+            } else {
+                Some(sys::GetHandleSize(handle).max(0) as usize)
+            };
+        }
+        Some(sys::GetResourceSizeOnDisk(handle).max(0) as usize)
+    }
+    #[cfg(not(target_arch = "m68k"))]
+    {
+        let _ = (res_type, id);
+        Some(0)
+    }
+}
+
+/// True when the Toolbox can make something that takes `bytes` and makes
+/// `handles` handles, after loading `resources` (type, ID) as it will:
+/// master pointers for the handles first (one more block of them is made
+/// now if needed, as the Toolbox would), then one block of `bytes` plus
+/// what [`resource_room`] says each resource needs ([`has_room`]).
+#[inline]
+pub fn has_room_for(bytes: usize, handles: usize, resources: &[(u32, i16)]) -> bool {
+    crate::main_thread::assert_main("mem::has_room_for");
+    let mut total = bytes;
+    for &(res_type, id) in resources {
+        match resource_room(res_type, id) {
+            Some(more) => total = total.saturating_add(more),
+            None => return false,
+        }
+    }
+    has_masters(handles) && has_room(total)
+}
+
+/// True when `handles` handles (at most [`MAX_HANDLES`]) can be made now:
+/// they are made, empty, and given back, so that their master pointers are
+/// free for the Toolbox (a block of master pointers, once made, stays).
+#[inline]
+fn has_masters(handles: usize) -> bool {
+    let mut small: [mac_toolbox_sys::Handle; MAX_HANDLES] = [core::ptr::null_mut(); MAX_HANDLES];
+    let wanted = handles.min(MAX_HANDLES);
+    let mut made = 0;
+    while made < wanted {
+        let handle = unsafe { mac_toolbox_sys::NewHandle(0) };
+        if handle.is_null() {
+            break;
+        }
+        small[made] = handle;
+        made += 1;
+    }
+    for &handle in &small[..made] {
+        unsafe { mac_toolbox_sys::DisposeHandle(handle) };
+    }
+    made == wanted
+}
+
+/// Bytes kept free for a window with rounded corners (`rDocProc`, WDEF 1)
+/// besides its title and `WDEF`: its regions take more than [`ROOM_WINDOW`].
+pub const ROOM_ROUND_WINDOW: usize = 2048;
+
+/// The fixed part of a window's room: [`ROOM_ROUND_WINDOW`] for WDEF 1,
+/// else [`ROOM_WINDOW`].
+#[inline]
+fn window_room(proc_id: i16) -> usize {
+    if proc_id >> 4 == 1 { ROOM_ROUND_WINDOW } else { ROOM_WINDOW }
+}
+
+/// Room for a window (`NewWindow`) of definition `proc_id` with a title of
+/// `title_len` bytes: [`ROOM_WINDOW`] (or [`ROOM_ROUND_WINDOW`]), the title,
+/// and its `WDEF`.
+#[inline]
+pub fn has_room_for_window(proc_id: i16, title_len: usize) -> bool {
+    has_room_for(window_room(proc_id) + title_len, 8, &[(WDEF, proc_id >> 4)])
+}
+
+/// Room for a control (`NewControl`) of definition `proc_id` with a title
+/// of `title_len` bytes: [`ROOM_CONTROL`], the title, and its `CDEF`.
+#[inline]
+pub fn has_room_for_control(proc_id: i16, title_len: usize) -> bool {
+    has_room_for(ROOM_CONTROL + title_len, 2, &[(CDEF, proc_id >> 4)])
+}
+
+/// Room for a TextEdit record (`TENew`, `TEStyleNew`): [`ROOM_TEXT_EDIT`].
+#[inline]
+pub fn has_room_for_text_edit() -> bool {
+    has_room_for(ROOM_TEXT_EDIT, 3, &[])
+}
+
+/// Reads the big-endian `i16` at `offset` of a loaded resource `res_type`
+/// `id`, and the byte after `title_at` (a Pascal string's length; 0 when
+/// `title_at` is 0); `None` when it is missing or too short. Loading it is
+/// what the Toolbox will do first; nothing moves while it is read.
+#[inline]
+fn template_field(res_type: u32, id: i16, offset: usize, title_at: usize) -> Option<(i16, usize)> {
+    unsafe {
+        let handle = mac_toolbox_sys::GetResource(res_type, id);
+        if handle.is_null() || (*handle).is_null() {
+            return None;
+        }
+        let size = mac_toolbox_sys::GetHandleSize(handle).max(0) as usize;
+        if size < offset + 2 || (title_at != 0 && size <= title_at) {
+            return None;
+        }
+        let bytes = *handle as *const u8;
+        let field = i16::from_be_bytes([*bytes.add(offset), *bytes.add(offset + 1)]);
+        let title = if title_at == 0 { 0 } else { *bytes.add(title_at) as usize };
+        Some((field, title))
+    }
+}
+
+/// Room for a window from its `WIND` resource (`GetNewWindow`): as
+/// [`has_room_for_window`] with the template's definition and title, plus
+/// the template. False when the template is missing.
+#[inline]
+pub fn has_room_for_window_resource(wind_id: i16) -> bool {
+    const WIND: u32 = u32::from_be_bytes(*b"WIND");
+    match template_field(WIND, wind_id, 8, 18) {
+        Some((proc_id, title_len)) => has_room_for(window_room(proc_id) + title_len, 8, &[(WIND, wind_id), (WDEF, proc_id >> 4)]),
+        None => false,
+    }
+}
+
+/// Room for a control from its `CNTL` resource (`GetNewControl`): as
+/// [`has_room_for_control`] with the template's definition and title, plus
+/// the template. False when the template is missing.
+#[inline]
+pub fn has_room_for_control_resource(cntl_id: i16) -> bool {
+    const CNTL: u32 = u32::from_be_bytes(*b"CNTL");
+    match template_field(CNTL, cntl_id, 16, 22) {
+        Some((proc_id, title_len)) => has_room_for(ROOM_CONTROL + title_len, 2, &[(CNTL, cntl_id), (CDEF, proc_id >> 4)]),
+        None => false,
+    }
+}
+
+/// Room for a dialog from its `DLOG` resource (`GetNewDialog`): see
+/// [`has_room_for_items`]. False when a template is missing.
+#[inline]
+pub fn has_room_for_dialog(dlog_id: i16) -> bool {
+    const DLOG: u32 = u32::from_be_bytes(*b"DLOG");
+    let Some((proc_id, title_len)) = template_field(DLOG, dlog_id, 8, 20) else { return false };
+    let Some((ditl_id, _)) = template_field(DLOG, dlog_id, 18, 0) else { return false };
+    let window = title_len + window_room(proc_id) - ROOM_WINDOW;
+    has_room_for_items(ditl_id, window, &[(DLOG, dlog_id), (WDEF, proc_id >> 4)])
+}
+
+/// Room for an alert from its `ALRT` resource (`Alert`, `NoteAlert`, ...),
+/// with the `ICON` it shows (`icon`: 0 stop, 1 note, 2 caution; -1 none):
+/// see [`has_room_for_items`]; an alert's window is a dialog frame (WDEF 0).
+/// False when a template is missing.
+#[inline]
+pub fn has_room_for_alert(alrt_id: i16, icon: i16) -> bool {
+    const ALRT: u32 = u32::from_be_bytes(*b"ALRT");
+    const ICON: u32 = u32::from_be_bytes(*b"ICON");
+    let Some((ditl_id, _)) = template_field(ALRT, alrt_id, 8, 0) else { return false };
+    if icon >= 0 {
+        has_room_for_items(ditl_id, 0, &[(ALRT, alrt_id), (WDEF, 0), (ICON, icon)])
+    } else {
+        has_room_for_items(ditl_id, 0, &[(ALRT, alrt_id), (WDEF, 0)])
+    }
+}
+
+/// Room for a dialog or an alert whose item list is `DITL` `ditl_id`, with
+/// `extra` bytes for its window (its title; more for rounded corners), after
+/// loading `first`: [`ROOM_DIALOG`], `extra`, the item list twice (the
+/// resource and the Dialog Manager's copy), [`ROOM_TEXT_EDIT`] when an item
+/// is editable text, the `CDEF` of each control item (`CNTL` templates read
+/// for theirs), and two handles an item. False when the item list is
+/// missing (or purged while it is read: no room).
+#[inline]
+pub fn has_room_for_items(ditl_id: i16, extra: usize, first: &[(u32, i16)]) -> bool {
+    const DITL: u32 = u32::from_be_bytes(*b"DITL");
+    const CNTL: u32 = u32::from_be_bytes(*b"CNTL");
+    let mut total = ROOM_DIALOG + extra;
+    // What is loaded: the templates, the item list, and each CDEF once
+    // (`cdefs`: a bit for each of IDs 0 to 63; procID 1008, the popup menu,
+    // is CDEF 63).
+    let mut cdefs = 0u64;
+    let mut load = |total: &mut usize, res_type: u32, id: i16| -> bool {
+        if res_type == CDEF && (0..64).contains(&id) {
+            if cdefs & 1 << id != 0 {
+                return true;
+            }
+            cdefs |= 1 << id;
+        }
+        match resource_room(res_type, id) {
+            Some(more) => {
+                *total += more;
+                true
+            }
+            None => false,
+        }
+    };
+    for &(res_type, id) in first {
+        if !load(&mut total, res_type, id) {
+            return false;
+        }
+    }
+    if !load(&mut total, DITL, ditl_id) {
+        return false;
+    }
+    let handle = unsafe { mac_toolbox_sys::GetResource(DITL, ditl_id) };
+    if handle.is_null() {
+        return false;
+    }
+    // Read item by item, through the master pointer each time: looking up
+    // a CNTL template can move (or purge) the item list.
+    let (mut at, mut item, mut items, mut editable) = (2usize, 0usize, 1usize, false);
+    while item < items {
+        let (size, bytes) = unsafe { (mac_toolbox_sys::GetHandleSize(handle).max(0) as usize, *handle as *const u8) };
+        if bytes.is_null() {
+            return false;
+        }
+        if item == 0 {
+            if size < 2 {
+                break;
+            }
+            total += size;
+            items = unsafe { i16::from_be_bytes([*bytes, *bytes.add(1)]) }.max(-1) as usize + 1;
+        }
+        if at + 14 > size {
+            break;
+        }
+        let (kind, len) = unsafe { (*bytes.add(at + 12) & 0x7F, *bytes.add(at + 13) as usize) };
+        let fine = match kind {
+            4..=6 => load(&mut total, CDEF, 0),
+            7 if len >= 2 && at + 16 <= size => {
+                let id = unsafe { i16::from_be_bytes([*bytes.add(at + 14), *bytes.add(at + 15)]) };
+                load(&mut total, CNTL, id)
+                    && match template_field(CNTL, id, 16, 0) {
+                        Some((proc_id, _)) => load(&mut total, CDEF, proc_id >> 4),
+                        None => true,
+                    }
+            }
+            16 => {
+                editable = true;
+                true
+            }
+            _ => true,
+        };
+        if !fine {
+            return false;
+        }
+        at += 14 + len + (len & 1);
+        item += 1;
+    }
+    if editable {
+        total += ROOM_TEXT_EDIT;
+    }
+    has_masters(8 + 2 * items) && has_room(total)
 }
