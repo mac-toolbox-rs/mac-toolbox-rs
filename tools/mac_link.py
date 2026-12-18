@@ -120,6 +120,13 @@ Where the tools are (environment variables, with these defaults):
                 clang-retro-llvm) in place of peflink.py
     MAC_CODE_LD=PATH  link 68k programs with lld's CODE linker (code-ld of
                 clang-retro-llvm) in place of codelink.py
+    MAC_DEBUG_FILE=0  with either of those linkers: do not write the debug
+                file. It is written beside the .bin file, NAME.xcoff for
+                PowerPC and NAME.elf for 68k: the program's sections, its
+                symbols and the objects' debug information (DWARF), in the
+                format of the objects, for a debugger on this computer (gdb).
+                The program itself holds none of that and is the same with
+                and without the file.
     MAC_LINK_VERBOSE=1   print rustc's arguments and the linker's command line
 """
 import os
@@ -149,6 +156,8 @@ AUX_TOOLS = os.environ.get("AUX_TOOLS", os.path.join(
 VERBOSE = bool(os.environ.get("MAC_LINK_VERBOSE"))
 UNWIND = os.environ.get("MAC_UNWIND")
 
+DEBUG_FILE = os.environ.get("MAC_DEBUG_FILE", "1") != "0"
+DEBUG_SUFFIX = {"ppc": ".xcoff", "68k": ".elf"}
 CPUS = {
     "ppc": {"linker": "peflink.py", "triple": "powerpc-apple-macos9"},
     "68k": {"linker": "codelink.py", "triple": "m68k-apple-macos"},
@@ -470,6 +479,26 @@ def link_for_aux(output, plain, files, found, opts):
               file=sys.stderr)
 
 
+def beside_program(plain, suffix):
+    """Gives the path of a file that goes with the program: its name with
+    `suffix`, in the folder where cargo leaves the program.
+
+    cargo copies a program out of deps/ to the folder above; an example is
+    linked where it stays."""
+    folder, base = os.path.split(plain)
+    if os.path.basename(folder) == "deps":
+        folder = os.path.dirname(folder)
+    else:
+        # cargo's newer layout links in <profile>/build/<package>/<hash>/out
+        # and copies the program to <profile> (an example's files go there
+        # too: nothing here tells an example from a program).
+        m = re.match(r"(.*)[/\\]build[/\\][^/\\]+[/\\][0-9a-f]{16}[/\\]out$",
+                     folder)
+        if m:
+            folder = m.group(1)
+    return os.path.join(folder, base + suffix)
+
+
 def main():
     if len(sys.argv) < 2 or sys.argv[1] not in CPUS:
         fail("usage: mac_link.py ppc|68k|aux <ld arguments>")
@@ -665,6 +694,11 @@ def main():
         elif cpu == "68k" and os.environ.get("MAC_CODE_LD"):
             # lld's 68k linker, which takes codelink.py's command line.
             cmd = [os.environ["MAC_CODE_LD"], "--verbose"]
+        if cmd[0] != sys.executable and DEBUG_FILE:
+            # The symbols and the debug information, for a debugger on this
+            # computer: nothing of them goes into the program.
+            cmd += ["--debug-file",
+                    beside_program(plain, DEBUG_SUFFIX[cpu])]
         cmd += ["-o", linked, "--name", name,
                "--creator", opts.get("creator", "????"),
                "--type", opts.get("type", "APPL")]
@@ -706,20 +740,8 @@ def main():
     rsrc = write_fork([(t, i, a, n, b)
                        for (t, i), (a, n, b) in resources.items()])
 
-    # cargo copies a program out of deps/ to the folder above; an example is
-    # linked where it stays. The .bin file goes where the program ends up.
-    folder, base = os.path.split(plain)
-    if os.path.basename(folder) == "deps":
-        folder = os.path.dirname(folder)
-    else:
-        # cargo's newer layout links in <profile>/build/<package>/<hash>/out
-        # and copies the program to <profile> (an example's .bin file goes
-        # there too: nothing here tells an example from a program).
-        m = re.match(r"(.*)[/\\]build[/\\][^/\\]+[/\\][0-9a-f]{16}[/\\]out$",
-                     folder)
-        if m:
-            folder = m.group(1)
-    with open(os.path.join(folder, base + ".bin"), "wb") as f:
+    # The .bin file goes where the program ends up.
+    with open(beside_program(plain, ".bin"), "wb") as f:
         f.write(macres.macbinary(name, ftype, creator, data, rsrc))
     # The same as a Mac file: both forks, and the type and creator.
     if os.path.exists(output):
