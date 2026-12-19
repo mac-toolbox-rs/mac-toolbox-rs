@@ -610,6 +610,10 @@ def main():
             opts[k] = v
         elif a == "--mac-stack-paint":
             opts["stack-paint"] = "1"
+        elif a.startswith("--mac-"):
+            # -C link-arg=--mac-pool -C link-arg=300 would otherwise leave
+            # the program without its option, silently.
+            fail(f"{a}: give the value after '=' ({a}=VALUE)")
         elif a == "-L" and i + 1 < len(args):
             search.append(args[i + 1])
             i += 1
