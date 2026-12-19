@@ -1,0 +1,18 @@
+[package]
+name = "async_feed"
+version = "0.1.0"
+edition = "2021"
+description = "A small modern-style Rust app (async/await, a declarative window) built for Mac OS 9 with mac-toolbox"
+publish = false
+
+# A program of its own, as a user's would be: not a member of the
+# repository's workspace.
+[workspace]
+
+[dependencies]
+mac-toolbox = { path = "../../mac-toolbox", features = ["std", "gui", "async"] }
+
+[profile.release]
+opt-level = "z"
+strip = "none"
+lto = false
