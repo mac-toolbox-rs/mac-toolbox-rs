@@ -44,6 +44,15 @@ pub fn idle_wait(ticks: u32) {
     platform::idle_wait(ticks)
 }
 
+/// For event loops that wait themselves (`WaitNextEvent` with their own
+/// mask): a wait that asked for `asked` ticks took `took`. Counted in
+/// [`Stats`] (`waits`, `max_oversleep`, `long_oversleeps`) as the runtime's
+/// own waits are, so a program can see the system oversleeping.
+pub fn note_wait(asked: u32, took: u32) {
+    platform::WAITS.store(platform::WAITS.load(Relaxed).wrapping_add(1), Relaxed);
+    platform::record_wait(asked, took);
+}
+
 /// The end of the program's asynchronous work: every task of
 /// `spawn_local` is dropped, the Time Manager task taken out, network
 /// streams and serial reads ended, and the calls still in flight waited for

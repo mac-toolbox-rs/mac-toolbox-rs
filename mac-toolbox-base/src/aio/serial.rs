@@ -61,6 +61,12 @@ impl Serial {
             Port::Modem => 0,
             Port::Printer => 1,
         };
+        if OPEN.with(|o| o[slot] != (0, 0)) {
+            // Open already (by another `Serial`): the two would share one
+            // driver, and the first one's drop would close it under the
+            // second's calls. `portInUse`.
+            return Err(Error::from_os(-97));
+        }
         let mut p = SerialPort::open(port).map_err(|e| Error::from_os(e.code() as i32))?;
         p.configure(config).map_err(|e| Error::from_os(e.code() as i32))?;
         let (input, output) = p.ref_nums();
@@ -172,7 +178,9 @@ impl Serial {
             return Poll::Ready(Ok(0));
         }
         if let Some((op, l, a)) = &mut self.tx {
-            if *l != len || *a != data.as_ptr() as usize {
+            // The same write re-polled: the same bytes (a write in flight is
+            // only read, so they can be compared), and no future dropped it.
+            if *l != len || *a == usize::MAX || !op.buf_starts_with(&data[..len]) {
                 if op.poll_done(cx).is_pending() {
                     return Poll::Pending;
                 }

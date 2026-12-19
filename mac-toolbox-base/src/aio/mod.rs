@@ -104,7 +104,7 @@ pub(crate) fn shut_down() -> bool {
 pub(crate) fn ensure_exit_hook() {
     if HOOKED.load(Relaxed) == 0 {
         HOOKED.store(1, Relaxed);
-        crate::processes::at_exit(shutdown);
+        crate::processes::at_exit_runtime(shutdown);
     }
 }
 

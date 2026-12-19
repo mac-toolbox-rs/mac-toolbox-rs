@@ -1,6 +1,9 @@
-//! The timer queue: the pending sleeps, sorted by deadline, in a list whose
-//! nodes live inside the (pinned) `Sleep` futures themselves, so any number
-//! of timers needs no allocator. One Time Manager task is primed for the
+//! The timer queue: the pending sleeps, sorted by deadline, in a doubly
+//! linked list whose nodes live inside the (pinned) `Sleep` futures
+//! themselves, so any number of timers needs no allocator. A new sleep is
+//! placed at the front when it ends before all the others, else searched
+//! for from the end (most sleeps end after those already queued); a sleep
+//! dropped early unlinks itself without a search. One Time Manager task is primed for the
 //! earliest deadline where the revised Time Manager is used; elsewhere the
 //! loop's sleep is cut to the earliest deadline and the queue polls the
 //! clock (a tick's resolution).
@@ -22,13 +25,24 @@ pub(crate) struct Node {
     deadline: u32,
     waker: Option<Waker>,
     next: *mut Node,
+    prev: *mut Node,
     linked: bool,
+    /// Polled before (a first poll that finds the deadline passed takes from
+    /// the cooperative budget: see `Sleep`).
+    polled: bool,
     _pin: PhantomPinned,
 }
 
 impl Node {
     pub(crate) const fn new(deadline: u32) -> Self {
-        Node { deadline, waker: None, next: null_mut(), linked: false, _pin: PhantomPinned }
+        Node { deadline, waker: None, next: null_mut(), prev: null_mut(), linked: false, polled: false, _pin: PhantomPinned }
+    }
+
+    /// Whether this is the node's first poll (and marks it polled).
+    pub(crate) fn first_poll(self: Pin<&mut Self>) -> bool {
+        // SAFETY: a plain field; the node does not move.
+        let n = unsafe { self.get_unchecked_mut() };
+        !core::mem::replace(&mut n.polled, true)
     }
 
     pub(crate) fn deadline(&self) -> u32 {
@@ -40,8 +54,12 @@ impl Node {
         if linked {
             unlink(self.as_ref().get_ref() as *const Node as *mut Node);
         }
-        // SAFETY: only a plain field is written; the node does not move.
-        unsafe { self.get_unchecked_mut().deadline = deadline };
+        // SAFETY: only plain fields are written; the node does not move.
+        unsafe {
+            let n = self.get_unchecked_mut();
+            n.deadline = deadline;
+            n.polled = false;
+        }
     }
 
     /// Ready once the deadline has passed; else queued with the waker.
@@ -72,13 +90,30 @@ impl Node {
             // SAFETY: as above; main thread.
             unsafe {
                 if !(*p).linked {
-                    // Insert sorted (after equal deadlines: first come, first fired).
-                    let mut link: *mut *mut Node = &mut t.head;
-                    while !(*link).is_null() && !before((*p).deadline, (**link).deadline) {
-                        link = &mut (**link).next;
+                    // Insert sorted, after equal deadlines (first come, first
+                    // fired), searching from the end.
+                    let mut after = t.tail;
+                    if !t.head.is_null() && before((*p).deadline, (*t.head).deadline) {
+                        // Sooner than every queued one: at the front.
+                        after = null_mut();
+                    } else {
+                        while !after.is_null() && before((*p).deadline, (*after).deadline) {
+                            after = (*after).prev;
+                        }
                     }
-                    (*p).next = *link;
-                    *link = p;
+                    let next = if after.is_null() { t.head } else { (*after).next };
+                    (*p).prev = after;
+                    (*p).next = next;
+                    if after.is_null() {
+                        t.head = p;
+                    } else {
+                        (*after).next = p;
+                    }
+                    if next.is_null() {
+                        t.tail = p;
+                    } else {
+                        (*next).prev = p;
+                    }
                     (*p).linked = true;
                     t.count += 1;
                 }
@@ -98,29 +133,39 @@ impl Drop for Node {
 
 struct Timers {
     head: *mut Node,
+    tail: *mut Node,
     count: u32,
     /// The deadline the Time Manager task is primed for, if it is.
     armed: Option<u32>,
 }
 
-static TIMERS: MainCell<Timers> = MainCell::new(Timers { head: null_mut(), count: 0, armed: None });
+static TIMERS: MainCell<Timers> = MainCell::new(Timers { head: null_mut(), tail: null_mut(), count: 0, armed: None });
 
+/// Takes a linked node off the list (O(1)).
 fn unlink(p: *mut Node) {
     let old = TIMERS.with(|t| {
-        // SAFETY: main thread; the list holds live pinned nodes.
+        // SAFETY: main thread; the list holds live pinned nodes, and `p` is
+        // one of them (callers check `linked`).
         unsafe {
-            let mut link: *mut *mut Node = &mut t.head;
-            while !(*link).is_null() {
-                if *link == p {
-                    *link = (*p).next;
-                    (*p).next = null_mut();
-                    (*p).linked = false;
-                    t.count -= 1;
-                    return (*p).waker.take();
-                }
-                link = &mut (**link).next;
+            if !(*p).linked {
+                return None;
             }
-            None
+            let (prev, next) = ((*p).prev, (*p).next);
+            if prev.is_null() {
+                t.head = next;
+            } else {
+                (*prev).next = next;
+            }
+            if next.is_null() {
+                t.tail = prev;
+            } else {
+                (*next).prev = prev;
+            }
+            (*p).next = null_mut();
+            (*p).prev = null_mut();
+            (*p).linked = false;
+            t.count -= 1;
+            (*p).waker.take()
         }
     });
     // Dropped outside the queue's borrow (a foreign waker's drop may use it).
@@ -141,7 +186,13 @@ pub(crate) fn turn() {
                     return None;
                 }
                 t.head = (*h).next;
+                if t.head.is_null() {
+                    t.tail = null_mut();
+                } else {
+                    (*t.head).prev = null_mut();
+                }
                 (*h).next = null_mut();
+                (*h).prev = null_mut();
                 (*h).linked = false;
                 t.count -= 1;
                 Some((*h).waker.take())

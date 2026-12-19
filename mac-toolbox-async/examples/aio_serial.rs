@@ -2,7 +2,8 @@
 //! SCC's local loop-back on (what is sent comes back). No allocator, no
 //! `unsafe`.
 //!
-//! Checks: open and configure; 64 bytes written and read back (the read
+//! Checks: open and configure; a second open of the port refused
+//! (ResourceBusy); 64 bytes written and read back (the read
 //! waits for its completion routine); a 500 ms `timeout` on a read that gets nothing (TimedOut:
 //! the read in flight is ended with `KillIO` when the timeout drops it);
 //! the next read works; a 1 KB round trip in 128-byte pieces joined with a
@@ -65,6 +66,16 @@ fn main() {
     let looped = s.port().set_local_loopback(true);
     let _ = s.port().set_input_buffer(2048);
     r.check(looped.is_ok(), "open+loopback", format_args!("{:?}", looped));
+
+    // A second open of the same port is refused (the two would share one
+    // driver, and the first one's drop would close it under the second).
+    let second = block_on(Serial::open(Port::Modem, Config::new(9600)));
+    r.check(
+        matches!(&second, Err(e) if e.kind() == ErrorKind::ResourceBusy),
+        "second open refused",
+        format_args!("{:?}", second.as_ref().map(|_| ()).map_err(|e| *e)),
+    );
+    drop(second);
 
     // 64 bytes: a write and a read joined.
     let mut msg = [0u8; 64];

@@ -159,7 +159,7 @@ pub fn set_wake_process(on: bool) {
 /// Interrupt safe: says "look again" and ends the process's
 /// `WaitNextEvent` sleep where the Process Manager exists.
 #[inline]
-pub fn signal() {
+pub(crate) fn signal() {
     PENDING.set();
     wake_process();
 }
@@ -168,7 +168,7 @@ pub fn signal() {
 /// Manager exists. Not from a preemptive (MP) task: `WakeUpProcess` is not on
 /// the list of calls those may make (wakers use `main_thread::wake`).
 #[inline]
-pub fn wake_process() {
+pub(crate) fn wake_process() {
     if HAVE_PSN.get() && WAKE_ON.get() {
         // SAFETY: PSN was written before HAVE_PSN was set and is never
         // written again; a copy on this stack is what WakeUpProcess reads.

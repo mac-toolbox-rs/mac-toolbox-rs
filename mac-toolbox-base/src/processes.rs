@@ -1,5 +1,8 @@
 const MAX_EXIT_HOOKS: usize = 4;
-static mut EXIT_HOOKS: [Option<fn()>; MAX_EXIT_HOOKS] = [None; MAX_EXIT_HOOKS];
+/// The hooks of [`at_exit`] in 1.., and in 0 the asynchronous layer's own
+/// (`aio::shutdown`, see [`at_exit_runtime`]), which runs last and never
+/// lacks room.
+static mut EXIT_HOOKS: [Option<fn()>; MAX_EXIT_HOOKS + 1] = [None; MAX_EXIT_HOOKS + 1];
 
 /// Have `hook` run once when the program ends: through [`exit_to_shell`]
 /// (`Command::Quit`, the panic alert, and without std when `main` returns),
@@ -17,7 +20,8 @@ static mut EXIT_HOOKS: [Option<fn()>; MAX_EXIT_HOOKS] = [None; MAX_EXIT_HOOKS];
 /// ends and that then harms the whole Mac: an open MacTCP stream keeps
 /// writing into the program's memory, and Open Transport has to be closed.
 /// The networking code (`net`, without std) registers its own; a program rarely needs to.
-/// There is room for four; registering one twice has no effect. The hooks
+/// There is room for four (beside the asynchronous layer's own, which
+/// does not count); registering one twice has no effect. The hooks
 /// run the last registered first, each once however the program ends.
 ///
 /// With std the C library's `exit` (which std's start-up calls when `main`
@@ -38,24 +42,47 @@ pub fn at_exit(hook: fn()) {
     crate::main_thread::assert_main("processes::at_exit");
     // Safety: Classic Mac OS programs have one thread.
     unsafe {
-        let hooks = &mut *(&raw mut EXIT_HOOKS);
+        let hooks = &mut (&mut *(&raw mut EXIT_HOOKS))[1..];
         if hooks.iter().flatten().any(|h| core::ptr::fn_addr_eq(*h, hook)) {
             return;
         }
         if let Some(free) = hooks.iter_mut().find(|h| h.is_none()) {
             *free = Some(hook);
-            // With std: make sure the destructor that runs the hooks is
-            // linked (an archive's objects are taken one by one without LTO).
-            #[cfg(all(feature = "std", not(target_os = "aux")))]
-            keep_exit_destructor();
-            #[cfg(all(feature = "std", target_os = "aux"))]
-            {
-                extern "C" {
-                    fn atexit(function: extern "C" fn()) -> core::ffi::c_int;
-                }
-                atexit(run_hooks_at_exit);
-            }
+            register_runner();
         }
+    }
+}
+
+/// The asynchronous layer's exit hook (`aio::shutdown`): kept apart from the
+/// four of [`at_exit`], so a program that has used those up still ends its
+/// asynchronous calls; it runs after them.
+#[cfg(feature = "aio")]
+pub(crate) fn at_exit_runtime(hook: fn()) {
+    crate::main_thread::assert_main("processes::at_exit");
+    // Safety: main thread (checked).
+    unsafe {
+        let hooks = &mut *(&raw mut EXIT_HOOKS);
+        if hooks[0].is_none() {
+            hooks[0] = Some(hook);
+            register_runner();
+        }
+    }
+}
+
+/// With std, the first hook makes sure the runner is linked and called.
+#[inline(always)]
+fn register_runner() {
+    // With std: make sure the destructor that runs the hooks is linked (an
+    // archive's objects are taken one by one without LTO).
+    #[cfg(all(feature = "std", not(target_os = "aux")))]
+    keep_exit_destructor();
+    #[cfg(all(feature = "std", target_os = "aux"))]
+    // SAFETY: the C library's atexit with a function of ours that never unwinds.
+    unsafe {
+        extern "C" {
+            fn atexit(function: extern "C" fn()) -> core::ffi::c_int;
+        }
+        atexit(run_hooks_at_exit);
     }
 }
 

@@ -21,9 +21,9 @@
 //!   through `aio::sync::channel`.
 //! - **Modal dialogs and alerts** keep the tasks running: their filter
 //!   polls on null events, and a gui modal dialog's `ui` runs after a pass
-//!   that polled a task. A task should not open a modal itself: while it is
-//!   up the other tasks wait (the executor is not re-entrant), which is never
-//!   unsound but stalls them. Tasks change state; `ui` opens modals.
+//!   that polled a task. A task that opens a modal itself waits in it (its
+//!   own poll is under way) while the filter's passes run the other tasks;
+//!   better: tasks change state, `ui` opens modals.
 //! - **Quit** drops every task, takes the Time Manager task out and waits
 //!   for the calls in flight (`aio::runtime::shutdown`) before the program
 //!   returns.

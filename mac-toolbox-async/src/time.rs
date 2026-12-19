@@ -107,8 +107,20 @@ impl Sleep {
 
 impl Future for Sleep {
     type Output = ();
-    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
-        self.node().poll(cx)
+    /// A sleep whose deadline has passed at its first poll (`sleep(ZERO)`,
+    /// an `interval` running late) takes a unit of the cooperative budget,
+    /// as I/O that completes at once does: a loop of such sleeps gives the
+    /// other tasks and the event loop a turn every 8 of them or every tick
+    /// (as tokio's budget does).
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        let first = self.as_mut().node().first_poll();
+        match self.node().poll(cx) {
+            Poll::Ready(()) if first && !platform::coop_consume() => {
+                cx.waker().wake_by_ref();
+                Poll::Pending
+            }
+            r => r,
+        }
     }
 }
 

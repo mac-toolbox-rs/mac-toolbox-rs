@@ -1,7 +1,11 @@
 //! Main-thread channels between tasks (`alloc`): [`channel`] (many
-//! messages) and [`oneshot`] (one). Not `Send`: tasks all run on the main
-//! thread. With std, [`thread_channel`] carries messages from std threads
-//! to a task.
+//! messages) and [`oneshot`] (one), and [`Notify`]. Not `Send`: tasks all
+//! run on the main thread. With std, [`thread_channel`] carries messages
+//! from std threads to a task.
+//!
+//! For a `Mutex` held across an await, a `Semaphore` or an `RwLock`, the
+//! executor-agnostic crates work unchanged on this runtime (async-lock's
+//! `Mutex` and `Semaphore` were run on a Macintosh Plus and a Quadra 800).
 
 use alloc::collections::VecDeque;
 use alloc::rc::Rc;
@@ -141,6 +145,140 @@ impl<T> Future for OneReceiver<T> {
         let fut = self.rx.recv();
         let mut fut = core::pin::pin!(fut);
         fut.as_mut().poll(cx)
+    }
+}
+
+/// Wakes tasks that wait for it, as tokio's `Notify` does:
+/// [`Notify::notify_one`] wakes one waiter (or, with none, lets the next
+/// [`Notify::notified`] end at once), [`Notify::notify_waiters`] wakes all
+/// those waiting now. Share it with an `Rc`.
+pub struct Notify {
+    state: RefCell<NotifyState>,
+}
+
+struct NotifyState {
+    /// A `notify_one` with nobody waiting.
+    permit: bool,
+    /// Bumped by `notify_waiters`.
+    generation: u32,
+    /// Waiting futures, oldest first: their flag (set when chosen) and waker.
+    waiters: VecDeque<(Rc<core::cell::Cell<bool>>, Option<Waker>)>,
+}
+
+impl Default for Notify {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Notify {
+    pub fn new() -> Self {
+        Notify { state: RefCell::new(NotifyState { permit: false, generation: 0, waiters: VecDeque::new() }) }
+    }
+
+    /// Wakes the oldest waiter, or keeps a permit for the next one.
+    pub fn notify_one(&self) {
+        let w = {
+            let mut st = self.state.borrow_mut();
+            match st.waiters.pop_front() {
+                Some((flag, w)) => {
+                    flag.set(true);
+                    w
+                }
+                None => {
+                    st.permit = true;
+                    None
+                }
+            }
+        };
+        if let Some(w) = w {
+            w.wake();
+        }
+    }
+
+    /// Wakes every task waiting now (keeps no permit).
+    pub fn notify_waiters(&self) {
+        let ws: VecDeque<_> = {
+            let mut st = self.state.borrow_mut();
+            st.generation = st.generation.wrapping_add(1);
+            core::mem::take(&mut st.waiters)
+        };
+        for (flag, w) in ws {
+            flag.set(true);
+            if let Some(w) = w {
+                w.wake();
+            }
+        }
+    }
+
+    /// Waits for a notification.
+    pub fn notified(&self) -> Notified<'_> {
+        let generation = self.state.borrow().generation;
+        Notified { notify: self, generation, flag: None, done: false }
+    }
+}
+
+/// The future of [`Notify::notified`].
+pub struct Notified<'a> {
+    notify: &'a Notify,
+    generation: u32,
+    flag: Option<Rc<core::cell::Cell<bool>>>,
+    done: bool,
+}
+
+impl Future for Notified<'_> {
+    type Output = ();
+    fn poll(mut self: core::pin::Pin<&mut Self>, cx: &mut core::task::Context<'_>) -> Poll<()> {
+        let this = &mut *self;
+        if this.done {
+            return Poll::Ready(());
+        }
+        let mut st = this.notify.state.borrow_mut();
+        let chosen = this.flag.as_ref().is_some_and(|f| f.get());
+        if chosen || st.generation != this.generation {
+            this.done = true;
+            this.flag = None;
+            return Poll::Ready(());
+        }
+        if this.flag.is_none() && st.permit {
+            st.permit = false;
+            this.done = true;
+            return Poll::Ready(());
+        }
+        match &this.flag {
+            Some(f) => {
+                // Registered: refresh the waker.
+                if let Some(e) = st.waiters.iter_mut().find(|(g, _)| Rc::ptr_eq(g, f)) {
+                    e.1 = Some(cx.waker().clone());
+                }
+            }
+            None => {
+                let f = Rc::new(core::cell::Cell::new(false));
+                st.waiters.push_back((f.clone(), Some(cx.waker().clone())));
+                this.flag = Some(f);
+            }
+        }
+        Poll::Pending
+    }
+}
+
+impl Drop for Notified<'_> {
+    fn drop(&mut self) {
+        let Some(f) = self.flag.take() else { return };
+        if f.get() {
+            // Chosen by notify_one but dropped before it saw it: pass the
+            // notification on (as tokio does).
+            if !self.done {
+                self.notify.notify_one();
+            }
+            return;
+        }
+        let gone = {
+            let mut st = self.notify.state.borrow_mut();
+            st.waiters.iter().position(|(g, _)| Rc::ptr_eq(g, &f)).and_then(|i| st.waiters.remove(i))
+        };
+        // The waker dropped outside the borrow.
+        drop(gone);
     }
 }
 

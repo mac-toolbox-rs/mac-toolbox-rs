@@ -7,10 +7,13 @@
 //! Toolbox between two awaits. A pass stops polling after 2 ticks, leaving
 //! the rest ready for the next pass, so an event loop keeps getting events.
 //!
-//! The executor is not re-entrant: a pass started while a task is being
-//! polled (a task that runs a modal dialog whose filter polls, or calls
-//! `block_on`) turns the reactor and the timers but polls no task; the
-//! other tasks wait until the first one's poll returns.
+//! Passes nest: a task that calls `block_on` (or runs an `Executor`, or a
+//! modal dialog whose filter polls) starts a pass inside its own poll. That
+//! pass turns the reactor and the timers, polls its own future(s), and
+//! polls the other woken tasks of `spawn_local`; the task whose poll is
+//! under way further up the stack is skipped (it is borrowed) and kept for
+//! a later pass. Passes nest at most `MAX_NEST` deep (deeper ones poll only
+//! their own future), to bound the stack.
 
 use core::future::Future;
 use core::marker::PhantomData;
@@ -22,8 +25,11 @@ use crate::platform::{self, Flag};
 use crate::timer;
 use crate::waker::{self, Slot};
 
-/// Set while tasks are polled (the pass is not re-entrant).
-static IN_POLL: Flag = Flag::new();
+/// Passes polling `spawn_local` tasks now (nested ones included).
+static DEPTH: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+/// Nested passes that poll tasks: at most this many inside one another.
+#[cfg_attr(not(feature = "alloc"), allow(dead_code))]
+const MAX_NEST: u8 = 4;
 /// A turn ran inside a pass (see `turn`).
 static NESTED_TURN: Flag = Flag::new();
 
@@ -61,10 +67,10 @@ pub(crate) fn turn() {
     // asynchronous).
     platform::turn_io();
     timer::turn();
-    if IN_POLL.get() {
-        // A nested pass (block_on in a task, a modal filter): the tasks it
-        // made ready but cannot poll are for the outer pass's loop, which
-        // must not sleep past them (`Polling`'s drop says so).
+    if DEPTH.load(Relaxed) > 0 {
+        // A nested pass (block_on in a task, a modal filter) took PENDING:
+        // the outer pass's loop must not sleep past what it woke
+        // (`Polling`'s drop says so).
         NESTED_TURN.set();
     }
 }
@@ -78,15 +84,19 @@ pub(crate) fn poll_task(fut: Pin<&mut dyn Future<Output = ()>>, slot: &'static S
     fut.poll(&mut cx).is_ready()
 }
 
-/// A guard for the non-re-entrant part of a pass.
+/// A guard for a pass's polling of `spawn_local` tasks: `None` when passes
+/// are nested `MAX_NEST` deep already.
+#[cfg_attr(not(feature = "alloc"), allow(dead_code))]
 pub(crate) struct Polling(());
 
+#[cfg_attr(not(feature = "alloc"), allow(dead_code))]
 impl Polling {
     pub(crate) fn enter() -> Option<Polling> {
-        if IN_POLL.get() {
+        let d = DEPTH.load(Relaxed);
+        if d >= MAX_NEST {
             None
         } else {
-            IN_POLL.set();
+            DEPTH.store(d + 1, Relaxed);
             Some(Polling(()))
         }
     }
@@ -94,8 +104,9 @@ impl Polling {
 
 impl Drop for Polling {
     fn drop(&mut self) {
-        IN_POLL.clear();
-        if NESTED_TURN.take() {
+        let d = DEPTH.load(Relaxed) - 1;
+        DEPTH.store(d, Relaxed);
+        if d == 0 && NESTED_TURN.take() {
             platform::pending().set();
         }
     }
@@ -124,6 +135,10 @@ impl PassClock {
 /// next timer or a cap while calls are in flight, at most `max` ticks.
 pub(crate) fn sleep_ticks(max: u32) -> u32 {
     if platform::pending().get() {
+        return 0;
+    }
+    #[cfg(feature = "alloc")]
+    if waker::any_ready() {
         return 0;
     }
     let t = timer::sleep_ticks(max);
@@ -169,8 +184,7 @@ impl<'a, const N: usize> Executor<'a, N> {
             return Err(Full);
         };
         let slot = waker::take().ok_or(Full)?;
-        slot.ready.set();
-        platform::pending().set();
+        waker::wake_slot(slot);
         *place = Some((task, slot));
         Ok(())
     }
@@ -189,8 +203,8 @@ impl<'a, const N: usize> Executor<'a, N> {
     /// [`Executor::sleep_ticks`].
     pub fn poll_once(&mut self) -> bool {
         turn();
-        if let Some(_p) = Polling::enter() {
-            let clock = PassClock::start();
+        let clock = PassClock::start();
+        {
             for place in self.tasks.iter_mut() {
                 let Some((task, slot)) = place else { continue };
                 if !slot.ready.get() {
@@ -207,7 +221,9 @@ impl<'a, const N: usize> Executor<'a, N> {
                     waker::give(s);
                 }
             }
-            #[cfg(feature = "alloc")]
+        }
+        #[cfg(feature = "alloc")]
+        if let Some(_p) = Polling::enter() {
             crate::local::poll_ready(&clock);
         }
         !self.is_empty()
@@ -237,8 +253,9 @@ impl<const N: usize> Drop for Executor<'_, N> {
 }
 
 /// Runs `fut` to its end on the main thread, sleeping between passes. The
-/// tasks of [`spawn_local`](crate::spawn_local) run meanwhile (not when
-/// `block_on` is called from inside a task: see the module).
+/// tasks of [`spawn_local`](crate::spawn_local) run meanwhile, also when
+/// `block_on` is called from inside a task (all but that task, whose poll
+/// is waiting for this call: see the module).
 pub fn block_on<F: Future>(fut: F) -> F::Output {
     platform::init();
     let mut fut = pin!(fut);

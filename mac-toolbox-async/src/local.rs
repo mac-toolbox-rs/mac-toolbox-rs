@@ -32,10 +32,19 @@ struct Task<F: Future> {
     out: Cell<Option<F::Output>>,
 }
 
+/// What one poll of a task came to.
+#[derive(PartialEq, Eq)]
+enum Step {
+    /// Done or aborted.
+    Ended,
+    Pending,
+    /// Being polled already (a nested pass inside its own poll): not now.
+    Busy,
+}
+
 trait Erased {
     fn header(&self) -> &Header;
-    /// Polls; true when the task has ended (done or aborted).
-    fn poll(&self) -> bool;
+    fn poll(&self) -> Step;
     /// Drops the future if it is not being polled; gives whether it did.
     fn drop_future(&self) -> bool;
     /// The future is not being polled.
@@ -51,16 +60,16 @@ impl<F: Future> Erased for Task<F> {
         &self.header
     }
 
-    fn poll(&self) -> bool {
+    fn poll(&self) -> Step {
         if self.header.state.get() != RUNNING {
             self.drop_future();
-            return true;
+            return Step::Ended;
         }
         let Ok(mut fut) = self.fut.try_borrow_mut() else {
             // Being polled already (a nested pass): not now.
-            return false;
+            return Step::Busy;
         };
-        let Some(f) = fut.as_mut() else { return true };
+        let Some(f) = fut.as_mut() else { return Step::Ended };
         // SAFETY: the future lives inside an `Rc` allocation and is never
         // moved out of it: it is only dropped in place (set to None). So it
         // is pinned for its whole life.
@@ -78,9 +87,9 @@ impl<F: Future> Erased for Task<F> {
                 if let Some(j) = self.header.join.take() {
                     j.wake();
                 }
-                true
+                Step::Ended
             }
-            Poll::Pending => false,
+            Poll::Pending => Step::Pending,
         }
     }
 
@@ -108,11 +117,18 @@ impl<F: Future> Joinable<F::Output> for Task<F> {
     }
 }
 
+/// The tasks, each at its waker slot's number, so the ready list (which
+/// holds slots) leads to its tasks without a search.
 struct Local {
-    tasks: Vec<Rc<dyn Erased>>,
+    by_slot: Vec<Option<Rc<dyn Erased>>>,
+    count: usize,
 }
 
-static LOCAL: MainCell<Local> = MainCell::new(Local { tasks: Vec::new() });
+static LOCAL: MainCell<Local> = MainCell::new(Local { by_slot: Vec::new(), count: 0 });
+
+fn task_at(id: usize) -> Option<Rc<dyn Erased>> {
+    LOCAL.with(|l| l.by_slot.get(id).cloned().flatten())
+}
 
 /// The task was aborted (or the runtime shut down) before it finished.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -137,63 +153,101 @@ impl std::error::Error for Cancelled {}
 pub fn spawn_local<F: Future + 'static>(fut: F) -> JoinHandle<F::Output> {
     platform::init();
     let slot = waker::take().expect("aio: no waker slot");
-    slot.ready.set();
-    platform::pending().set();
     let task: Rc<Task<F>> = Rc::new(Task {
         header: Header { slot, state: Cell::new(RUNNING), join: Cell::new(None) },
         fut: RefCell::new(Some(fut)),
         out: Cell::new(None),
     });
     let erased: Rc<dyn Erased> = task.clone();
-    LOCAL.with(|l| l.tasks.push(erased));
+    let id = slot.id();
+    LOCAL.with(|l| {
+        if l.by_slot.len() <= id {
+            l.by_slot.resize(id + 1, None);
+        }
+        l.by_slot[id] = Some(erased);
+        l.count += 1;
+    });
+    waker::wake_slot(slot);
     JoinHandle { task }
 }
 
-/// Polls the woken tasks once each (the pass's task half). Tasks spawned
-/// during the pass are polled on the next one.
+/// Polls the woken tasks once each (the pass's task half): those on the
+/// ready list when the pass starts; tasks woken during the pass (spawned
+/// ones too) are polled on the next one. Stops at the pass's time budget,
+/// leaving the rest on the list.
 pub(crate) fn poll_ready(clock: &PassClock) {
-    let n = LOCAL.with(|l| l.tasks.len());
-    let mut i = 0;
-    let mut ended = false;
-    while i < n {
-        let t = LOCAL.with(|l| l.tasks.get(i).cloned());
-        let Some(t) = t else { break };
-        i += 1;
-        let h = t.header();
-        let aborted = h.state.get() != RUNNING;
-        if !aborted && !h.slot.ready.get() {
-            continue;
+    if waker::take_foreign() {
+        // A wake from another thread set a flag without the list: look at
+        // every task once.
+        let n = LOCAL.with(|l| l.by_slot.len());
+        for id in 0..n {
+            if let Some(t) = task_at(id) {
+                if t.header().slot.ready.get() {
+                    waker::requeue(t.header().slot);
+                }
+            }
         }
+    }
+    let mut batch = waker::take_ready();
+    let mut ended: Vec<usize> = Vec::new();
+    while let Some(slot) = batch.pop() {
         if !clock.left() {
+            // The slot goes back with the rest (still marked queued).
+            waker::put_back(waker::Batch::with_front(slot, batch));
             PassClock::stopped();
             break;
         }
-        h.slot.ready.clear();
-        if t.poll() {
-            ended = true;
+        waker::unqueue(slot);
+        // Not a task of ours (block_on's or an Executor's slot): their own
+        // loops look at the flag.
+        let Some(t) = task_at(slot.id()) else { continue };
+        let h = t.header();
+        if h.state.get() == RUNNING && !slot.ready.get() {
+            continue;
+        }
+        slot.ready.clear();
+        match t.poll() {
+            Step::Ended => ended.push(slot.id()),
+            Step::Pending => {}
+            // Its poll is under way further up the stack: for a later pass.
+            Step::Busy => waker::requeue(slot),
         }
     }
-    if ended {
-        tidy();
+    if !ended.is_empty() {
+        tidy(&ended);
     }
 }
 
-/// Takes ended tasks off the list: their futures are dropped (outside the
-/// list's borrow: a future's drop may do anything) and their slots given
+/// Takes ended tasks off the table: their futures are dropped (outside the
+/// table's borrow: a future's drop may do anything) and their slots given
 /// back (the Rc's last owner may be a JoinHandle, which only reads the
-/// output).
-fn tidy() {
+/// output). A task whose future is being polled further up the stack (it
+/// was aborted meanwhile) is left for a later pass.
+fn tidy(ended: &[usize]) {
     let mut gone: Vec<Rc<dyn Erased>> = Vec::new();
+    let mut later: Vec<&'static Slot> = Vec::new();
     LOCAL.with(|l| {
-        let mut k = 0;
-        while k < l.tasks.len() {
-            if l.tasks[k].header().state.get() != RUNNING && l.tasks[k].idle() {
-                gone.push(l.tasks.remove(k));
+        for &id in ended {
+            let Some(Some(t)) = l.by_slot.get(id) else { continue };
+            if t.header().state.get() == RUNNING {
+                continue;
+            }
+            if t.idle() {
+                gone.push(l.by_slot[id].take().unwrap());
+                l.count -= 1;
             } else {
-                k += 1;
+                later.push(t.header().slot);
             }
         }
+        if l.count == 0 {
+            // Nothing left: the table's memory goes back too (a burst of
+            // tasks does not keep it).
+            l.by_slot = Vec::new();
+        }
     });
+    for s in later {
+        waker::requeue(s);
+    }
     for t in gone {
         t.drop_future();
         waker::give(t.header().slot);
@@ -202,13 +256,22 @@ fn tidy() {
 
 /// Tasks not yet ended.
 pub fn tasks() -> usize {
-    LOCAL.with(|l| l.tasks.len())
+    LOCAL.with(|l| l.count)
 }
 
 /// Drops every task (at the program's end).
 pub(crate) fn shutdown() {
     loop {
-        let t = LOCAL.with(|l| l.tasks.pop());
+        let t = LOCAL.with(|l| {
+            let t = l.by_slot.iter_mut().rev().find_map(|t| t.take());
+            if t.is_some() {
+                l.count -= 1;
+            } else {
+                l.by_slot = Vec::new();
+                l.count = 0;
+            }
+            t
+        });
         let Some(t) = t else { break };
         let h = t.header();
         if h.state.get() == RUNNING {
@@ -241,8 +304,7 @@ impl<T> JoinHandle<T> {
         // Dropped now, unless it is being polled (then after that poll); its
         // slot goes back when the executor next tidies the list.
         self.task.drop_future();
-        h.slot.ready.set();
-        platform::pending().set();
+        waker::wake_slot(h.slot);
         if let Some(j) = h.join.take() {
             j.wake();
         }

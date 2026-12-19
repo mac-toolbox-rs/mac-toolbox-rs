@@ -546,7 +546,15 @@ pub fn next_event(sleep: i16) -> Event {
                 // may be ready again), else no later than the next timer.
                 #[cfg(feature = "async")]
                 let rest = if tasks_ran { 0 } else { mac_toolbox_async::runtime::sleep_ticks(rest as u32) as i32 };
+                #[cfg(feature = "async")]
+                let before = sys::TickCount();
                 sys::WaitNextEvent(-1, event, rest, null_mut());
+                // With tasks: a wait that overslept shows in the runtime's
+                // stats (a task's timer was late by that much).
+                #[cfg(feature = "async")]
+                if crate::tasks::started() {
+                    mac_toolbox_async::runtime::note_wait(rest as u32, sys::TickCount().wrapping_sub(before));
+                }
             } else {
                 sys::SystemTask();
                 sys::GetNextEvent(-1, event);

@@ -267,9 +267,9 @@ check: check-glue
     cargo check -p mac-toolbox-base --target {{ppc}} --features aio,alloc
     cargo check -p mac-toolbox-base --target {{m68k}} --features aio,alloc
     cargo check -p mac-toolbox-async --target {{ppc}} --examples
-    cargo check -p mac-toolbox-async --target {{ppc}} --features alloc --example aio_tasks --example aio_files --example aio_net
+    cargo check -p mac-toolbox-async --target {{ppc}} --features alloc --example aio_tasks --example aio_files --example aio_net --example aio_regress --example aio_noinit
     cargo check -p mac-toolbox-async --target {{m68k}} --examples
-    cargo check -p mac-toolbox-async --target {{m68k}} --features alloc --example aio_tasks --example aio_files --example aio_net
+    cargo check -p mac-toolbox-async --target {{m68k}} --features alloc --example aio_tasks --example aio_files --example aio_net --example aio_regress --example aio_noinit
     cargo check -p mac-toolbox-async --target {{ppc}} --features alloc --example async_many
     cargo check -p mac-toolbox-async --target {{m68k}} --features alloc --example async_many
     cargo check -p mac-toolbox --target {{ppc}} --features gui,async --example async_plus --example async_fetch

@@ -4,6 +4,19 @@
 //! on the main thread and wait while they say `kOTNoDataErr` / `kOTFlowErr`.
 //! So nothing is in flight between two polls: a dropped future leaves no
 //! call behind, and a read fills the caller's own buffer.
+//!
+//! The connect is the exception: a synchronous `OTConnect` waits for the
+//! connection whatever the blocking mode (measured on Mac OS 9: 75 to 108 s
+//! for an address that does not answer, with every task and the event loop
+//! stopped). So the endpoint is asynchronous while it connects: `OTConnect`
+//! returns at once, the notifier counts `T_CONNECT` or `T_DISCONNECT`, and
+//! the future takes the result (`OTRcvConnect`) and makes the endpoint
+//! synchronous again. A connect dropped meanwhile closes the endpoint.
+//!
+//! A call that finds its data (or room) at once takes a unit of the
+//! cooperative budget, as the File Manager's calls do (see `coop`): a task
+//! reading what has arrived byte by byte gives the loop a turn every 8
+//! reads or every tick.
 
 use core::ffi::c_void;
 use core::mem::size_of;
@@ -12,6 +25,7 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use core::task::{Context, Poll, Waker};
 
 use super::super::cell::MainCell;
+use super::super::coop;
 use super::super::io::{Error, ErrorKind, Result};
 use super::super::irq;
 use super::SocketAddrV4;
@@ -180,6 +194,9 @@ pub(crate) struct Stream {
     block: *mut Block,
     /// `T_ORDREL` received: reads give 0.
     eof: bool,
+    /// `T_DISCONNECT` received (a reset): reads and writes give
+    /// `NotConnected` after the one `ConnectionReset`.
+    reset: bool,
     closed: bool,
 }
 
@@ -223,12 +240,19 @@ impl Stream {
             });
             sys::OTInstallNotifier(ep, Some(mtb_aio_ot_notifier), block as *mut c_void);
             sys::OTSetNonBlocking(ep);
-            Ok(Stream { block, eof: false, closed: false })
+            Ok(Stream { block, eof: false, reset: false, closed: false })
         }
     }
 
     /// Tries `attempt`; `None` means "not yet": wait for the next event.
+    /// A call that succeeds takes a unit of the cooperative budget; with
+    /// the budget spent, this yields once (before the attempt, so nothing
+    /// taken from the endpoint is held back).
     fn poll_ready<T>(&mut self, cx: &mut Context<'_>, mut attempt: impl FnMut(&mut Self) -> Option<T>) -> Poll<T> {
+        if !coop::consume() {
+            cx.waker().wake_by_ref();
+            return Poll::Pending;
+        }
         // SAFETY: main thread; our live block. The count is read before the
         // attempt, so an event during it shows as a difference.
         unsafe {
@@ -251,31 +275,56 @@ impl Stream {
     }
 
     fn check_open(&self) -> Result<()> {
-        if self.ep().is_null() {
+        if self.ep().is_null() || self.reset {
             Err(Error::new(ErrorKind::NotConnected))
         } else {
             Ok(())
         }
     }
 
-    fn look_error(&self) -> Error {
-        // SAFETY: our endpoint.
-        unsafe {
-            let look = sys::OTLook(self.ep());
-            if look == T_DISCONNECT {
-                sys::OTRcvDisconnect(self.ep(), null_mut());
-                Error::from_os(CONN_REFUSED)
+    /// Takes a `T_DISCONNECT` and gives its reason as an error: the TCP
+    /// module's reason is a UNIX error number (`ECONNREFUSED`, `ETIMEDOUT`,
+    /// `ECONNRESET`, ...), which Open Transport's errors spell -3199 - errno.
+    fn take_disconnect(&mut self, default: i32) -> Error {
+        self.reset = true;
+        // SAFETY: our endpoint; `discon` is a zeroed TDiscon with no buffer
+        // for data (maxlen 0), alive across the call.
+        let reason = unsafe {
+            let mut discon: sys::TDiscon = core::mem::zeroed();
+            if sys::OTRcvDisconnect(self.ep(), &mut discon) == 0 {
+                discon.reason as i32
             } else {
-                Error::from_os(LOOK)
+                0
             }
+        };
+        let code = match reason {
+            r if r > 0 && r < 200 => -3199 - r,
+            r if r < 0 => r,
+            _ => default,
+        };
+        Error::from_os(code)
+    }
+
+    fn look_error(&mut self, default: i32) -> Error {
+        // SAFETY: our endpoint.
+        let look = unsafe { sys::OTLook(self.ep()) };
+        if look == T_DISCONNECT {
+            self.take_disconnect(default)
+        } else {
+            Error::from_os(LOOK)
         }
     }
 
     pub(crate) async fn connect(addr: SocketAddrV4) -> Result<Stream> {
         let mut s = Self::open()?;
         let mut inet = InetAddress { family: 2, port: addr.port(), host: addr.ip().to_bits(), unused: [0; 8] };
+        // Asynchronous for the connect (see the module): OTConnect returns
+        // at once, and the notifier counts the connection's event.
+        // SAFETY: our endpoint, on the main thread.
+        unsafe { sys::OTSetAsynchronous(s.ep()) };
         // SAFETY: a zeroed TCall whose address buffer is `inet`, alive across
-        // the call (nonblocking: Open Transport copies it before returning).
+        // the call (Open Transport copies the address before returning, in
+        // either mode).
         let r = unsafe {
             let mut call: sys::TCall = core::mem::zeroed();
             call.addr = sys::TNetbuf {
@@ -285,38 +334,52 @@ impl Stream {
             };
             sys::OTConnect(s.ep(), &mut call, null_mut())
         };
-        if r == 0 {
-            return Ok(s);
+        if r != 0 && r != NO_DATA {
+            return Err(if r == LOOK { s.look_error(CONN_REFUSED) } else { Error::from_os(r) });
         }
-        if r == LOOK {
-            return Err(s.look_error());
-        }
-        if r != NO_DATA {
-            return Err(Error::from_os(r));
-        }
+        // Waits for T_CONNECT (or T_DISCONNECT). The connect asks for no
+        // budget: it completes once.
         core::future::poll_fn(|cx| {
-            s.poll_ready(cx, |s| {
+            // SAFETY: main thread; our live block (as in `poll_ready`).
+            unsafe {
+                let n = addr_of_mut!((*s.block).notify);
+                let seen = (*n).events.load(Ordering::SeqCst);
                 if let Err(e) = s.check_open() {
-                    return Some(Err(e));
+                    return Poll::Ready(Err(e));
                 }
-                // SAFETY: our endpoint.
-                let look = unsafe { sys::OTLook(s.ep()) };
+                let look = sys::OTLook(s.ep());
                 if look == T_CONNECT {
-                    // SAFETY: as above; no call information wanted.
-                    let r = unsafe { sys::OTRcvConnect(s.ep(), null_mut()) };
-                    Some(if r == 0 { Ok(()) } else { Err(Error::from_os(r)) })
-                } else if look == T_DISCONNECT {
-                    Some(Err(s.look_error()))
-                } else {
-                    None
+                    (*n).waker = None;
+                    // No call information wanted.
+                    let r = sys::OTRcvConnect(s.ep(), null_mut());
+                    return Poll::Ready(if r == 0 { Ok(()) } else { Err(Error::from_os(r)) });
                 }
-            })
+                if look == T_DISCONNECT {
+                    (*n).waker = None;
+                    return Poll::Ready(Err(s.take_disconnect(CONN_REFUSED)));
+                }
+                (*n).seen = seen;
+                match &(*n).waker {
+                    Some(w) if w.will_wake(cx.waker()) => {}
+                    _ => (*n).waker = Some(cx.waker().clone()),
+                }
+                if (*n).events.load(Ordering::SeqCst) != seen {
+                    cx.waker().wake_by_ref();
+                }
+                Poll::Pending
+            }
         })
         .await?;
+        // Synchronous (and nonblocking) again for reads and writes.
+        // SAFETY: our endpoint, connected; main thread.
+        unsafe { sys::OTSetSynchronous(s.ep()) };
         Ok(s)
     }
 
     pub(crate) fn poll_read(&mut self, cx: &mut Context<'_>, buf: &mut [u8]) -> Poll<Result<usize>> {
+        if self.reset {
+            return Poll::Ready(Err(Error::new(ErrorKind::NotConnected)));
+        }
         if buf.is_empty() || self.eof {
             return Poll::Ready(Ok(0));
         }
@@ -341,9 +404,7 @@ impl Stream {
                     s.eof = true;
                     Some(Ok(0))
                 } else if look == T_DISCONNECT {
-                    // SAFETY: as above.
-                    unsafe { sys::OTRcvDisconnect(s.ep(), null_mut()) };
-                    Some(Err(Error::from_os(CONN_RESET)))
+                    Some(Err(s.take_disconnect(CONN_RESET)))
                 } else {
                     None
                 }
@@ -372,7 +433,7 @@ impl Stream {
             } else if r == FLOW || r == NO_DATA {
                 None
             } else if r == LOOK {
-                Some(Err(s.look_error()))
+                Some(Err(s.look_error(CONN_RESET)))
             } else {
                 Some(Err(Error::from_os(r)))
             }

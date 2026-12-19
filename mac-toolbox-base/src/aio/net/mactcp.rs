@@ -342,8 +342,11 @@ impl Stream {
             return Poll::Ready(Ok(0));
         }
         if let Some((op, l, p)) = &mut self.tx {
-            if *l != len || *p != data.as_ptr() as usize {
-                // A send of a dropped future: let it end first.
+            // The same send re-polled: the same bytes (a send in flight is
+            // only read, so they can be compared), and no future dropped it.
+            if *l != len || *p == usize::MAX || !op.buf_starts_with(&data[..len]) {
+                // A send of a dropped future (or other bytes): let it end
+                // first; the stream then carries both, in order.
                 if op.poll_done(cx).is_pending() {
                     return Poll::Pending;
                 }

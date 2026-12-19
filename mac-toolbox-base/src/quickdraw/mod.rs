@@ -81,6 +81,16 @@ pub fn qd_globals_mut_ptr() -> *mut globals::QDGlobals {
     return unsafe { __tb_qdVars };
 }
 
+/// Whether the Window Manager has been started through this crate's
+/// QuickDraw globals (`thePort` is set: `InitWindows` opened its port), so
+/// that `WaitNextEvent` and `SystemTask` may be called. False before
+/// `init::init_all` (or the app frameworks' start-up).
+pub fn toolbox_started() -> bool {
+    // SAFETY: a read of a field of the crate's own globals (or A/UX's); the
+    // Toolbox writes `thePort` only on this thread.
+    unsafe { !core::ptr::read_volatile(core::ptr::addr_of!((*qd_globals_ptr()).0.thePort)).is_null() }
+}
+
 /// Get a const pointer to QD_GLOBALS for reading.
 #[inline]
 fn qd_globals_ptr() -> *const globals::QDGlobals {

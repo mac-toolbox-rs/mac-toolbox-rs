@@ -72,6 +72,13 @@ mod mac {
         aio::coop::reset()
     }
 
+    /// Takes a unit of the cooperative budget: false when the caller must
+    /// yield once.
+    #[inline]
+    pub(crate) fn coop_consume() -> bool {
+        aio::coop::consume()
+    }
+
     /// True on the main thread (always without std).
     #[inline]
     pub(crate) fn is_main() -> bool {
@@ -91,6 +98,21 @@ mod mac {
 
     pub(crate) fn shutdown_io() {
         aio::shutdown();
+    }
+
+    /// Counts a wait that took longer than asked (`Stats::max_oversleep`,
+    /// `long_oversleeps`).
+    pub(crate) fn record_wait(ticks: u32, took: u32) {
+        if took > ticks {
+            let over = took - ticks;
+            if over >= 10 {
+                LONG_OVERSLEEPS.store(LONG_OVERSLEEPS.load(Relaxed).wrapping_add(1), Relaxed);
+            }
+            if over > MAX_OVERSLEEP.load(Relaxed) {
+                MAX_OVERSLEEP.store(over, Relaxed);
+                MAX_OVERSLEEP_ASKED.store(ticks, Relaxed);
+            }
+        }
     }
 
     static HAVE_WNE: AtomicU32 = AtomicU32::new(0);
@@ -138,6 +160,18 @@ mod mac {
             return;
         }
         WAITS.store(WAITS.load(Relaxed).wrapping_add(1), Relaxed);
+        // 68k: a program that has not started the Toolbox (no
+        // `init::init_all`) must not call WaitNextEvent or SystemTask
+        // (measured: System 7.6.1 on a Quadra 800 stopped with error type 1
+        // in `WaitNextEvent` called before `InitWindows`). It waits on the
+        // clock instead, ended early by `PENDING`.
+        #[cfg(target_arch = "m68k")]
+        if !mac_toolbox_base::quickdraw::toolbox_started() {
+            // SAFETY: TickCount has no arguments and needs no Toolbox start.
+            let start = unsafe { sys::TickCount() };
+            while unsafe { sys::TickCount() }.wrapping_sub(start) < ticks && !pending().get() {}
+            return;
+        }
         if has_wne() {
             let mut event = sys::EventRecord::default();
             // SAFETY: main thread; `event` is a valid record; mask 0 takes no
@@ -146,16 +180,7 @@ mod mac {
             unsafe { sys::WaitNextEvent(0, &mut event, ticks.min(0x7FFF_FFFF) as i32, core::ptr::null_mut()) };
             // SAFETY: as above.
             let took = unsafe { sys::TickCount() }.wrapping_sub(start);
-            if took > ticks {
-                let over = took - ticks;
-                if over >= 10 {
-                    LONG_OVERSLEEPS.store(LONG_OVERSLEEPS.load(Relaxed).wrapping_add(1), Relaxed);
-                }
-                if over > MAX_OVERSLEEP.load(Relaxed) {
-                    MAX_OVERSLEEP.store(over, Relaxed);
-                    MAX_OVERSLEEP_ASKED.store(ticks, Relaxed);
-                }
-            }
+            record_wait(ticks, took);
         } else {
             // SAFETY: main thread; SystemTask has no arguments.
             unsafe { sys::SystemTask() };
@@ -267,7 +292,21 @@ mod host {
             max
         }
     }
-    pub(crate) fn coop_reset() {}
+    pub(crate) fn coop_reset() {
+        COOP.store(8, SeqCst)
+    }
+    /// The host's budget: 8 units per task poll (no clock part).
+    static COOP: AtomicU32 = AtomicU32::new(8);
+    pub(crate) fn coop_consume() -> bool {
+        let left = COOP.load(SeqCst);
+        if left == 0 {
+            COOP.store(8, SeqCst);
+            false
+        } else {
+            COOP.store(left - 1, SeqCst);
+            true
+        }
+    }
     pub(crate) fn is_main() -> bool {
         true
     }
@@ -276,6 +315,7 @@ mod host {
     pub(crate) fn sleeps_in_wne() -> bool {
         true
     }
+    pub(crate) fn record_wait(_ticks: u32, _took: u32) {}
     /// Moves the fake clock on by `ms`.
     pub(crate) fn idle_wait_ms(ms: u32) {
         NOW.fetch_add(ms, SeqCst);

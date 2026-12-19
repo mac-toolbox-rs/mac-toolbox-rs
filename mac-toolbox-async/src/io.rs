@@ -168,6 +168,144 @@ pub trait AsyncWriteExt: AsyncWrite + Unpin {
 
 impl<T: AsyncWrite + Unpin + ?Sized> AsyncWriteExt for T {}
 
+// --- Buffered reading --------------------------------------------------------
+
+/// Reads through a buffer of `N` bytes (512 by default; no allocator
+/// needed): line protocols read a line with one call of the source per
+/// buffer full instead of one per byte (`AsyncReadExt::read_until` reads a
+/// byte at a time, so as to take nothing past the delimiter).
+pub struct BufReader<R, const N: usize = 512> {
+    inner: R,
+    buf: [u8; N],
+    pos: usize,
+    len: usize,
+}
+
+impl<R: AsyncRead + Unpin, const N: usize> BufReader<R, N> {
+    pub fn new(inner: R) -> Self {
+        BufReader { inner, buf: [0; N], pos: 0, len: 0 }
+    }
+
+    pub fn get_ref(&self) -> &R {
+        &self.inner
+    }
+
+    /// The source (reading from it directly skips what is buffered).
+    pub fn get_mut(&mut self) -> &mut R {
+        &mut self.inner
+    }
+
+    /// The source; what was buffered is lost.
+    pub fn into_inner(self) -> R {
+        self.inner
+    }
+
+    /// What is buffered and not yet taken.
+    pub fn buffer(&self) -> &[u8] {
+        &self.buf[self.pos..self.len]
+    }
+
+    /// The buffered bytes, reading more when there are none: empty at the end.
+    pub fn poll_fill_buf(&mut self, cx: &mut Context<'_>) -> Poll<Result<&[u8]>> {
+        if self.pos >= self.len {
+            let n = match Pin::new(&mut self.inner).poll_read(cx, &mut self.buf) {
+                Poll::Ready(Ok(n)) => n,
+                Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+                Poll::Pending => return Poll::Pending,
+            };
+            self.pos = 0;
+            self.len = n;
+        }
+        Poll::Ready(Ok(&self.buf[self.pos..self.len]))
+    }
+
+    /// Marks `n` buffered bytes taken.
+    pub fn consume(&mut self, n: usize) {
+        self.pos = (self.pos + n).min(self.len);
+    }
+
+    /// Reads up to and including `byte` (or the end), appending to `v`; the
+    /// count (0 at the end).
+    #[cfg(feature = "alloc")]
+    pub async fn read_until(&mut self, byte: u8, v: &mut alloc::vec::Vec<u8>) -> Result<usize> {
+        let mut total = 0;
+        loop {
+            let (done, used) = {
+                let avail = poll_fn(|cx| match self.poll_fill_buf(cx) {
+                    Poll::Ready(Ok(_)) => Poll::Ready(Ok(())),
+                    Poll::Ready(Err(e)) => Poll::Ready(Err(e)),
+                    Poll::Pending => Poll::Pending,
+                })
+                .await;
+                avail?;
+                let avail = self.buffer();
+                if avail.is_empty() {
+                    return Ok(total);
+                }
+                match avail.iter().position(|b| *b == byte) {
+                    Some(i) => {
+                        v.extend_from_slice(&avail[..=i]);
+                        (true, i + 1)
+                    }
+                    None => {
+                        v.extend_from_slice(avail);
+                        (false, avail.len())
+                    }
+                }
+            };
+            self.consume(used);
+            total += used;
+            if done {
+                return Ok(total);
+            }
+        }
+    }
+
+    /// Reads a line (up to and including `\n`, or to the end), appending it
+    /// to `s` (bytes that are not UTF-8 become U+FFFD); the count of bytes.
+    #[cfg(feature = "alloc")]
+    pub async fn read_line(&mut self, s: &mut alloc::string::String) -> Result<usize> {
+        let mut v = alloc::vec::Vec::new();
+        let n = self.read_until(b'\n', &mut v).await?;
+        s.push_str(&alloc::string::String::from_utf8_lossy(&v));
+        Ok(n)
+    }
+}
+
+impl<R: AsyncRead + Unpin, const N: usize> AsyncRead for BufReader<R, N> {
+    fn poll_read(self: Pin<&mut Self>, cx: &mut Context<'_>, out: &mut [u8]) -> Poll<Result<usize>> {
+        let this = self.get_mut();
+        // A read as large as the buffer with nothing buffered goes straight
+        // to the source.
+        if this.pos >= this.len && out.len() >= N {
+            return Pin::new(&mut this.inner).poll_read(cx, out);
+        }
+        let n = match this.poll_fill_buf(cx) {
+            Poll::Ready(Ok(b)) => {
+                let n = b.len().min(out.len());
+                out[..n].copy_from_slice(&b[..n]);
+                n
+            }
+            Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+            Poll::Pending => return Poll::Pending,
+        };
+        this.consume(n);
+        Poll::Ready(Ok(n))
+    }
+}
+
+impl<R: AsyncRead + AsyncWrite + Unpin, const N: usize> AsyncWrite for BufReader<R, N> {
+    fn poll_write(self: Pin<&mut Self>, cx: &mut Context<'_>, data: &[u8]) -> Poll<Result<usize>> {
+        Pin::new(&mut self.get_mut().inner).poll_write(cx, data)
+    }
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_flush(cx)
+    }
+    fn poll_close(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_close(cx)
+    }
+}
+
 // --- The Mac's I/O types --------------------------------------------------
 
 #[cfg(any(target_arch = "m68k", target_arch = "powerpc"))]

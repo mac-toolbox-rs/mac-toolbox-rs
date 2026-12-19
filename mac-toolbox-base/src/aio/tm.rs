@@ -104,8 +104,13 @@ fn revised_time_manager() -> bool {
 }
 
 /// Primes the task to fire in `delay_ms` milliseconds (at least 1), taking
-/// back an earlier priming. Main thread; only when [`available`].
+/// back an earlier priming. Main thread (checked with std: `InsTime` and
+/// `PrimeTime` are not for preemptive tasks); only when [`available`]. For
+/// mac-toolbox-async's timer queue, which owns the one task: a program that
+/// primes it too would take that queue's priming away.
+#[doc(hidden)]
 pub fn arm(delay_ms: u32) {
+    crate::main_thread::assert_main("aio::tm::arm");
     if !available() {
         return;
     }
@@ -134,7 +139,9 @@ pub fn arm(delay_ms: u32) {
     super::ensure_exit_hook();
 }
 
-/// Takes the task out of the Time Manager's queue. Main thread.
+/// Takes the task out of the Time Manager's queue. Main thread (or the
+/// exit hook, wherever the program ends). For mac-toolbox-async's timer queue.
+#[doc(hidden)]
 pub fn disarm() {
     if INSTALLED.load(Relaxed) != 0 {
         // SAFETY: main thread; the task is installed (see `arm`).

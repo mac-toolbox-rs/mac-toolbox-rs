@@ -9,8 +9,12 @@
 //! a stream dropped while its read is in flight (nothing left in flight);
 //! `timeout` on a read that gets nothing (TimedOut, and the stream still
 //! works after); a connection to a closed port (ConnectionRefused); an
-//! orderly `shutdown`. Without TCP/IP (the Quadra's CD system): NetworkDown
-//! and the program goes on.
+//! orderly `shutdown`; a `timeout` on a connect to an address that does not
+//! answer (it ends on time, and another task keeps running meanwhile: Open
+//! Transport's connect used to block the program for 75 s); 8 KB of echoed
+//! lines read a byte at a time while another task ticks (the cooperative
+//! budget keeps it ticking). Without TCP/IP (the Quadra's CD system):
+//! NetworkDown and the program goes on.
 
 #![no_std]
 #![no_main]
@@ -20,19 +24,41 @@ extern crate alloc;
 
 mod common;
 
+use alloc::rc::Rc;
 use alloc::vec::Vec;
+use core::cell::Cell;
 use core::time::Duration;
 
 use common::{ticks, Report};
 use mac_toolbox_async::io::{self, AsyncReadExt, ErrorKind};
 use mac_toolbox_async::net::{self, Stack, TcpStream};
 use mac_toolbox_async::time::{sleep, timeout, Elapsed};
-use mac_toolbox_async::{block_on, runtime, select, Either};
+use mac_toolbox_async::{block_on, runtime, select, spawn_local, Either};
 use mac_toolbox_macros::mac_main;
 
 const SERVER: &str = "10.0.2.2:47652";
 const CLOSED: &str = "10.0.2.2:47653";
 const ROUNDS: u32 = 50;
+/// An address that does not answer (TEST-NET-1).
+const SILENT: &str = "192.0.2.1:80";
+
+/// A task that sleeps 17 ms at a time and keeps the longest gap (ticks)
+/// between its wake-ups, until `stop`.
+fn gap_ticker() -> (Rc<Cell<bool>>, Rc<Cell<u32>>, mac_toolbox_async::JoinHandle<()>) {
+    let stop = Rc::new(Cell::new(false));
+    let gap = Rc::new(Cell::new(0u32));
+    let (s, g) = (stop.clone(), gap.clone());
+    let h = spawn_local(async move {
+        let mut last = ticks();
+        while !s.get() {
+            sleep(ms(17)).await;
+            let now = ticks();
+            g.set(g.get().max(now.wrapping_sub(last)));
+            last = now;
+        }
+    });
+    (stop, gap, h)
+}
 
 fn ms(n: u64) -> Duration {
     Duration::from_millis(n)
@@ -119,6 +145,44 @@ fn run(r: &mut Report, stack: Stack) {
         ),
     );
 
+    // 8 KB of echoed lines, read a byte at a time once they have all come
+    // (they wait in the stack's buffer), while another task ticks: the
+    // reads take from the cooperative budget, so the ticker keeps running.
+    let line64 = {
+        let mut l = [b'x'; 64];
+        l[62] = b'\r';
+        l[63] = b'\n';
+        l
+    };
+    let os0 = runtime::stats().long_oversleeps;
+    let drained = block_on(async {
+        for _ in 0..128 {
+            s.write_all(&line64).await?;
+        }
+        sleep(ms(1500)).await;
+        let (stop, gap, h) = gap_ticker();
+        let t = ticks();
+        let mut lines = 0u32;
+        while lines < 128 {
+            let mut v = Vec::new();
+            timeout(Duration::from_secs(10), s.read_until(b'\n', &mut v)).await.map_err(io::Error::from)??;
+            if v.as_slice() != line64 {
+                break;
+            }
+            lines += 1;
+        }
+        let took = ticks().wrapping_sub(t);
+        stop.set(true);
+        let _ = h.await;
+        Ok::<_, io::Error>((lines, took, gap.get()))
+    });
+    let overslept = runtime::stats().long_oversleeps - os0;
+    r.check(
+        matches!(drained, Ok((128, _, g)) if g <= 6 || overslept > 0),
+        "8 KB bytewise + ticker",
+        format_args!("{} {:?} (lines, ticks, ticker's longest gap); oversleeps {}", tag, drained, overslept),
+    );
+
     // A read dropped while in flight; the data comes with the next read.
     let kept = block_on(async {
         let mut b = [0u8; 16];
@@ -133,6 +197,31 @@ fn run(r: &mut Report, stack: Stack) {
         matches!(&kept, Ok((true, _, v)) if v.as_slice() == b"ping\r\n"),
         "dropped read",
         format_args!("{} {:?}", tag, kept.as_ref().map(|k| (k.0, k.1, k.2.len()))),
+    );
+
+    // A connect to an address that does not answer, under an 800 ms
+    // timeout, while another task ticks.
+    let os0 = runtime::stats().long_oversleeps;
+    let (stop, gap, h) = gap_ticker();
+    let t = ticks();
+    let silent = block_on(timeout(ms(800), TcpStream::connect(SILENT)));
+    let took = ticks().wrapping_sub(t);
+    stop.set(true);
+    let _ = block_on(h);
+    let overslept = runtime::stats().long_oversleeps - os0;
+    let in_flight = runtime::stats().io.in_flight;
+    r.check(
+        matches!(silent, Err(Elapsed)) && took <= 72 && (gap.get() <= 6 || overslept > 0),
+        "connect timeout",
+        format_args!(
+            "{} {:?} after {}t, ticker's longest gap {}t, oversleeps {}, in flight {}",
+            tag,
+            silent.as_ref().map(|c| c.as_ref().err().copied()),
+            took,
+            gap.get(),
+            overslept,
+            in_flight
+        ),
     );
 
     // Timeout on a read that gets nothing; the stream works after.

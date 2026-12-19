@@ -19,6 +19,13 @@ pub enum ErrorKind {
     /// The call was aborted (`abortErr`, a `KillIO`, a released stream).
     Interrupted,
     OutOfMemory,
+    /// The disk is full (`dskFulErr`).
+    StorageFull,
+    /// In use by someone else: a serial port already open, a file open
+    /// for writing elsewhere (`portInUse`, `fBsyErr`, `opWrErr`).
+    ResourceBusy,
+    /// A path named a file where a folder was wanted.
+    NotADirectory,
     InvalidInput,
     Unsupported,
     Other,
@@ -111,6 +118,9 @@ impl From<Error> for std::io::Error {
             ErrorKind::UnexpectedEof => K::UnexpectedEof,
             ErrorKind::Interrupted => K::Interrupted,
             ErrorKind::OutOfMemory => K::OutOfMemory,
+            ErrorKind::StorageFull => K::StorageFull,
+            ErrorKind::ResourceBusy => K::ResourceBusy,
+            ErrorKind::NotADirectory => K::NotADirectory,
             ErrorKind::InvalidInput => K::InvalidInput,
             ErrorKind::Unsupported => K::Unsupported,
             ErrorKind::Other => K::Other,
@@ -130,13 +140,15 @@ fn kind_of(code: i32) -> ErrorKind {
     match code {
         // File Manager
         -43 | -35 | -120 | -53 => NotFound, // fnfErr, nsvErr, dirNFErr, volOffLinErr
-        -54 | -61 | -44 | -45 | -46 | -49 | -5000 => PermissionDenied, // permErr, wrPermErr, wPrErr, fLckdErr, vLckdErr, opWrErr, afpAccessDenied
+        -54 | -61 | -44 | -45 | -46 | -5000 => PermissionDenied, // permErr, wrPermErr, wPrErr, fLckdErr, vLckdErr, afpAccessDenied
+        -49 | -47 | -97 => ResourceBusy,    // opWrErr, fBsyErr, portInUse
         -48 => AlreadyExists,               // dupFNErr
         -39 => UnexpectedEof,               // eofErr
-        -108 | -34 | -42 => OutOfMemory,    // memFullErr, dskFulErr, tmfoErr
+        -108 => OutOfMemory,                // memFullErr
+        -34 => StorageFull,                 // dskFulErr
         -37 | -50 | -51 => InvalidInput,    // bdNamErr, paramErr, rfNumErr
         -27 => Interrupted,                 // abortErr (KillIO)
-        -4 | -1 => Unsupported,             // unimpErr, qErr
+        -4 | -1 | -123 => Unsupported,      // unimpErr, qErr, wrgVolTypErr (an HFS call on an MFS volume)
         // MacTCP (MacTCP.h)
         -23003..=-23000 => NetworkDown,     // ipBadLapErr, ipBadCnfgErr, ipNoCnfgErr, ipLoadErr
         -23004 | -23006 | -23010 | -23013 | -23014 => InvalidInput, // ipBadAddr, invalidLength, invalidStreamPtr, invalidBufPtr, invalidRDS/WDS

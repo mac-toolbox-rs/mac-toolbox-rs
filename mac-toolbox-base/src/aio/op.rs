@@ -103,9 +103,16 @@ const FINISHED: u8 = 2;
 
 /// The largest parameter block an operation holds.
 const PB_WORDS: usize = {
-    let a = size_of::<sys::ParamBlockRec>();
-    let b = size_of::<sys::TCPiopb>();
-    (if a > b { a } else { b }).div_ceil(4)
+    const fn max(a: usize, b: usize) -> usize {
+        if a > b {
+            a
+        } else {
+            b
+        }
+    }
+    let n = max(size_of::<sys::ParamBlockRec>(), size_of::<sys::TCPiopb>());
+    let n = max(n, size_of::<sys::CInfoPBRec>());
+    max(n, size_of::<sys::HParamBlockRec>()).div_ceil(4)
 };
 
 #[repr(C)]
@@ -397,6 +404,18 @@ impl OpBox {
         self.pb_bytes() as *mut sys::ParamBlockRec
     }
 
+    /// The parameter block as an HFS catalog block (`PBGetCatInfo`).
+    pub(crate) fn cat(&mut self) -> *mut sys::CInfoPBRec {
+        self.debug_not_in_flight();
+        self.pb_bytes() as *mut sys::CInfoPBRec
+    }
+
+    /// The parameter block as an HFS block (`PBDirCreate`).
+    pub(crate) fn hio(&mut self) -> *mut sys::HParamBlockRec {
+        self.debug_not_in_flight();
+        self.pb_bytes() as *mut sys::HParamBlockRec
+    }
+
     /// The parameter block as a MacTCP block.
     pub(crate) fn tcp(&mut self) -> *mut sys::TCPiopb {
         self.debug_not_in_flight();
@@ -430,6 +449,23 @@ impl OpBox {
             } else {
                 core::slice::from_raw_parts_mut((*h).buf, (*h).buf_len as usize)
             }
+        }
+    }
+
+    /// Whether the operation's buffer starts with `data`: for a write in
+    /// flight, whether a new write of `data` would write the same bytes.
+    /// Allowed while in flight: a write call only reads the buffer.
+    pub(crate) fn buf_starts_with(&self, data: &[u8]) -> bool {
+        // SAFETY: the buffer is `buf_len` bytes of the operation's own,
+        // initialized (the caller copied the data in before the call); a
+        // write in flight only reads it, so reading it here races with no
+        // write. The callers ask only about write calls.
+        unsafe {
+            let h = self.head();
+            if (*h).buf.is_null() || ((*h).buf_len as usize) < data.len() {
+                return false;
+            }
+            core::slice::from_raw_parts((*h).buf, data.len()) == data
         }
     }
 

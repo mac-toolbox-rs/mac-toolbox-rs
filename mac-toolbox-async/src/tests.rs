@@ -277,3 +277,175 @@ fn a_waker_kept_past_its_task_only_causes_a_spurious_poll() {
     .unwrap();
     assert!(polls.get() >= 1);
 }
+
+#[test]
+fn block_on_inside_a_task_runs_the_other_tasks() {
+    let _g = lock();
+    let other = spawn_local(async {
+        sleep(Duration::from_millis(200)).await;
+        7u32
+    });
+    let nested = spawn_local(async move { block_on(timeout(Duration::from_secs(1), other)) });
+    let r = block_on(nested).expect("nested");
+    assert_eq!(r, Ok(Ok(7)));
+    assert_eq!(tasks(), 0);
+}
+
+#[test]
+fn an_executor_inside_a_task_runs_its_own_task() {
+    let _g = lock();
+    let done = Rc::new(Cell::new(false));
+    let d = done.clone();
+    let passes = block_on(spawn_local(async move {
+        let d2 = d.clone();
+        let t = pin!(async move {
+            sleep(Duration::from_millis(50)).await;
+            d2.set(true);
+        });
+        let mut ex = Executor::<1>::new();
+        ex.spawn(t).ok();
+        let mut passes = 0;
+        while ex.poll_once() && passes < 100 {
+            runtime::idle_wait(ex.sleep_ticks(30));
+            passes += 1;
+        }
+        passes
+    }))
+    .unwrap();
+    assert!(done.get(), "inner task never finished ({passes} passes)");
+}
+
+#[test]
+fn zero_sleeps_give_other_tasks_a_turn() {
+    let _g = lock();
+    let count = Rc::new(Cell::new(0u32));
+    let c = count.clone();
+    let stop = Rc::new(Cell::new(false));
+    let s = stop.clone();
+    let other = spawn_local(async move {
+        while !s.get() {
+            yield_now().await;
+            c.set(c.get() + 1);
+        }
+    });
+    block_on(async {
+        let mut iv = interval(Duration::ZERO);
+        for _ in 0..200 {
+            sleep(Duration::ZERO).await;
+            iv.tick().await;
+        }
+    });
+    stop.set(true);
+    block_on(other).unwrap();
+    // 400 ready sleeps at 8 per poll: about 50 yields, each a turn for the other task.
+    assert!(count.get() >= 20, "the other task ran {} times", count.get());
+}
+
+#[test]
+fn a_pass_polls_only_the_woken_tasks() {
+    let _g = lock();
+    let mut hs = Vec::new();
+    for _ in 0..300 {
+        hs.push(spawn_local(sleep(Duration::from_secs(10))));
+    }
+    // First polls: each sleeps.
+    runtime::poll();
+    let before = runtime::stats().polls;
+    for _ in 0..50 {
+        runtime::poll();
+    }
+    assert_eq!(runtime::stats().polls, before, "idle passes polled tasks");
+    let one = spawn_local(async { 1 });
+    runtime::poll();
+    assert_eq!(runtime::stats().polls, before + 1);
+    for h in &hs {
+        h.abort();
+    }
+    runtime::poll();
+    assert_eq!(tasks(), 0);
+    assert_eq!(block_on(one), Ok(1));
+    assert_eq!(runtime::stats().timers, 0);
+}
+
+#[test]
+fn timers_inserted_out_of_order_and_dropped_midway() {
+    let _g = lock();
+    USE_TIMER.store(false, SeqCst);
+    let order = Rc::new(RefCell::new(Vec::new()));
+    let mut hs = Vec::new();
+    for (i, ms) in [500u64, 100, 300, 300, 50, 400, 200].into_iter().enumerate() {
+        let o = order.clone();
+        hs.push(spawn_local(async move {
+            sleep(Duration::from_millis(ms)).await;
+            o.borrow_mut().push(i);
+        }));
+    }
+    runtime::poll();
+    assert_eq!(runtime::stats().timers, 7);
+    // Drop the 300 ms one queued first, and the last (500 ms).
+    hs[2].abort();
+    hs[0].abort();
+    runtime::poll();
+    assert_eq!(runtime::stats().timers, 5);
+    block_on(sleep(Duration::from_millis(600)));
+    assert_eq!(*order.borrow(), [4, 1, 6, 3, 5]);
+    assert_eq!(runtime::stats().timers, 0);
+}
+
+#[test]
+fn notify_one_and_waiters() {
+    let _g = lock();
+    let n = Rc::new(sync::Notify::new());
+    let hits = Rc::new(Cell::new(0u32));
+    let mut hs = Vec::new();
+    for _ in 0..3 {
+        let (n, h) = (n.clone(), hits.clone());
+        hs.push(spawn_local(async move {
+            n.notified().await;
+            h.set(h.get() + 1);
+        }));
+    }
+    runtime::poll();
+    n.notify_one();
+    runtime::poll();
+    runtime::poll();
+    assert_eq!(hits.get(), 1);
+    n.notify_waiters();
+    runtime::poll();
+    runtime::poll();
+    assert_eq!(hits.get(), 3);
+    // A permit for the next waiter.
+    n.notify_one();
+    block_on(n.notified());
+    assert_eq!(tasks(), 0);
+}
+
+#[test]
+fn bufreader_reads_lines() {
+    let _g = lock();
+    struct Src(Vec<u8>, usize, u32);
+    impl io::AsyncRead for Src {
+        fn poll_read(mut self: core::pin::Pin<&mut Self>, _cx: &mut core::task::Context<'_>, buf: &mut [u8]) -> core::task::Poll<io::Result<usize>> {
+            // Three bytes a call, like a slow stream.
+            let n = buf.len().min(3).min(self.0.len() - self.1);
+            let at = self.1;
+            buf[..n].copy_from_slice(&self.0[at..at + n]);
+            self.1 += n;
+            self.2 += 1;
+            core::task::Poll::Ready(Ok(n))
+        }
+    }
+    let mut r: io::BufReader<Src, 16> = io::BufReader::new(Src(b"one\ntwo two\nthree".to_vec(), 0, 0));
+    let lines = block_on(async {
+        let mut out = Vec::new();
+        loop {
+            let mut s = std::string::String::new();
+            if r.read_line(&mut s).await.unwrap() == 0 {
+                break;
+            }
+            out.push(s);
+        }
+        out
+    });
+    assert_eq!(lines, ["one\n", "two two\n", "three"]);
+}

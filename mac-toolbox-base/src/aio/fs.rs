@@ -246,6 +246,42 @@ pub async fn remove_file(path: impl AsMacPath) -> Result<()> {
     Error::check(call(&mut op, sys::PBDeleteAsync).await)
 }
 
+/// Deletes an empty folder (`PBDelete`, as for a file: HFS deletes a
+/// folder by name when it is empty).
+pub async fn remove_dir(path: impl AsMacPath) -> Result<()> {
+    remove_file(path).await
+}
+
+/// Makes a folder (`PBDirCreate`): HFS only (`Unsupported` on the 64K ROM
+/// and on MFS volumes). Gives the new folder's directory ID.
+pub async fn create_dir(path: impl AsMacPath) -> Result<i32> {
+    if !crate::compat::has_hfs() {
+        return Err(Error::new(ErrorKind::Unsupported));
+    }
+    let mut op = named(&path, 0)?;
+    // SAFETY: the operation's own block (big enough for an HFS block): the
+    // name set by `named`, the default volume and directory.
+    unsafe { (*op.hio()).fileParam.ioDirID = 0 };
+    let r = call(&mut op, dir_create).await;
+    Error::check(r)?;
+    // SAFETY: the call has ended; the new folder's ID comes back in ioDirID.
+    Ok(unsafe { (*op.hio()).fileParam.ioDirID })
+}
+
+/// `PBDirCreateAsync` on an operation's block.
+/// SAFETY (caller): as for any call: an HFS block filled in for it.
+unsafe fn dir_create(pb: sys::ParmBlkPtr) -> sys::OSErr {
+    // SAFETY: (caller).
+    unsafe { sys::PBDirCreateAsync(pb as sys::HParmBlkPtr) }
+}
+
+/// `PBGetCatInfoAsync` on an operation's block.
+/// SAFETY (caller): as for any call: a catalog block filled in for it.
+unsafe fn get_cat_info(pb: sys::ParmBlkPtr) -> sys::OSErr {
+    // SAFETY: (caller).
+    unsafe { sys::PBGetCatInfoAsync(pb as sys::CInfoPBPtr) }
+}
+
 /// Renames a file in its folder (`PBRename`). `to` is a path like `from`
 /// and names the same folder: `rename("Disk:Notes:a", "Disk:Notes:b")`.
 /// A bare name is in the default directory, as everywhere in this module,
@@ -282,10 +318,14 @@ pub struct Metadata {
     pub modified: u32,
     /// Finder flags.
     pub flags: u16,
+    /// A folder (an entry of [`read_dir`] on HFS; never for [`metadata`],
+    /// which names files).
+    pub is_dir: bool,
 }
 
 fn metadata_of(p: &sys::FileParam) -> Metadata {
     Metadata {
+        is_dir: false,
         file_type: p.ioFlFndrInfo.fdType.to_be_bytes(),
         creator: p.ioFlFndrInfo.fdCreator.to_be_bytes(),
         len: p.ioFlLgLen as u32,
@@ -345,7 +385,7 @@ pub async fn volume_ref(volume: impl AsMacPath) -> Result<i16> {
 // Listing
 // ---------------------------------------------------------------------------
 
-/// One file of a [`read_dir`].
+/// One entry of a [`read_dir`]: a file, or on HFS a folder.
 #[derive(Clone, Copy, Debug)]
 pub struct Entry {
     name: Pstr63,
@@ -353,74 +393,203 @@ pub struct Entry {
 }
 
 impl Entry {
-    /// The file's name.
+    /// The entry's name (in its folder).
     pub fn name(&self) -> &pstr {
         &self.name
     }
     pub fn metadata(&self) -> Metadata {
         self.meta
     }
-}
-
-/// The files of a volume (MFS) or of its default folder (HFS), by index
-/// (`PBGetFInfo` with `ioFDirIndex`).
-pub struct ReadDir {
-    vol: Option<i16>,
-    name: [u8; 64],
-    index: i16,
-    done: bool,
-}
-
-/// Lists the files of a volume (`"Name:"`; `""` for the default one): on
-/// MFS every file, on HFS those of the volume's default folder.
-pub fn read_dir(volume: impl AsMacPath) -> ReadDir {
-    let mut tmp = [0u8; 255];
-    let mut name = [0u8; 64];
-    let mut vol = None;
-    match volume.write_mac_path(&mut tmp) {
-        Ok(0) => vol = Some(0),
-        Ok(n) if n < 64 => {
-            name[0] = n as u8;
-            name[1..1 + n].copy_from_slice(&tmp[..n]);
-        }
-        _ => vol = Some(-1),
+    /// A folder (HFS).
+    pub fn is_dir(&self) -> bool {
+        self.meta.is_dir
     }
-    ReadDir { vol, name, index: 1, done: false }
+}
+
+enum Where {
+    /// Not looked up yet.
+    Path,
+    /// HFS: the folder's volume and directory ID (indexed `PBGetCatInfo`).
+    Hfs { vol: i16, dir: i32 },
+    /// MFS (the 64K ROM, or an MFS volume): the volume's files (indexed
+    /// `PBGetFInfo`).
+    Flat { vol: i16 },
+    Done,
+}
+
+/// The entries of a folder, by index: on HFS its files and folders
+/// (indexed `PBGetCatInfo`), on MFS (one folder per volume) the volume's
+/// files (indexed `PBGetFInfo`).
+pub struct ReadDir {
+    /// The path as a Pascal string.
+    path: [u8; 256],
+    at: Where,
+    index: i16,
+}
+
+/// Lists a folder: `""` for the default folder, `"Name:"` for a volume's
+/// root (MFS: the volume), `"Name:Folder:"`, `":Folder:"` for a folder of
+/// the default folder. A path that names a file gives `NotADirectory`, and
+/// a folder path on an MFS volume `NotFound`.
+pub fn read_dir(folder: impl AsMacPath) -> ReadDir {
+    let mut tmp = [0u8; 255];
+    let mut path = [0u8; 256];
+    let at = match folder.write_mac_path(&mut tmp) {
+        Ok(n) => {
+            path[0] = n as u8;
+            path[1..1 + n].copy_from_slice(&tmp[..n]);
+            Where::Path
+        }
+        Err(_) => Where::Done,
+    };
+    let index = if matches!(at, Where::Done) { -1 } else { 1 };
+    ReadDir { path, at, index }
 }
 
 impl ReadDir {
-    /// The next file, or `None` after the last.
+    /// The next entry, or `None` after the last.
     pub async fn next(&mut self) -> Option<Result<Entry>> {
-        if self.done {
-            return None;
-        }
-        let vol = match self.vol {
-            Some(-1) => {
-                self.done = true;
+        if matches!(self.at, Where::Done) {
+            if self.index == -1 {
+                self.index = 0;
                 return Some(Err(Error::new(ErrorKind::InvalidInput)));
             }
-            Some(v) => v,
-            None => {
-                let name = self.name;
-                let n = name[0] as usize;
-                match volume_ref(&name[1..1 + n]).await {
-                    Ok(v) => v,
-                    Err(e) => {
-                        self.done = true;
-                        return Some(Err(e));
-                    }
+            return None;
+        }
+        if matches!(self.at, Where::Path) {
+            match self.find().await {
+                Ok(at) => self.at = at,
+                Err(e) => {
+                    self.at = Where::Done;
+                    return Some(Err(e));
                 }
             }
+        }
+        let r = match self.at {
+            Where::Hfs { vol, dir } => self.entry_hfs(vol, dir).await,
+            Where::Flat { vol } => self.entry_flat(vol).await,
+            _ => None,
         };
-        self.vol = Some(vol);
-        let r = self.entry(vol).await;
         if !matches!(r, Some(Ok(_))) {
-            self.done = true;
+            self.at = Where::Done;
         }
         r
     }
 
-    async fn entry(&mut self, vol: i16) -> Option<Result<Entry>> {
+    /// The path's bytes (without the length).
+    fn path(&self) -> &[u8] {
+        &self.path[1..1 + self.path[0] as usize]
+    }
+
+    /// Where the folder is: its volume and directory ID on HFS.
+    async fn find(&mut self) -> Result<Where> {
+        let path = self.path;
+        let p = &path[1..1 + path[0] as usize];
+        // "Name:" alone (a volume) and "" (the default folder) are what MFS
+        // has; anything else names a folder.
+        let colon = p.iter().position(|b| *b == b':');
+        let volume_only = p.is_empty() || colon == Some(p.len() - 1) && colon != Some(0);
+        if !crate::compat::has_hfs() {
+            return self.flat(volume_only).await;
+        }
+        // The volume: named at the path's start ("Name:..."), else the
+        // default one (0, with the folder's ID below).
+        let vol = match colon {
+            Some(c) if c > 0 => volume_ref(&p[..c + 1]).await?,
+            _ => 0,
+        };
+        if p.is_empty() {
+            // The default folder: directory ID 0 with volume 0.
+            return Ok(Where::Hfs { vol: 0, dir: 0 });
+        }
+        let mut op = named(&p, 0)?;
+        // SAFETY: the operation's own block, large enough for a catalog
+        // block; `named` set the name and volume 0; the directory ID is 0
+        // (the path is full or from the default folder) and the index 0
+        // (look up by name).
+        unsafe {
+            let c = &mut (*op.cat()).hFileInfo;
+            c.ioFDirIndex = 0;
+            c.ioDirID = 0;
+        }
+        let r = call(&mut op, get_cat_info).await;
+        if r == -123 {
+            // wrgVolTypErr: an MFS volume (a 400K disk under HFS).
+            return self.flat(volume_only).await;
+        }
+        Error::check(r)?;
+        // SAFETY: the call has ended: the block is a catalog entry.
+        let (attrib, dir) = unsafe { ((*op.cat()).dirInfo.ioFlAttrib, (*op.cat()).dirInfo.ioDrDirID) };
+        if attrib as u8 & 0x10 == 0 {
+            return Err(Error::new(ErrorKind::NotADirectory));
+        }
+        Ok(Where::Hfs { vol, dir })
+    }
+
+    async fn flat(&self, volume_only: bool) -> Result<Where> {
+        if !volume_only {
+            // MFS has no folders.
+            return Err(Error::new(ErrorKind::NotFound));
+        }
+        Ok(Where::Flat { vol: volume_ref(self.path()).await? })
+    }
+
+    async fn entry_hfs(&mut self, vol: i16, dir: i32) -> Option<Result<Entry>> {
+        let mut op = match OpBox::new(Kind::File, 256) {
+            Ok(op) => op,
+            Err(e) => return Some(Err(e)),
+        };
+        let p = op.buf_ptr();
+        // SAFETY: the operation's own block (a catalog block); the name comes
+        // back in its buffer (256 bytes).
+        unsafe {
+            let c = &mut (*op.cat()).hFileInfo;
+            c.ioNamePtr = p as sys::StringPtr;
+            c.ioVRefNum = vol;
+            c.ioDirID = dir;
+            c.ioFDirIndex = self.index;
+        }
+        match call(&mut op, get_cat_info).await {
+            0 => {}
+            FNF_ERR => return None,
+            e => return Some(Err(Error::from_os(e as i32))),
+        }
+        self.index += 1;
+        let name = entry_name(&mut op);
+        // SAFETY: the call has ended: a catalog entry, a folder when bit 4 of
+        // ioFlAttrib is set.
+        let meta = unsafe {
+            let c = &*op.cat();
+            if c.dirInfo.ioFlAttrib as u8 & 0x10 != 0 {
+                let d = &c.dirInfo;
+                Metadata {
+                    file_type: [0; 4],
+                    creator: [0; 4],
+                    len: 0,
+                    rsrc_len: 0,
+                    created: d.ioDrCrDat,
+                    modified: d.ioDrMdDat,
+                    flags: d.ioDrUsrWds.frFlags,
+                    is_dir: true,
+                }
+            } else {
+                let f = &c.hFileInfo;
+                Metadata {
+                    file_type: f.ioFlFndrInfo.fdType.to_be_bytes(),
+                    creator: f.ioFlFndrInfo.fdCreator.to_be_bytes(),
+                    len: f.ioFlLgLen as u32,
+                    rsrc_len: f.ioFlRLgLen as u32,
+                    created: f.ioFlCrDat,
+                    modified: f.ioFlMdDat,
+                    flags: f.ioFlFndrInfo.fdFlags,
+                    is_dir: false,
+                }
+            }
+        };
+        Some(Ok(Entry { name, meta }))
+    }
+
+    async fn entry_flat(&mut self, vol: i16) -> Option<Result<Entry>> {
         let mut op = match OpBox::new(Kind::File, 256) {
             Ok(op) => op,
             Err(e) => return Some(Err(e)),
@@ -440,13 +609,19 @@ impl ReadDir {
             e => return Some(Err(Error::from_os(e as i32))),
         }
         self.index += 1;
-        let buf = op.buf();
-        let len = (buf[0] as usize).min(63);
-        let name = Pstr63::from_content(&buf[1..1 + len]);
+        let name = entry_name(&mut op);
         // SAFETY: the call has ended.
         let meta = metadata_of(unsafe { &(*op.io()).fileParam });
         Some(Ok(Entry { name, meta }))
     }
+}
+
+/// The name an indexed call wrote into the operation's buffer (at most 63
+/// characters kept).
+fn entry_name(op: &mut OpBox) -> Pstr63 {
+    let buf = op.buf();
+    let len = (buf[0] as usize).min(63);
+    Pstr63::from_content(&buf[1..1 + len])
 }
 
 impl AsMacPath for &[u8] {
@@ -465,16 +640,25 @@ impl AsMacPath for &[u8] {
 
 /// The call of a `File` in progress: kept by the file, so a future dropped
 /// in the middle leaves it here, and the next call waits for it first.
-/// Dropped with its future: a call that future left in flight is never
-/// taken for a later call with the same position, length and buffer (whose
-/// bytes may differ). Without the future (`AsyncRead`/`AsyncWrite`), the
-/// caller re-polls with the same bytes, as the traits' users do.
+///
+/// The `async fn`s (`read_at`, `write_at`, `read`, `write`, ...) mark their
+/// call abandoned when they are dropped in flight: a later call is then
+/// always a new call, made after the abandoned one has ended (the File
+/// Manager runs a file's calls in order, so a new write lands after the old
+/// one, and a new read sees what was written meanwhile). A cancelled write
+/// still happens (the File Manager cannot cancel it); a cancelled read's
+/// bytes are dropped, and the position of `read`/`write` does not move.
+///
+/// Without their futures (`AsyncRead`/`AsyncWrite`, whose users re-poll
+/// after `Pending`) a write in flight is taken for a new one only when the
+/// new one would write the same bytes at the same place, and a read when it
+/// reads the same length at the same place into the same buffer.
 struct Abandon<'a>(&'a mut File);
 
 impl Drop for Abandon<'_> {
     fn drop(&mut self) {
         if let Some(cur) = &mut self.0.cur {
-            cur.addr = usize::MAX;
+            cur.abandoned = true;
         }
     }
 }
@@ -483,11 +667,30 @@ struct Cur {
     op: OpBox,
     write: bool,
     pos: u32,
+    /// The length asked for (at most `MAX_CHUNK`): the call may be for less
+    /// (`len`), when memory was short.
+    want: usize,
     len: usize,
-    /// The caller's buffer: a new call with the same position and length
-    /// but another buffer is another call. `usize::MAX` once the call's
-    /// future has been dropped (matches no buffer).
+    /// A read's buffer: a new read with the same position and length but
+    /// another buffer is another call.
     addr: usize,
+    /// The call's future was dropped: no later call takes it for its own.
+    abandoned: bool,
+}
+
+impl Cur {
+    /// Whether a call of `write` at `pos` for `want` bytes (`data` or into
+    /// `addr`) is this one, re-polled.
+    fn is(&self, write: bool, pos: u32, want: usize, data: &[u8], addr: usize) -> bool {
+        if self.abandoned || self.write != write || self.pos != pos || self.want != want {
+            return false;
+        }
+        if write {
+            self.op.buf_starts_with(&data[..self.len])
+        } else {
+            self.addr == addr
+        }
+    }
 }
 
 /// An open data fork. Not `Send`: main thread only. Dropped open, it is
@@ -610,14 +813,15 @@ impl File {
 
     /// Polls a transfer of up to `len` bytes at `pos` (see `Cur`).
     fn poll_transfer(&mut self, cx: &mut Context<'_>, write: bool, pos: u32, data: &[u8], out: &mut [u8]) -> Poll<Result<usize>> {
-        let len = if write { data.len() } else { out.len() }.min(MAX_CHUNK);
+        let want = if write { data.len() } else { out.len() }.min(MAX_CHUNK);
         let addr = if write { data.as_ptr() as usize } else { out.as_ptr() as usize };
-        if len == 0 {
+        if want == 0 {
             return Poll::Ready(Ok(0));
         }
-        // A call of an earlier future that was dropped: let it end first.
+        // A call of an earlier future that was dropped (or another call):
+        // let it end first.
         if let Some(cur) = &mut self.cur {
-            if cur.write != write || cur.pos != pos || cur.len != len || cur.addr != addr {
+            if !cur.is(write, pos, want, data, addr) {
                 if cur.op.poll_done(cx).is_pending() {
                     return Poll::Pending;
                 }
@@ -625,9 +829,15 @@ impl File {
             }
         }
         if self.cur.is_none() {
-            let mut op = match OpBox::new(Kind::File, len) {
-                Ok(op) => op,
-                Err(e) => return Poll::Ready(Err(e)),
+            // The operation's own buffer: the whole length, or less when
+            // memory is short (a transfer may be short; 512 bytes at least).
+            let mut len = want;
+            let mut op = loop {
+                match OpBox::new(Kind::File, len) {
+                    Ok(op) => break op,
+                    Err(e) if e.kind() == ErrorKind::OutOfMemory && len > 512 => len = (len / 2).max(512),
+                    Err(e) => return Poll::Ready(Err(e)),
+                }
             };
             if write {
                 op.buf()[..len].copy_from_slice(&data[..len]);
@@ -646,7 +856,7 @@ impl File {
                 op.start(Convention::Register, |pb| trap(pb as sys::ParmBlkPtr));
             }
             let inline = op.was_inline();
-            self.cur = Some(Cur { op, write, pos, len, addr });
+            self.cur = Some(Cur { op, write, pos, want, len, addr, abandoned: false });
             if inline && !coop::consume() {
                 // Done already, but the budget is spent: let the loop run
                 // first. The next poll (same call) finds it done.
@@ -665,7 +875,7 @@ impl File {
         }
         // SAFETY: the call has ended.
         let n = (unsafe { (*cur.op.io()).ioParam.ioActCount }).max(0) as usize;
-        let n = n.min(len);
+        let n = n.min(cur.len);
         if !write {
             out[..n].copy_from_slice(&cur.op.buf()[..n]);
         }
@@ -673,14 +883,17 @@ impl File {
     }
 
     /// Reads up to `buf.len()` bytes (32 KB at most per call) from `pos`:
-    /// fewer at the end of the file, 0 there.
+    /// fewer at the end of the file, 0 there (and fewer when memory is too
+    /// short for a buffer of the whole length: the copy forms read through
+    /// a buffer of the operation's own; `read_owned` needs none).
     pub async fn read_at(&mut self, pos: u32, buf: &mut [u8]) -> Result<usize> {
         let g = Abandon(self);
         poll_fn(|cx| g.0.poll_transfer(cx, false, pos, &[], buf)).await
     }
 
     /// Writes up to `data.len()` bytes (32 KB at most per call) at `pos`;
-    /// gives how many.
+    /// gives how many (fewer when memory is too short for a copy of the
+    /// whole length: `write_owned` needs no copy).
     pub async fn write_at(&mut self, pos: u32, data: &[u8]) -> Result<usize> {
         let g = Abandon(self);
         poll_fn(|cx| g.0.poll_transfer(cx, true, pos, data, &mut [])).await
@@ -730,14 +943,18 @@ impl File {
         Poll::Ready(Ok(()))
     }
 
-    /// Reads at the file's position.
+    /// Reads at the file's position (and moves it on). Dropped in flight,
+    /// it reads nothing as far as the file's position is concerned.
     pub async fn read(&mut self, buf: &mut [u8]) -> Result<usize> {
-        poll_fn(|cx| self.poll_read(cx, buf)).await
+        let g = Abandon(self);
+        poll_fn(|cx| g.0.poll_read(cx, buf)).await
     }
 
-    /// Writes at the file's position.
+    /// Writes at the file's position (and moves it on). Dropped in flight,
+    /// the write still happens but the position does not move.
     pub async fn write(&mut self, data: &[u8]) -> Result<usize> {
-        poll_fn(|cx| self.poll_write(cx, data)).await
+        let g = Abandon(self);
+        poll_fn(|cx| g.0.poll_write(cx, data)).await
     }
 
     /// The position of `read`/`write`.
