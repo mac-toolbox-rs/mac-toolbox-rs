@@ -1,7 +1,8 @@
 const MAX_EXIT_HOOKS: usize = 4;
 /// The hooks of [`at_exit`] in 1.., and in 0 the asynchronous layer's own
-/// (`aio::shutdown`, see [`at_exit_runtime`]), which runs last and never
-/// lacks room.
+/// (`aio::shutdown`, see [`at_exit_runtime`]), which never lacks room and
+/// runs first (the calls in flight have ended, and the files the layer
+/// opened are closed, before the program's own hooks run).
 static mut EXIT_HOOKS: [Option<fn()>; MAX_EXIT_HOOKS + 1] = [None; MAX_EXIT_HOOKS + 1];
 
 /// Have `hook` run once when the program ends: through [`exit_to_shell`]
@@ -69,6 +70,25 @@ pub(crate) fn at_exit_runtime(hook: fn()) {
     }
 }
 
+/// Runs the hooks once: the asynchronous layer's first, then those of
+/// [`at_exit`], the last registered first. Each is taken before it runs, so
+/// a hook that ends up here again does not loop.
+fn run_hooks() {
+    // SAFETY: the program's end, on the thread that ends it (see
+    // `at_exit`); nothing registers a hook meanwhile.
+    unsafe {
+        let hooks = &mut *(&raw mut EXIT_HOOKS);
+        if let Some(hook) = hooks[0].take() {
+            hook();
+        }
+        for hook in hooks[1..].iter_mut().rev() {
+            if let Some(hook) = hook.take() {
+                hook();
+            }
+        }
+    }
+}
+
 /// With std, the first hook makes sure the runner is linked and called.
 #[inline(always)]
 fn register_runner() {
@@ -92,12 +112,7 @@ fn register_runner() {
 #[cfg(feature = "std")]
 extern "C" fn run_hooks_at_exit() {
     unsafe {
-        let hooks = &mut *(&raw mut EXIT_HOOKS);
-        for hook in hooks.iter_mut().rev() {
-            if let Some(hook) = hook.take() {
-                hook();
-            }
-        }
+        run_hooks();
         // A/UX: the 68k glue's own `atexit` list (nothing with std on
         // classic Mac OS, where the C library runs that list itself).
         mac_toolbox_sys::run_exit_functions();
@@ -177,13 +192,7 @@ pub fn exit_to_shell() -> ! {
         std::process::exit(0)
     }
     unsafe {
-        let hooks = &mut *(&raw mut EXIT_HOOKS);
-        for hook in hooks.iter_mut().rev() {
-            // Taken first, so that a hook that ends up here again does not loop.
-            if let Some(hook) = hook.take() {
-                hook();
-            }
-        }
+        run_hooks();
         mac_toolbox_sys::run_exit_functions();
         // With std the C library ends the program: `exit` flushes std's and
         // the C library's buffers, runs the static destructors (the hooks'

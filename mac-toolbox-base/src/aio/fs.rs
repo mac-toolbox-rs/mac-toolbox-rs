@@ -651,8 +651,10 @@ impl AsMacPath for &[u8] {
 ///
 /// Without their futures (`AsyncRead`/`AsyncWrite`, whose users re-poll
 /// after `Pending`) a write in flight is taken for a new one only when the
-/// new one would write the same bytes at the same place, and a read when it
-/// reads the same length at the same place into the same buffer.
+/// new one would write the same bytes at the same place (compared with the
+/// call's own copy: on a 68000 about 20 ms for 8 KB, once per completion),
+/// and a read when it reads the same length at the same place into the same
+/// buffer.
 struct Abandon<'a>(&'a mut File);
 
 impl Drop for Abandon<'_> {
@@ -676,14 +678,23 @@ struct Cur {
     addr: usize,
     /// The call's future was dropped: no later call takes it for its own.
     abandoned: bool,
+    /// Made by an `async fn` (which holds the `File` until it ends or is
+    /// dropped): its polls need no comparison of the bytes.
+    guarded: bool,
 }
 
 impl Cur {
     /// Whether a call of `write` at `pos` for `want` bytes (`data` or into
     /// `addr`) is this one, re-polled.
-    fn is(&self, write: bool, pos: u32, want: usize, data: &[u8], addr: usize) -> bool {
+    fn is(&self, write: bool, pos: u32, want: usize, data: &[u8], addr: usize, guarded: bool) -> bool {
         if self.abandoned || self.write != write || self.pos != pos || self.want != want {
             return false;
+        }
+        if self.guarded && guarded {
+            // The same future polled again: an `async fn` holds `&mut File`
+            // from its call's start to its end or drop (and its drop marks
+            // the call abandoned).
+            return true;
         }
         if write {
             self.op.buf_starts_with(&data[..self.len])
@@ -812,7 +823,7 @@ impl File {
     }
 
     /// Polls a transfer of up to `len` bytes at `pos` (see `Cur`).
-    fn poll_transfer(&mut self, cx: &mut Context<'_>, write: bool, pos: u32, data: &[u8], out: &mut [u8]) -> Poll<Result<usize>> {
+    fn poll_transfer(&mut self, cx: &mut Context<'_>, write: bool, pos: u32, data: &[u8], out: &mut [u8], guarded: bool) -> Poll<Result<usize>> {
         let want = if write { data.len() } else { out.len() }.min(MAX_CHUNK);
         let addr = if write { data.as_ptr() as usize } else { out.as_ptr() as usize };
         if want == 0 {
@@ -821,7 +832,7 @@ impl File {
         // A call of an earlier future that was dropped (or another call):
         // let it end first.
         if let Some(cur) = &mut self.cur {
-            if !cur.is(write, pos, want, data, addr) {
+            if !cur.is(write, pos, want, data, addr, guarded) {
                 if cur.op.poll_done(cx).is_pending() {
                     return Poll::Pending;
                 }
@@ -856,7 +867,7 @@ impl File {
                 op.start(Convention::Register, |pb| trap(pb as sys::ParmBlkPtr));
             }
             let inline = op.was_inline();
-            self.cur = Some(Cur { op, write, pos, want, len, addr, abandoned: false });
+            self.cur = Some(Cur { op, write, pos, want, len, addr, abandoned: false, guarded });
             if inline && !coop::consume() {
                 // Done already, but the budget is spent: let the loop run
                 // first. The next poll (same call) finds it done.
@@ -888,7 +899,7 @@ impl File {
     /// a buffer of the operation's own; `read_owned` needs none).
     pub async fn read_at(&mut self, pos: u32, buf: &mut [u8]) -> Result<usize> {
         let g = Abandon(self);
-        poll_fn(|cx| g.0.poll_transfer(cx, false, pos, &[], buf)).await
+        poll_fn(|cx| g.0.poll_transfer(cx, false, pos, &[], buf, true)).await
     }
 
     /// Writes up to `data.len()` bytes (32 KB at most per call) at `pos`;
@@ -896,7 +907,7 @@ impl File {
     /// whole length: `write_owned` needs no copy).
     pub async fn write_at(&mut self, pos: u32, data: &[u8]) -> Result<usize> {
         let g = Abandon(self);
-        poll_fn(|cx| g.0.poll_transfer(cx, true, pos, data, &mut [])).await
+        poll_fn(|cx| g.0.poll_transfer(cx, true, pos, data, &mut [], true)).await
     }
 
     /// Writes all of `data` at `pos`.
@@ -914,8 +925,12 @@ impl File {
 
     /// Reads at the file's position and moves it on (`AsyncRead`).
     pub fn poll_read(&mut self, cx: &mut Context<'_>, buf: &mut [u8]) -> Poll<Result<usize>> {
+        self.poll_read_as(cx, buf, false)
+    }
+
+    fn poll_read_as(&mut self, cx: &mut Context<'_>, buf: &mut [u8], guarded: bool) -> Poll<Result<usize>> {
         let pos = self.pos;
-        let r = self.poll_transfer(cx, false, pos, &[], buf);
+        let r = self.poll_transfer(cx, false, pos, &[], buf, guarded);
         if let Poll::Ready(Ok(n)) = r {
             self.pos += n as u32;
         }
@@ -924,8 +939,12 @@ impl File {
 
     /// Writes at the file's position and moves it on (`AsyncWrite`).
     pub fn poll_write(&mut self, cx: &mut Context<'_>, data: &[u8]) -> Poll<Result<usize>> {
+        self.poll_write_as(cx, data, false)
+    }
+
+    fn poll_write_as(&mut self, cx: &mut Context<'_>, data: &[u8], guarded: bool) -> Poll<Result<usize>> {
         let pos = self.pos;
-        let r = self.poll_transfer(cx, true, pos, data, &mut []);
+        let r = self.poll_transfer(cx, true, pos, data, &mut [], guarded);
         if let Poll::Ready(Ok(n)) = r {
             self.pos += n as u32;
         }
@@ -947,14 +966,14 @@ impl File {
     /// it reads nothing as far as the file's position is concerned.
     pub async fn read(&mut self, buf: &mut [u8]) -> Result<usize> {
         let g = Abandon(self);
-        poll_fn(|cx| g.0.poll_read(cx, buf)).await
+        poll_fn(|cx| g.0.poll_read_as(cx, buf, true)).await
     }
 
     /// Writes at the file's position (and moves it on). Dropped in flight,
     /// the write still happens but the position does not move.
     pub async fn write(&mut self, data: &[u8]) -> Result<usize> {
         let g = Abandon(self);
-        poll_fn(|cx| g.0.poll_write(cx, data)).await
+        poll_fn(|cx| g.0.poll_write_as(cx, data, true)).await
     }
 
     /// The position of `read`/`write`.
