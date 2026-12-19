@@ -31,8 +31,19 @@ fn main() {
         }
         None => println!("mem_plan: no temporary memory"),
     }
-    let h = std::thread::spawn(move || v.iter().map(|&x| x as u32).sum::<u32>());
-    let s = h.join().unwrap_or(0);
+    // A thread needs the Thread Manager (System 7, or System 6 with the
+    // extension): without it, as on a Macintosh Plus with System 3, the sum
+    // is made on the main thread.
+    let v = std::sync::Arc::new(v);
+    let sum = |v: &[u8]| v.iter().map(|&x| x as u32).sum::<u32>();
+    let w = v.clone();
+    let s = match std::thread::Builder::new().spawn(move || sum(&w)) {
+        Ok(h) => h.join().unwrap_or(0),
+        Err(e) => {
+            println!("mem_plan: no thread ({e})");
+            sum(&v)
+        }
+    };
     if s != 7 * 300 * 1024 {
         failures += 1;
     }
