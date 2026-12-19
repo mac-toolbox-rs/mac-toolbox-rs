@@ -82,10 +82,12 @@ pub(crate) fn init() -> bool {
     unsafe { sys::InitOpenTransport() == 0 }
 }
 
-/// `CloseOpenTransport` at exit, when `init` opened it (without std: with
-/// std the C library owns Open Transport's life).
+/// `CloseOpenTransport` at exit, when `init` opened it. With std too: Open
+/// Transport counts the opens of one client, so this ends only this layer's
+/// (the C library closes its own for `std::net`); a std program on Mac OS 9
+/// that left this one open hung at its end (measured: the menu bar stayed
+/// the program's, with no window, and the Finder never came back).
 pub(crate) fn close() {
-    #[cfg(not(feature = "std"))]
     // SAFETY: main thread, at exit; every endpoint of ours is closed.
     unsafe {
         sys::CloseOpenTransport()

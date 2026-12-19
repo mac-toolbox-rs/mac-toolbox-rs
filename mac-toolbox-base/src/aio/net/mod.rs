@@ -319,7 +319,7 @@ pub(crate) fn waiting() -> u32 {
 }
 
 /// At exit: MacTCP streams released, Open Transport endpoints closed (and
-/// Open Transport itself, when this layer opened it, without std).
+/// Open Transport itself, when this layer opened it).
 pub(crate) fn shutdown_streams() {
     mactcp::shutdown();
     ot::shutdown();
