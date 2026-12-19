@@ -179,10 +179,12 @@ impl BWWindowRef {
         unsafe { sys::SetPort(self.0) }
     }
 
-    /// Set the window's title.
+    /// Set the window's title. `false`, and the title unchanged, when the
+    /// heap has no room for it and for redrawing the frame, or in the
+    /// low-space state (`mem::low_space`).
     #[inline]
-    pub fn set_title(&self, title: &pstr) {
-        unsafe { sys::SetWTitle(self.0, title.as_ptr()) }
+    pub fn set_title(&self, title: &pstr) -> bool {
+        set_window_title(self.0, title)
     }
 
     /// Set the window's reference constant (user data).
@@ -411,9 +413,9 @@ impl OwnedBWWindow {
         self.as_ref().bring_to_front()
     }
 
-    /// Set the window's title.
+    /// Set the window's title; see [`BWWindowRef::set_title`].
     #[inline]
-    pub fn set_title(&self, title: &pstr) {
+    pub fn set_title(&self, title: &pstr) -> bool {
         self.as_ref().set_title(title)
     }
 
@@ -606,10 +608,12 @@ impl WindowId {
         unsafe { sys::SetPort(self.0) }
     }
 
-    /// Set the window's title.
+    /// Set the window's title. `false`, and the title unchanged, when the
+    /// heap has no room for it and for redrawing the frame, or in the
+    /// low-space state (`mem::low_space`).
     #[inline]
-    pub fn set_title(&self, title: &pstr) {
-        unsafe { sys::SetWTitle(self.0, title.as_ptr()) }
+    pub fn set_title(&self, title: &pstr) -> bool {
+        set_window_title(self.0, title)
     }
 
     /// Set the window's reference constant (user data).
@@ -761,12 +765,15 @@ impl Window for &WindowId {
 pub struct WindowHandle(sys::WindowRef);
 
 impl WindowHandle {
-    /// Create a WindowHandle from a raw pointer.
+    /// Create a WindowHandle from a raw pointer: the handle owns the window
+    /// and disposes of it when dropped.
     ///
     /// # Safety
-    /// The pointer must be a valid WindowRef from the Toolbox.
+    /// The pointer must be a valid WindowRef from the Toolbox that nothing
+    /// else owns (a window just made): it is disposed of when the handle is
+    /// dropped, and every method reads through it.
     #[inline]
-    pub fn new(ptr: sys::WindowRef) -> Self {
+    pub unsafe fn new(ptr: sys::WindowRef) -> Self {
         crate::main_thread::assert_main("windows::WindowHandle::new");
         Self(ptr)
     }
@@ -807,10 +814,12 @@ impl WindowHandle {
         unsafe { sys::SetPort(self.0) }
     }
 
-    /// Set the window's title.
+    /// Set the window's title. `false`, and the title unchanged, when the
+    /// heap has no room for it and for redrawing the frame, or in the
+    /// low-space state (`mem::low_space`).
     #[inline]
-    pub fn set_title(&self, title: &pstr) {
-        unsafe { sys::SetWTitle(self.0, title.as_ptr()) }
+    pub fn set_title(&self, title: &pstr) -> bool {
+        set_window_title(self.0, title)
     }
 
     /// Set the window's reference constant (user data).
@@ -1041,7 +1050,7 @@ pub fn new_color_window(bounds: &Rect, title: &pstr, go_away: bool) -> Option<Wi
     if ptr.is_null() {
         None
     } else {
-        Some(WindowHandle::new(ptr))
+        Some(unsafe { WindowHandle::new(ptr) })
     }
 }
 
@@ -1061,4 +1070,16 @@ pub fn close_window(handle: WindowHandle) {
     crate::main_thread::assert_main("windows::close_window");
     crate::mem::__before_dispose();
     unsafe { sys::DisposeWindow(handle.as_ptr()) }
+}
+
+/// `SetWTitle`, after a room check: the title's handle grows and the
+/// window's frame is drawn again (regions). At the end (see the crate's note
+/// on panic locations).
+#[inline]
+fn set_window_title(window: sys::WindowRef, title: &pstr) -> bool {
+    if !crate::mem::has_room(title.len() + 512) {
+        return false;
+    }
+    unsafe { sys::SetWTitle(window, title.as_ptr()) };
+    true
 }

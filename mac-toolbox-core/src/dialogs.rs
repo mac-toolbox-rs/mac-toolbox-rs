@@ -423,12 +423,21 @@ impl Drop for DialogBox {
 /// dialogs::param_text(&[&name]);
 /// dialogs::note_alert(SAVED_ALERT);
 /// ```
+///
+/// The texts are copied into handles of the Dialog Manager's: `false`, and
+/// nothing changed, when the heap has no room for them or in the low-space
+/// state (`mem::low_space`).
 #[inline]
-pub fn param_text(texts: &[&crate::strings::pstr]) {
+pub fn param_text(texts: &[&crate::strings::pstr]) -> bool {
     crate::main_thread::assert_main("dialogs::param_text");
     let empty = crate::strings::EMPTY;
     let text = |i: usize| texts.get(i).copied().unwrap_or(empty).as_ptr();
+    let bytes: usize = texts.iter().take(4).map(|t| t.len() + 16).sum();
+    if !crate::mem::has_room(bytes + 64) {
+        return false;
+    }
     unsafe { sys::ParamText(text(0), text(1), text(2), text(3)) };
+    true
 }
 
 // ============================================================================
@@ -455,15 +464,20 @@ mod item_impls {
         }
 
         /// Sets the text of an edit-text or static-text item (`SetIText`).
+        /// `false`, and nothing changed, when the item has no text, or the
+        /// heap has no room for the text and for drawing it (`TextBox`
+        /// makes a TextEdit record), or in the low-space state.
         #[inline]
-        pub fn set_item_text(&self, item: i16, text: &crate::strings::pstr) {
+        pub fn set_item_text(&self, item: i16, text: &crate::strings::pstr) -> bool {
             let (mut kind, mut handle, mut bounds) = (0i16, ptr::null_mut(), sys::Rect::default());
             unsafe {
                 sys::GetDialogItem(self.0, item, &mut kind, &mut handle, &mut bounds);
-                if !handle.is_null() {
-                    sys::SetDialogItemText(handle, text.as_ptr());
+                if handle.is_null() || !crate::mem::has_room(text.len() + crate::mem::ROOM_TEXT_EDIT) {
+                    return false;
                 }
+                sys::SetDialogItemText(handle, text.as_ptr());
             }
+            true
         }
 
         /// The kind of an item (`GetDItem`: 4 a button, 5 a check box, 8

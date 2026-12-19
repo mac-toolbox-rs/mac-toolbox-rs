@@ -98,7 +98,14 @@ pub fn item_enabled(dialog: Dialog, item: i16) -> bool {
     let (_, handle, _) = find_item(dialog, item);
     unsafe { (**(handle as sys::ControlHandle)).contrlHilite != 255 }
 }
+/// Room for an item's new text and for drawing it (`TextBox` makes a
+/// TextEdit record): the Dialog Manager does not check.
+#[inline(never)]
+fn text_room(len: usize) -> bool {
+    mac_toolbox_core::mem::has_room(len + mac_toolbox_core::mem::ROOM_TEXT_EDIT)
+}
 pub fn set_item_number(it: Item, number: i32) {
+    if !text_room(12) { return }
     let mut text = MaybeUninit::<[u8; 256]>::uninit();
     unsafe {
         sys::NumToString(number, text.as_mut_ptr() as *mut u8);
@@ -108,6 +115,7 @@ pub fn set_item_number(it: Item, number: i32) {
 /// A `Str` is already a Toolbox string, so nothing is copied.
 #[inline(always)]
 pub fn set_item_text<const N: usize>(it: Item, text: &Str<N>) {
+    if !text_room(N) { return }
     unsafe { sys::SetDialogItemText(handle_of(it), text.as_pascal()) }
 }
 /// The Dialog Manager gives up to 255 characters; `into` keeps the first `N`.
@@ -132,7 +140,9 @@ pub fn select_item_text(dialog: Dialog, item: i16) {
 /// and the Toolbox call can move memory, so it is locked for the call.
 fn with_words(words: Words, with: impl FnOnce(*const u8)) {
     unsafe {
-        let handle = sys::GetString(words.id()) as sys::Handle;
+        // Loading the STR is the program's allocation: refused in the
+        // low-space state, never the memory reserve.
+        let handle = mac_toolbox_core::mem::program_alloc(null_mut(), || sys::GetString(words.id())) as sys::Handle;
         if handle.is_null() { return with(NOTHING) }
         sys::HLock(handle);
         with(*handle as *const u8);
@@ -142,11 +152,13 @@ fn with_words(words: Words, with: impl FnOnce(*const u8)) {
 /// Show the text of a `STR ` resource in a text item.
 pub fn set_item_words(it: Item, words: Words) {
     let handle = handle_of(it);
+    if !text_room(255) { return }
     with_words(words, |text| unsafe { sys::SetDialogItemText(handle, text) });
 }
 /// Give a button the text of a `STR ` resource as its title.
 pub fn set_item_title(dialog: Dialog, item: i16, words: Words) {
     let (_, handle, _) = find_item(dialog, item);
+    if !text_room(255) { return }
     with_words(words, |text| unsafe { sys::SetControlTitle(handle as sys::ControlHandle, text) });
 }
 /// Show another `PICT` resource in a picture item. The Dialog Manager draws it
@@ -154,7 +166,8 @@ pub fn set_item_title(dialog: Dialog, item: i16, words: Words) {
 pub fn set_item_picture(dialog: Dialog, item: i16, picture: i16) {
     let (kind, _, bounds) = find_item(dialog, item);
     unsafe {
-        let handle = sys::GetPicture(picture) as sys::Handle;
+        let handle = mac_toolbox_core::mem::program_alloc(null_mut(), || sys::GetPicture(picture)) as sys::Handle;
+        if handle.is_null() { return }
         sys::SetDialogItem(ptr(dialog), item, kind, handle, &bounds);
         let mut saved = MaybeUninit::<sys::GrafPtr>::uninit();
         sys::GetPort(saved.as_mut_ptr());

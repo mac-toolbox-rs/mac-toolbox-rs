@@ -179,7 +179,8 @@ pub fn heap_growth_room() -> usize {
 //
 // A dialog's controls each have a record (`ROOM_CONTROL_RECORD` and the
 // title), its text items a handle of text, its icon and picture items their
-// `ICON` and `PICT` (counted since 2026-12-18): a dialog of 40 items (30
+// `ICON` and `PICT` (counted since 2026-12-18; purgeable icons since
+// 2026-12-19 only the largest, see `items_room`): a dialog of 40 items (30
 // check boxes, 6 radio buttons, a scroll bar from a `CNTL`, an OK button, 2
 // static texts) used 7,316 to 7,360 bytes on the 128K ROM with System 3.2,
 // and the check refuses below a 7,744-byte block (before, it said yes at
@@ -238,6 +239,33 @@ pub fn resource_room(res_type: u32, id: i16) -> Option<usize> {
     {
         let _ = (res_type, id);
         Some(0)
+    }
+}
+
+/// True when resource `res_type` `id` is purgeable (its `resPurgeable`
+/// attribute; from its handle's state when it is in memory). Nothing is
+/// loaded. False when there is no such resource, and on PowerPC.
+#[inline]
+fn resource_purgeable(res_type: u32, id: i16) -> bool {
+    #[cfg(target_arch = "m68k")]
+    unsafe {
+        use mac_toolbox_sys as sys;
+        sys::SetResLoad(0);
+        let handle = sys::GetResource(res_type, id);
+        sys::SetResLoad(1);
+        if handle.is_null() {
+            return false;
+        }
+        if !(*handle).is_null() {
+            let state = crate::compat::h_get_state(handle) as u8;
+            return state & 0xC0 == 0x40;
+        }
+        sys::GetResAttrs(handle) & 0x20 != 0
+    }
+    #[cfg(not(target_arch = "m68k"))]
+    {
+        let _ = (res_type, id);
+        false
     }
 }
 
@@ -482,7 +510,7 @@ fn items_room(ditl_id: i16, extra: usize, first: &[(u32, i16)]) -> bool {
     }
     // Read item by item, through the master pointer each time: looking up
     // a CNTL template can move (or purge) the item list.
-    let (mut at, mut item, mut items, mut editable) = (2usize, 0usize, 1usize, false);
+    let (mut at, mut item, mut items, mut editable, mut purgeable_icons) = (2usize, 0usize, 1usize, false, 0usize);
     while item < items {
         let (size, bytes) = unsafe { (mac_toolbox_sys::GetHandleSize(handle).max(0) as usize, *handle as *const u8) };
         if bytes.is_null() {
@@ -522,6 +550,16 @@ fn items_room(ditl_id: i16, extra: usize, first: &[(u32, i16)]) -> bool {
                 editable |= kind == 16;
                 true
             }
+            // A purgeable icon is loaded when the dialog is made and when it
+            // is drawn, and may be purged in between (and to load the next
+            // one): it needs room for the largest one, not for all of them.
+            32 if len >= 2 && resource_purgeable(ICON, id) => match resource_room(ICON, id) {
+                Some(more) => {
+                    purgeable_icons = purgeable_icons.max(more);
+                    true
+                }
+                None => false,
+            },
             32 if len >= 2 => load(&mut total, ICON, id),
             64 if len >= 2 => load(&mut total, PICT, id),
             _ => true,
@@ -535,6 +573,7 @@ fn items_room(ditl_id: i16, extra: usize, first: &[(u32, i16)]) -> bool {
     if editable {
         total += ROOM_TEXT_EDIT;
     }
+    total += purgeable_icons;
     fits(total.saturating_add(master_room(8 + 2 * items)))
 }
 
@@ -550,6 +589,6 @@ fn checked(check: impl FnOnce() -> bool) -> bool {
 // The memory reserve and the grow-zone function.
 mod reserve;
 pub use reserve::{
-    __before_dispose, __install_reserve, __unguard, guarded, reserve_given_up, reserve_intact, reserve_size, restore_reserve, set_reserve_size,
-    restore_reserve_with, RESERVE_DEFAULT,
+    __before_dispose, __install_reserve, __unguard, guarded, low_space, program_alloc, reserve_given_up, reserve_intact, reserve_size,
+    restore_reserve, restore_reserve_with, set_reserve_size, RESERVE_DEFAULT,
 };

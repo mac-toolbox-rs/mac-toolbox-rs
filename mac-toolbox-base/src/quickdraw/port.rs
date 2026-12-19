@@ -325,10 +325,11 @@ macro_rules! impl_common_port_ops {
             // ================================================================
 
             /// Draw an icon (`ICON` resource) in a rectangle. Returns `false`
-            /// when there is no icon with this ID.
+            /// when there is no icon with this ID, or it cannot be loaded (no
+            /// memory; the low-space state, `mem::low_space`).
             #[inline]
             pub fn plot_icon(&self, r: &Rect, icon_id: i16) -> bool {
-                let icon = unsafe { sys::GetIcon(icon_id) };
+                let icon = crate::mem::program_alloc(core::ptr::null_mut(), || unsafe { sys::GetIcon(icon_id) });
                 if icon.is_null() {
                     return false;
                 }

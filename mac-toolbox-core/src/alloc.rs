@@ -95,11 +95,11 @@ unsafe impl GlobalAlloc for MemoryManager {
         // NewPtr guarantees 4-byte alignment (word-aligned on PPC)
         // For higher alignment, we allocate extra and align manually
         if layout.align() <= 4 {
-            crate::mem::guarded(|| mac_toolbox_sys::NewPtr(layout.size() as mac_toolbox_sys::Size)) as *mut u8
+            crate::mem::program_alloc(core::ptr::null_mut(), || mac_toolbox_sys::NewPtr(layout.size() as mac_toolbox_sys::Size)) as *mut u8
         } else {
             // Allocate extra space: size + align + sizeof(usize) for metadata
             let total = layout.size() + layout.align() + core::mem::size_of::<usize>();
-            let raw = crate::mem::guarded(|| mac_toolbox_sys::NewPtr(total as mac_toolbox_sys::Size)) as *mut u8;
+            let raw = crate::mem::program_alloc(core::ptr::null_mut(), || mac_toolbox_sys::NewPtr(total as mac_toolbox_sys::Size)) as *mut u8;
             if raw.is_null() {
                 return core::ptr::null_mut();
             }
@@ -133,7 +133,7 @@ unsafe impl GlobalAlloc for MemoryManager {
             return core::ptr::null_mut();
         }
         if layout.align() <= 4 {
-            crate::mem::guarded(|| mac_toolbox_sys::NewPtrClear(layout.size() as mac_toolbox_sys::Size)) as *mut u8
+            crate::mem::program_alloc(core::ptr::null_mut(), || mac_toolbox_sys::NewPtrClear(layout.size() as mac_toolbox_sys::Size)) as *mut u8
         } else {
             // Fall back to alloc + memset for aligned allocations
             let ptr = self.alloc(layout);
@@ -153,8 +153,14 @@ unsafe impl GlobalAlloc for MemoryManager {
         if layout.align() <= 4 {
             // Clear MemError and try SetPtrSize
             let _ = mac_toolbox_sys::MemError(); // Clear any previous error
-            crate::mem::guarded(|| mac_toolbox_sys::SetPtrSize(ptr as mac_toolbox_sys::Ptr, new_size as mac_toolbox_sys::Size));
-            if mac_toolbox_sys::MemError() == 0 {
+            // Growing is refused in the low-space state (`mem::program_alloc`);
+            // shrinking always works.
+            let resize = || {
+                mac_toolbox_sys::SetPtrSize(ptr as mac_toolbox_sys::Ptr, new_size as mac_toolbox_sys::Size);
+                mac_toolbox_sys::MemError() == 0
+            };
+            let resized = if new_size <= layout.size() { resize() } else { crate::mem::program_alloc(false, resize) };
+            if resized {
                 return ptr; // In-place resize succeeded!
             }
         }

@@ -799,7 +799,7 @@ impl EventContext {
         if ptr.is_null() {
             None
         } else {
-            Some(crate::windows::WindowHandle::new(ptr))
+            Some(unsafe { crate::windows::WindowHandle::new(ptr) })
         }
     }
 
@@ -832,7 +832,7 @@ impl EventContext {
         if ptr.is_null() {
             None
         } else {
-            Some(crate::windows::WindowHandle::new(ptr))
+            Some(unsafe { crate::windows::WindowHandle::new(ptr) })
         }
     }
 
@@ -1089,13 +1089,15 @@ impl EventContext {
         initial_item: i16,
     ) -> Option<crate::controls::ControlHandle> {
         // Load the menu resource
-        let menu_handle = unsafe { sys::GetMenu(menu_id) };
+        let menu_handle = crate::menus::load_menu(menu_id);
         if menu_handle.is_null() {
             return None;
         }
 
         // Insert as a hierarchical menu (not in menu bar) with beforeID = -1
-        unsafe { sys::InsertMenu(menu_handle, -1) };
+        if !crate::menus::insert_menu(menu_handle, -1) {
+            return None;
+        }
 
         // Popup menu control encoding (System 7+):
         // - procID = popupMenuProc (1008) + variation code

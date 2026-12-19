@@ -82,9 +82,58 @@ pub struct ResourceInfo {
 ///
 /// This refers to the resource; it does not own it. The Resource Manager
 /// keeps a resource until its file is closed, which for the application's own
-/// file is when the program ends.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Resource(sys::Handle);
+/// file is when the program ends, and for a [`ResFile`] when the last
+/// `ResFile` of it goes.
+///
+/// **A resource whose file has been closed** (or that [`ResFile::add`]
+/// replaced) is gone: its handle was disposed of by the Resource Manager.
+/// Such a `Resource` reads as empty: [`with_data`](Self::with_data) gives no
+/// bytes, [`size`](Self::size) 0, [`info`](Self::info) ID 0 with type 0 and
+/// no name, [`attrs`](Self::attrs) 0. The check is cheap: each `Resource`
+/// remembers how many times resources had been disposed of when it was
+/// found, and only after that has changed does it look itself up in the
+/// open files' maps (`HomeResFile`; no memory is read through the old
+/// handle).
+///
+/// **Loading** (`get`, `get_named`, `get_in_current_file`, the iterators,
+/// and `with_data` of a purged resource) is an allocation the program asks
+/// for: in the low-space state (`mem::low_space`) it is refused (`None`, or
+/// no bytes), and it never takes the memory reserve.
+#[derive(Clone, Copy, Debug)]
+pub struct Resource {
+    handle: sys::Handle,
+    /// `CLOSED` when it was found.
+    epoch: u32,
+}
+
+impl PartialEq for Resource {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        self.handle == other.handle
+    }
+}
+impl Eq for Resource {}
+
+/// How many times the Resource Manager has disposed of resources that a
+/// `Resource` may refer to: a resource file closed by `ResFile`, a resource
+/// replaced by `ResFile::add`. Main thread only.
+static mut CLOSED: u32 = 0;
+
+/// The current `CLOSED`.
+#[inline]
+fn closed_epoch() -> u32 {
+    // Safety: main thread; a plain read.
+    unsafe { core::ptr::read(core::ptr::addr_of!(CLOSED)) }
+}
+
+/// Called after the Resource Manager disposed of resources (a file closed,
+/// a resource replaced): every `Resource` found before checks that it still
+/// exists before it is read.
+#[inline]
+pub(crate) fn resources_disposed() {
+    // Safety: main thread.
+    unsafe { *core::ptr::addr_of_mut!(CLOSED) = closed_epoch().wrapping_add(1) };
+}
 
 impl Resource {
     #[inline]
@@ -92,16 +141,31 @@ impl Resource {
         if handle.is_null() {
             None
         } else {
-            Some(Self(handle))
+            Some(Self { handle, epoch: closed_epoch() })
         }
     }
 
+    /// True while the resource still exists: no resource was disposed of
+    /// since it was found, or it is still in an open file's map.
+    #[inline]
+    fn live(&self) -> bool {
+        self.epoch == closed_epoch() || unsafe { sys::HomeResFile(self.handle) != -1 && sys::ResError() == 0 }
+    }
+
+    /// A Resource Manager call that loads a resource for the program:
+    /// refused in the low-space state, never given the reserve.
+    #[inline]
+    fn load(f: impl FnOnce() -> sys::Handle) -> sys::Handle {
+        crate::mem::program_alloc(core::ptr::null_mut(), f)
+    }
+
     /// The resource of this type and ID, looked for in every open resource
-    /// file: the application's first, then the System's.
+    /// file: the application's first, then the System's. `None` also when
+    /// it cannot be loaded (no memory; the low-space state).
     #[inline]
     pub fn get(res_type: ResType, id: i16) -> Option<Self> {
         crate::main_thread::assert_main("resources::Resource::get");
-        Self::found(unsafe { sys::GetResource(res_type.0, id) })
+        Self::found(Self::load(|| unsafe { sys::GetResource(res_type.0, id) }))
     }
 
     /// The resource of this type and ID in the current resource file only,
@@ -112,9 +176,9 @@ impl Resource {
         if crate::compat::is_64k_rom() {
             // No Get1Resource (A81F) on the 64K ROM: the whole chain, then
             // kept only if it came from the current file.
-            return Self::found(unsafe { sys::GetResource(res_type.0, id) }).filter(Resource::in_current_file);
+            return Self::found(Self::load(|| unsafe { sys::GetResource(res_type.0, id) })).filter(Resource::in_current_file);
         }
-        Self::found(unsafe { sys::Get1Resource(res_type.0, id) })
+        Self::found(Self::load(|| unsafe { sys::Get1Resource(res_type.0, id) }))
     }
 
     /// True when the resource came from the current resource file. The
@@ -123,7 +187,7 @@ impl Resource {
     #[inline]
     fn in_current_file(&self) -> bool {
         unsafe {
-            let (home, current) = (sys::HomeResFile(self.0), sys::CurResFile());
+            let (home, current) = (sys::HomeResFile(self.handle), sys::CurResFile());
             let system = |file: i16| file == 0 || file == sys::LMGetSysMap();
             home == current || (system(home) && system(current))
         }
@@ -133,22 +197,29 @@ impl Resource {
     #[inline]
     pub fn get_named(res_type: ResType, name: &pstr) -> Option<Self> {
         crate::main_thread::assert_main("resources::Resource::get_named");
-        Self::found(unsafe { sys::GetNamedResource(res_type.0, name.as_ptr()) })
+        Self::found(Self::load(|| unsafe { sys::GetNamedResource(res_type.0, name.as_ptr()) }))
     }
 
-    /// The resource's ID, type and name.
+    /// The resource's ID, type and name (ID 0, type 0 and no name for a
+    /// resource that is gone).
     pub fn info(&self) -> ResourceInfo {
         let mut id = 0i16;
         let mut code: sys::ResType = 0;
         let mut name = Pstr255::new();
-        unsafe { sys::GetResInfo(self.0, &mut id, &mut code, name.as_mut_ptr()) };
+        if self.live() {
+            unsafe { sys::GetResInfo(self.handle, &mut id, &mut code, name.as_mut_ptr()) };
+        }
         ResourceInfo { id, res_type: ResType(code), name }
     }
 
-    /// The resource's attribute bits (see [`attrs`]).
+    /// The resource's attribute bits (see [`attrs`]); 0 for a resource
+    /// that is gone.
     #[inline]
     pub fn attrs(&self) -> u8 {
-        (unsafe { sys::GetResAttrs(self.0) } & 0xFF) as u8
+        if !self.live() {
+            return 0;
+        }
+        (unsafe { sys::GetResAttrs(self.handle) } & 0xFF) as u8
     }
 
     /// The size of the resource's contents in bytes.
@@ -159,29 +230,46 @@ impl Resource {
     /// Calls `f` with the resource's contents.
     ///
     /// The contents are read from the file if they are not in memory, and
-    /// kept from moving while `f` runs. A resource that cannot be read is
-    /// given as no bytes at all.
+    /// kept from moving while `f` runs. A resource that cannot be read (no
+    /// memory to load it again, the low-space state) or that is gone (its
+    /// file closed) is given as no bytes at all.
     pub fn with_data<R>(&self, f: impl FnOnce(&[u8]) -> R) -> R {
+        if !self.live() || !self.loaded() {
+            return f(&[]);
+        }
         unsafe {
-            sys::LoadResource(self.0);
-            let start = *self.0;
-            if start.is_null() {
-                return f(&[]);
-            }
-            let state = crate::compat::h_get_state(self.0);
-            sys::HLock(self.0);
-            let size = sys::GetHandleSize(self.0).max(0) as usize;
+            let start = *self.handle;
+            let state = crate::compat::h_get_state(self.handle);
+            sys::HLock(self.handle);
+            let size = sys::GetHandleSize(self.handle).max(0) as usize;
             let result = f(core::slice::from_raw_parts(start as *const u8, size));
-            crate::compat::h_set_state(self.0, state);
+            crate::compat::h_set_state(self.handle, state);
             result
         }
     }
 
+    /// Loads the resource if it was purged (`LoadResource`, an allocation
+    /// of the program's: refused in the low-space state); true when it is in
+    /// memory. The caller has checked that it is live.
+    #[inline]
+    fn loaded(&self) -> bool {
+        unsafe {
+            if (*self.handle).is_null() {
+                Self::load(|| {
+                    sys::LoadResource(self.handle);
+                    self.handle
+                });
+            }
+            !(*self.handle).is_null()
+        }
+    }
+
     /// The Memory Manager handle of the resource, for calls this crate does
-    /// not wrap.
+    /// not wrap. Using it needs `unsafe`: it is valid only while the
+    /// resource's file is open.
     #[inline]
     pub fn as_raw(&self) -> sys::Handle {
-        self.0
+        self.handle
     }
 }
 
@@ -236,7 +324,9 @@ pub fn last_error() -> i16 {
 pub fn string_from_list(list_id: i16, index: i16) -> Pstr255 {
     crate::main_thread::assert_main("resources::string_from_list");
     let mut s = Pstr255::new();
-    unsafe { sys::GetIndString(s.as_mut_ptr(), list_id, index) };
+    // Loads the list: the program's allocation (refused in the low-space
+    // state: the string is then empty).
+    crate::mem::program_alloc((), || unsafe { sys::GetIndString(s.as_mut_ptr(), list_id, index) });
     s
 }
 
@@ -315,11 +405,13 @@ impl Iterator for Resources {
                     if h.is_null() || sys::HomeResFile(h) != sys::CurResFile() {
                         core::ptr::null_mut()
                     } else {
-                        sys::LoadResource(h);
-                        h
+                        Resource::load(|| {
+                            sys::LoadResource(h);
+                            h
+                        })
                     }
                 } else {
-                    sys::Get1IndResource(self.res_type.0, self.next)
+                    Resource::load(|| sys::Get1IndResource(self.res_type.0, self.next))
                 }
             };
             self.next += 1;
@@ -380,13 +472,10 @@ mod handle_impls {
         #[inline]
         pub fn to_handle(&self) -> Option<RawHandle> {
             crate::main_thread::assert_main("resources::Resource::to_handle");
-            unsafe {
-                sys::LoadResource(self.0);
-                if (*self.0).is_null() {
-                    return None;
-                }
+            if !self.live() || !self.loaded() {
+                return None;
             }
-            let size = unsafe { sys::GetHandleSize(self.0) }.max(0) as usize;
+            let size = unsafe { sys::GetHandleSize(self.handle) }.max(0) as usize;
             // Allocated before the resource is locked, so the copy does not
             // land below a locked block.
             let mut copy = RawHandle::try_new_large(size).ok()?;
@@ -499,7 +588,11 @@ mod res_file_impls {
         #[inline]
         pub fn create(name: &pstr) -> OsResult<()> {
             crate::main_thread::assert_main("resources::ResFile::create");
-            unsafe { sys::CreateResFile(name.as_ptr()) };
+            // Writes an empty map through a block in the heap.
+            if crate::mem::low_space() {
+                return Err(OsError(-108));
+            }
+            crate::mem::guarded(|| unsafe { sys::CreateResFile(name.as_ptr()) });
             res_result()
         }
 
@@ -512,7 +605,11 @@ mod res_file_impls {
             crate::main_thread::assert_main("resources::ResFile::open");
             let before = open_map_count();
             let previous = unsafe { sys::CurResFile() };
-            let ref_num = unsafe { sys::OpenResFile(name.as_ptr()) };
+            // The map is read into the heap: the program's allocation.
+            if crate::mem::low_space() {
+                return Err(OsError(-108));
+            }
+            let ref_num = crate::mem::guarded(|| unsafe { sys::OpenResFile(name.as_ptr()) });
             let err = unsafe { sys::ResError() };
             // The file current before stays current (`OpenResFile` made the
             // file current, also one that was open already).
@@ -562,6 +659,8 @@ mod res_file_impls {
             let result = unsafe {
                 if last {
                     sys::CloseResFile(self.ref_num);
+                    // Its resources are disposed of: `Resource`s of it are gone.
+                    resources_disposed();
                 } else {
                     sys::UpdateResFile(self.ref_num);
                 }
@@ -581,7 +680,8 @@ mod res_file_impls {
 
         /// Runs `f` with this file as the current resource file (so that
         /// `Resource::get` searches it first, then the files opened before
-        /// it), and puts the one before back.
+        /// it), and puts the one before back; where that one was closed in
+        /// `f`, the program's own file is made current.
         #[inline]
         pub fn with_current<R>(&self, f: impl FnOnce() -> R) -> R {
             self.using(f)
@@ -610,13 +710,12 @@ mod res_file_impls {
         /// The same as [`with_current`](Self::with_current).
         #[inline]
         pub fn using<R>(&self, f: impl FnOnce() -> R) -> R {
-            unsafe {
-                let before = sys::CurResFile();
-                sys::UseResFile(self.ref_num);
-                let result = f();
-                sys::UseResFile(before);
-                result
-            }
+            let before = unsafe { sys::CurResFile() };
+            unsafe { sys::UseResFile(self.ref_num) };
+            let result = f();
+            // `before` may have been closed in `f`: then the program's own.
+            restore_current(before);
+            result
         }
 
         /// Adds a resource with these bytes (`AddResource`; written to the
@@ -643,9 +742,13 @@ mod res_file_impls {
                 if !old.is_null() {
                     sys::RemoveResource(old);
                     sys::DisposeHandle(old);
+                    // A `Resource` of the old one is gone.
+                    resources_disposed();
                 }
                 let raw = handle.into_raw();
-                sys::AddResource(raw, res_type.0, id, name.as_ptr());
+                // The map grows: the program's allocation (the room was
+                // checked by `try_from_bytes` above; never the reserve).
+                crate::mem::guarded(|| sys::AddResource(raw, res_type.0, id, name.as_ptr()));
                 let err = sys::ResError();
                 if err != 0 {
                     sys::DisposeHandle(raw);

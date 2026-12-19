@@ -71,7 +71,7 @@ pub trait WindowTemplate: Sized + Copy {
         if ptr.is_null() {
             None
         } else {
-            Some(WindowHandle::new(ptr))
+            Some(unsafe { WindowHandle::new(ptr) })
         }
     }
 }

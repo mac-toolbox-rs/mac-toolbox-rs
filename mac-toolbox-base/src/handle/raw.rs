@@ -341,8 +341,9 @@ impl RawHandle {
             return Err(HandleError::OutOfMemory);
         }
 
-        // The program's own block: never the Toolbox's memory reserve.
-        let handle = crate::mem::guarded(|| unsafe {
+        // The program's own block: never the Toolbox's memory reserve, and
+        // none at all in the low-space state (`mem::program_alloc`).
+        let handle = crate::mem::program_alloc(Err(HandleError::OutOfMemory), || unsafe {
             match strategy {
                 AllocStrategy::Application => {
                     Ok(if clear {
@@ -432,6 +433,10 @@ impl RawHandle {
             return Err(HandleError::OutOfMemory);
         }
 
+        // Shrinking is always allowed; growing is the program's allocation.
+        if new_size > self.size() && crate::mem::low_space() {
+            return Err(HandleError::OutOfMemory);
+        }
         crate::mem::guarded(|| unsafe {
             sys::SetHandleSize(self.as_raw(), new_size as sys::Size);
         });

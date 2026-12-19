@@ -58,7 +58,7 @@ impl<'a> Windows<'a> {
         if ptr.is_null() {
             None
         } else {
-            Some(WindowHandle::new(ptr))
+            Some(unsafe { WindowHandle::new(ptr) })
         }
     }
 
@@ -75,7 +75,7 @@ impl<'a> Windows<'a> {
         if ptr.is_null() {
             None
         } else {
-            Some(WindowHandle::new(ptr))
+            Some(unsafe { WindowHandle::new(ptr) })
         }
     }
 

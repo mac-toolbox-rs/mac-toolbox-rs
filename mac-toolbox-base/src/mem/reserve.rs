@@ -39,6 +39,19 @@ const ACTIVE: bool = cfg!(all(target_arch = "m68k", not(target_os = "aux"), not(
 /// button's window, 1,025 to 1,280; the panic alert with no window open
 /// before (the 64K ROM loads WDEF 0 for it), 513 to 768 on top of its own
 /// 3 KB. 2 KB is the largest of these with 512 bytes to spare.
+///
+/// Measured again (2026-12-19) with the reserve set smaller and the heap
+/// taken to its last byte after a purge, one run each on the 64K ROM with
+/// System 1.1 and the 128K ROM with Systems 1.1 and 3.2: closing a window of
+/// 20 controls (push buttons, check boxes, radio buttons, scroll bars; both
+/// CDEFs purged) failed with 1,280 bytes on all three (system error 10 on
+/// the 64K ROM, 3 on the 128K ROM) and passed with 1,536; disposing of a
+/// 35-item dialog (10 editable texts, 12 check boxes, a CNTL scroll bar,
+/// 6 icons, 6 user items) failed with 768 and passed with 1,024 on the 64K
+/// ROM and with System 3.2, and needed 1,025 to 1,280 with System 1.1 on
+/// the 128K ROM; the panic alert with six windows open showed with 768. A
+/// program whose own definition procedures are larger than CDEF 1 (1,268
+/// bytes) sets a larger reserve ([`set_reserve_size`]).
 pub const RESERVE_DEFAULT: usize = 2048;
 
 /// The reserve's handle (null: none); its master pointer is nil while the
@@ -84,7 +97,49 @@ pub fn __install_reserve() {
         }
         RESERVE = handle as usize;
         SIZE = size;
-        sys::SetGrowZone(sys::NewGrowZoneUPP(Some(grow_zone)));
+        let upp = sys::NewGrowZoneUPP(Some(grow_zone));
+        sys::SetGrowZone(upp);
+        avoid_plus_rom_make_space_bug(upp as usize);
+    }
+}
+
+/// The Macintosh Plus ROM's Memory Manager (the 128K ROM, version $75, also
+/// in the 512Ke) started from System 1.1 or 2.0, which predate it and do not
+/// patch it, corrupts the heap when an allocation fails with the heap
+/// nearly full: the ROM routine a zone calls when an allocation fails (its
+/// header's `sparePtr`, $2C; the ROM's own at $410C6C) calls `ResrvMem`
+/// before the grow-zone function, and `ResrvMem`'s search for room moves a
+/// block out of the way with an allocation that may compact the heap under
+/// it; it then goes on from the block's old address. Seen in Snow
+/// (2026-12-19, the round 3 review's 35-item dialog descent, `x_mixc`, on
+/// the 512Ke with Systems 1.1 and 2.0): an address error (system error 2)
+/// at $410B8C, reading a block header at an odd address inside a free
+/// block, with the instruction history showing the compaction that moved
+/// the block (handle at $DB3C) from $76072 to $7600E during the move; before
+/// the reserve existed, a hang in the same descent. System 3.x replaces the
+/// application zone's routine with one of its own (in RAM) and patches the
+/// Memory Manager's traps; there the same program passes. Here the
+/// application zone's routine is replaced by the grow-zone function itself
+/// (the same Pascal function of one `Size`, which the ROM calls with every
+/// register saved), so a failed allocation goes straight to the reserve,
+/// without the `ResrvMem` that walks into the bug. Only when the zone's
+/// routine is still the ROM's (System 3.x's is left alone).
+#[cfg(all(target_arch = "m68k", not(target_os = "aux"), not(feature = "std")))]
+#[inline]
+unsafe fn avoid_plus_rom_make_space_bug(grow_zone: usize) {
+    if crate::compat::is_64k_rom() {
+        return;
+    }
+    let rom = core::ptr::read_volatile(0x2AE as *const usize) & 0x00FF_FFFF;
+    let version = core::ptr::read_volatile((rom + 8) as *const u16);
+    let zone = core::ptr::read_volatile(0x2AA as *const usize) & 0x00FF_FFFF;
+    if version != 0x0075 || zone == 0 {
+        return;
+    }
+    let spare = (zone + 0x2C) as *mut usize;
+    let routine = core::ptr::read_volatile(spare) & 0x00FF_FFFF;
+    if routine >= rom && routine < rom + 0x2_0000 {
+        core::ptr::write_volatile(spare, grow_zone);
     }
 }
 
@@ -194,6 +249,39 @@ pub fn __before_dispose() {
     if ACTIVE {
         let _ = restore_reserve_with(false);
     }
+}
+
+/// True in the low-space state: the reserve is gone (the Toolbox needed it)
+/// and cannot be taken back now, even by purging what is purgeable. Every
+/// allocation the program asks for is refused while this is so (see
+/// [`program_alloc`]); the program should give memory back (close a
+/// window, drop handles) until it is false again. Tries to take the
+/// reserve back first. Always false where the build has no reserve.
+#[inline]
+pub fn low_space() -> bool {
+    !restore_reserve_with(true)
+}
+
+/// Runs `f`, an allocation the program asks for: a block of its own
+/// (`RawHandle`, `MacAllocator`), or a Toolbox call that loads or makes
+/// something for it and fails cleanly when the heap is full (`GetResource`,
+/// `LoadResource`, `GetMenu`, `GetIcon`, ...). In the low-space state
+/// ([`low_space`]: the reserve gone and not to be had back even by purging)
+/// it is refused: `refused` is returned and `f` does not run. Otherwise `f`
+/// runs guarded (the grow-zone function gives it nothing), so it can never
+/// take the reserve, nor the space an emptied reserve left: the reserve is
+/// taken back before any of the program's allocations. This is Apple's and
+/// MacApp's rule: the reserve is only for the Toolbox's own work that the
+/// program cannot refuse (closing, disposing, drawing, the panic alert).
+#[inline(always)]
+pub fn program_alloc<R>(refused: R, f: impl FnOnce() -> R) -> R {
+    if !ACTIVE {
+        return f();
+    }
+    if !restore_reserve_with(true) {
+        return refused;
+    }
+    guarded(f)
 }
 
 /// For the panic alert: lets the Toolbox have the reserve whatever was
