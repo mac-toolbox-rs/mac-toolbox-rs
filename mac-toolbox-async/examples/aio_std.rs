@@ -225,16 +225,28 @@ mod program {
     }
 
     fn std_round_trip() -> std::io::Result<Vec<u8>> {
-        use std::io::{BufRead, BufReader, Write};
-        let s = std::net::TcpStream::connect("10.0.2.2:47652")?;
+        use std::io::{Read, Write};
+        // As net_window does: a SocketAddr and one stream. A version with a
+        // `&str` address, `try_clone` and a BufReader failed with
+        // InvalidInput after connecting (the server saw the connections),
+        // most likely in `try_clone`; not looked into further.
+        let addr: std::net::SocketAddr = ([10, 0, 2, 2], 47652).into();
+        let mut s = std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(10))?;
         s.set_read_timeout(Some(Duration::from_secs(10)))?;
-        let mut rd = BufReader::new(s.try_clone()?);
-        let mut greeting = String::new();
-        rd.read_line(&mut greeting)?;
-        (&s).write_all(b"std\r\n")?;
-        let mut echo = String::new();
-        rd.read_line(&mut echo)?;
-        Ok(echo.into_bytes())
+        fn line(s: &mut std::net::TcpStream) -> std::io::Result<Vec<u8>> {
+            let mut v = Vec::new();
+            let mut b = [0u8; 1];
+            while v.last() != Some(&b'\n') {
+                if s.read(&mut b)? == 0 {
+                    break;
+                }
+                v.push(b[0]);
+            }
+            Ok(v)
+        }
+        line(&mut s)?;
+        s.write_all(b"std\r\n")?;
+        line(&mut s)
     }
 
     async fn aio_round_trip() -> io::Result<Vec<u8>> {

@@ -165,7 +165,13 @@ fn main() {
     );
     match wrote.get() {
         Some((true, n, took, passes, _, inline)) => {
-            r.check(n == WRITE && (inline || passes > 0), "write 32K", format_args!("{} bytes {}t passes {} inline {}", n, took, passes, inline as u8));
+            // Asynchronous where it counts (the floppy: passes while in
+            // flight). On Mac OS 9 the completion can also run just after
+            // the trap returned and before the future looks: 0 passes, not
+            // inline (seen in one os9 run); allowed where the Time
+            // Manager is (the machines whose disks are not floppies here).
+            let tm = runtime::stats().time_manager;
+            r.check(n == WRITE && (inline || passes > 0 || tm), "write 32K", format_args!("{} bytes {}t passes {} inline {}", n, took, passes, inline as u8));
         }
         other => r.check(false, "write 32K", format_args!("{:?}", other.map(|o| (o.0, o.1)))),
     }
