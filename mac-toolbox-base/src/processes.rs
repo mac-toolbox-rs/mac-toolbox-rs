@@ -1,9 +1,12 @@
 const MAX_EXIT_HOOKS: usize = 4;
-/// The hooks of [`at_exit`] in 1.., and in 0 the asynchronous layer's own
-/// (`aio::shutdown`, see [`at_exit_runtime`]), which never lacks room and
-/// runs first (the calls in flight have ended, and the files the layer
-/// opened are closed, before the program's own hooks run).
-static mut EXIT_HOOKS: [Option<fn()>; MAX_EXIT_HOOKS + 1] = [None; MAX_EXIT_HOOKS + 1];
+/// With the asynchronous layer, slot 0 is its own (`aio::shutdown`, see
+/// [`at_exit_runtime`]): it never lacks room and runs first (the calls in
+/// flight have ended, and the files the layer opened are closed, before the
+/// program's own hooks run). Without it there is no such slot, and the code
+/// is what it was before the slot.
+const RUNTIME_SLOTS: usize = if cfg!(feature = "aio") { 1 } else { 0 };
+/// The hooks of [`at_exit`] in `RUNTIME_SLOTS..`.
+static mut EXIT_HOOKS: [Option<fn()>; MAX_EXIT_HOOKS + RUNTIME_SLOTS] = [None; MAX_EXIT_HOOKS + RUNTIME_SLOTS];
 
 /// Have `hook` run once when the program ends: through [`exit_to_shell`]
 /// (`Command::Quit`, the panic alert, and without std when `main` returns),
@@ -43,7 +46,7 @@ pub fn at_exit(hook: fn()) {
     crate::main_thread::assert_main("processes::at_exit");
     // Safety: Classic Mac OS programs have one thread.
     unsafe {
-        let hooks = &mut (&mut *(&raw mut EXIT_HOOKS))[1..];
+        let hooks = &mut (&mut *(&raw mut EXIT_HOOKS))[RUNTIME_SLOTS..];
         if hooks.iter().flatten().any(|h| core::ptr::fn_addr_eq(*h, hook)) {
             return;
         }
@@ -56,7 +59,7 @@ pub fn at_exit(hook: fn()) {
 
 /// The asynchronous layer's exit hook (`aio::shutdown`): kept apart from the
 /// four of [`at_exit`], so a program that has used those up still ends its
-/// asynchronous calls; it runs after them.
+/// asynchronous calls; it runs before them.
 #[cfg(feature = "aio")]
 pub(crate) fn at_exit_runtime(hook: fn()) {
     crate::main_thread::assert_main("processes::at_exit");
@@ -78,10 +81,11 @@ fn run_hooks() {
     // `at_exit`); nothing registers a hook meanwhile.
     unsafe {
         let hooks = &mut *(&raw mut EXIT_HOOKS);
+        #[cfg(feature = "aio")]
         if let Some(hook) = hooks[0].take() {
             hook();
         }
-        for hook in hooks[1..].iter_mut().rev() {
+        for hook in hooks[RUNTIME_SLOTS..].iter_mut().rev() {
             if let Some(hook) = hook.take() {
                 hook();
             }
