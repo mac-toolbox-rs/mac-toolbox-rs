@@ -148,6 +148,21 @@ test-gui:
     cargo test -p mac-toolbox-gui -p mac-toolbox-gui-macros
     cargo test -p mac-toolbox --features gui
 
+# The async layer's tests on this computer (executor, timers, wakers, with a
+# fake clock): mac-toolbox-async/src/tests.rs
+test-async:
+    cargo test -p mac-toolbox-async --features alloc --lib
+
+# Check the 68k code the async layer runs at interrupt level (no A5, registers
+# saved, `done` before PENDING before WakeUpProcess): builds aio_net's fat-LTO
+# object and reads it with tools/check-irq.py
+check-irq:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    rm -f target/{{m68k}}/release/examples/aio_net-*.o
+    CARGO_PROFILE_RELEASE_LTO=fat cargo rustc -p mac-toolbox-async --example aio_net --features alloc --release --target {{m68k}} -- --emit=obj
+    LLVM_BIN="{{projects}}/clang-retro-llvm/build/bin" python3 tools/check-irq.py target/{{m68k}}/release/examples/aio_net-*.o
+
 # Build all examples of the three crates that have them, for both CPUs
 build-examples:
     cargo build --package mac-toolbox-core --examples --release --target {{ppc}}
@@ -248,6 +263,10 @@ check: check-glue
     cargo check -p mac-toolbox-app --target {{m68k}}
     cargo check -p mac-toolbox-gui --target {{m68k}}
     cargo check -p mac-toolbox --target {{m68k}} --features gui --examples
+    cargo check -p mac-toolbox-base --target {{ppc}} --features aio,alloc
+    cargo check -p mac-toolbox-base --target {{m68k}} --features aio,alloc
+    cargo check -p mac-toolbox-async --target {{ppc}} --features alloc --examples
+    cargo check -p mac-toolbox-async --target {{m68k}} --features alloc --examples
     cargo check -p mac-toolbox-base --target {{aux}}
     cargo check -p mac-toolbox-core --target {{aux}}
     cargo check -p mac-toolbox-app --target {{aux}}
