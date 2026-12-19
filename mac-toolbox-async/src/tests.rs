@@ -14,6 +14,7 @@ use std::vec::Vec;
 use crate::platform::{ARMED, NOW, USE_TIMER};
 use crate::time::{interval, sleep, timeout, Elapsed, Instant};
 use crate::*;
+use crate::waker;
 
 /// The executor's state is global: one test at a time.
 static LOCK: Mutex<()> = Mutex::new(());
@@ -21,6 +22,15 @@ static LOCK: Mutex<()> = Mutex::new(());
 fn lock() -> std::sync::MutexGuard<'static, ()> {
     let g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     USE_TIMER.store(true, SeqCst);
+    // A timer the last test left primed (its last sleep dropped after the
+    // last turn) is taken out now, as the next turn would: a test that
+    // turns the timer off would find it still primed.
+    crate::timer::turn();
+    // Stale wakes of the last test's slots (block_on's, ended tasks') leave
+    // those slots on the ready list; a slot taken again while there keeps
+    // its place, which changes the order tests of order see. A pass takes
+    // them off.
+    let _ = runtime::poll();
     g
 }
 
@@ -448,4 +458,222 @@ fn bufreader_reads_lines() {
         out
     });
     assert_eq!(lines, ["one\n", "two two\n", "three"]);
+}
+
+/// A source whose reads and writes take a whole pass (Pending once, then
+/// Ready), counting the abandon calls.
+struct Slow {
+    data: Vec<u8>,
+    at: usize,
+    pending: bool,
+    abandoned_r: u32,
+    abandoned_w: u32,
+    written: Vec<u8>,
+}
+
+impl Slow {
+    fn new(data: &[u8]) -> Self {
+        Slow { data: data.to_vec(), at: 0, pending: false, abandoned_r: 0, abandoned_w: 0, written: Vec::new() }
+    }
+}
+
+impl io::AsyncRead for Slow {
+    fn poll_read(mut self: core::pin::Pin<&mut Self>, cx: &mut core::task::Context<'_>, buf: &mut [u8]) -> core::task::Poll<io::Result<usize>> {
+        if !self.pending {
+            self.pending = true;
+            cx.waker().wake_by_ref();
+            return core::task::Poll::Pending;
+        }
+        self.pending = false;
+        let n = buf.len().min(4).min(self.data.len() - self.at);
+        let at = self.at;
+        buf[..n].copy_from_slice(&self.data[at..at + n]);
+        self.at += n;
+        core::task::Poll::Ready(Ok(n))
+    }
+    fn abandon_read(mut self: core::pin::Pin<&mut Self>) {
+        self.abandoned_r += 1;
+        self.pending = false;
+    }
+}
+
+impl io::AsyncWrite for Slow {
+    fn poll_write(mut self: core::pin::Pin<&mut Self>, cx: &mut core::task::Context<'_>, data: &[u8]) -> core::task::Poll<io::Result<usize>> {
+        if !self.pending {
+            self.pending = true;
+            cx.waker().wake_by_ref();
+            return core::task::Poll::Pending;
+        }
+        self.pending = false;
+        let n = data.len().min(4);
+        self.written.extend_from_slice(&data[..n]);
+        core::task::Poll::Ready(Ok(n))
+    }
+    fn poll_flush(self: core::pin::Pin<&mut Self>, _cx: &mut core::task::Context<'_>) -> core::task::Poll<io::Result<()>> {
+        core::task::Poll::Ready(Ok(()))
+    }
+    fn poll_close(self: core::pin::Pin<&mut Self>, _cx: &mut core::task::Context<'_>) -> core::task::Poll<io::Result<()>> {
+        core::task::Poll::Ready(Ok(()))
+    }
+    fn abandon_write(mut self: core::pin::Pin<&mut Self>) {
+        self.abandoned_w += 1;
+        self.pending = false;
+    }
+}
+
+#[test]
+fn ext_futures_abandon_their_call_when_dropped_in_flight() {
+    use io::{AsyncReadExt, AsyncWriteExt};
+    let _g = lock();
+    let mut s = Slow::new(b"abcdefghijkl\nmnop");
+    let mut buf = [0u8; 8];
+    // Each form, cancelled after its first Pending: one abandon each, and a
+    // completed one none.
+    block_on(async {
+        let _ = select(s.read(&mut buf), core::future::ready(())).await;
+        assert_eq!(s.abandoned_r, 1);
+        let _ = select(s.read_exact(&mut buf), core::future::ready(())).await;
+        assert_eq!(s.abandoned_r, 2);
+        let mut v = Vec::new();
+        let _ = select(s.read_until(b'\n', &mut v), core::future::ready(())).await;
+        assert_eq!(s.abandoned_r, 3);
+        let mut v = std::vec![1u8, 2];
+        let _ = select(s.read_to_end(&mut v), core::future::ready(())).await;
+        assert_eq!(s.abandoned_r, 4);
+        assert_eq!(v, [1, 2], "read_to_end cut back what a cancelled read left");
+        let _ = select(s.write(b"xyz"), core::future::ready(())).await;
+        let _ = select(s.write_all(b"xyz"), core::future::ready(())).await;
+        assert_eq!(s.abandoned_w, 2);
+        s.read_exact(&mut buf).await.unwrap();
+        assert_eq!(&buf, b"abcdefgh");
+        s.write_all(b"123456").await.unwrap();
+        assert_eq!(s.written, b"123456");
+        assert_eq!((s.abandoned_r, s.abandoned_w), (4, 2));
+    });
+    // Through a BufReader: its own read_until and the trait's forward it.
+    let mut r: io::BufReader<Slow, 8> = io::BufReader::new(Slow::new(b"one\ntwo\n"));
+    block_on(async {
+        let mut v = Vec::new();
+        let _ = select(r.read_until(b'\n', &mut v), core::future::ready(())).await;
+        assert_eq!(r.get_ref().abandoned_r, 1);
+        let _ = select(AsyncReadExt::read(&mut r, &mut buf), core::future::ready(())).await;
+        assert_eq!(r.get_ref().abandoned_r, 2);
+        let mut v = Vec::new();
+        r.read_until(b'\n', &mut v).await.unwrap();
+        assert_eq!(v, b"one\n");
+    });
+}
+
+#[test]
+fn block_on_nests_past_four() {
+    let _g = lock();
+    fn nest(level: u32, max: u32) -> core::pin::Pin<std::boxed::Box<dyn core::future::Future<Output = u32>>> {
+        std::boxed::Box::pin(async move {
+            if level == max {
+                sleep(Duration::from_millis(50)).await;
+                return level;
+            }
+            let child = spawn_local(nest(level + 1, max));
+            block_on(timeout(Duration::from_secs(2), child)).expect("in time").expect("child")
+        })
+    }
+    assert_eq!(block_on(nest(0, 8)), 8);
+    assert_eq!(tasks(), 0);
+}
+
+/// A future that counts its polls.
+struct Counted<F>(F, Rc<Cell<u32>>);
+
+impl<F: core::future::Future + Unpin> core::future::Future for Counted<F> {
+    type Output = F::Output;
+    fn poll(mut self: core::pin::Pin<&mut Self>, cx: &mut core::task::Context<'_>) -> core::task::Poll<F::Output> {
+        self.1.set(self.1.get() + 1);
+        core::pin::Pin::new(&mut self.0).poll(cx)
+    }
+}
+
+#[test]
+fn join_all_polls_only_the_woken_child() {
+    let _g = lock();
+    let polls = Rc::new(Cell::new(0u32));
+    let n = 200u32;
+    let futs: Vec<_> = (0..n)
+        .map(|i| Counted(std::boxed::Box::pin(async move {
+            sleep(Duration::from_millis(5 + 3 * i as u64)).await;
+            i
+        }), polls.clone()))
+        .collect();
+    let out = block_on(join_all(futs));
+    assert_eq!(out, (0..n).collect::<Vec<_>>());
+    // Each child: its first poll and the one after its wake (a few more
+    // when sleeps share a tick), not n per wake.
+    assert!(polls.get() <= 3 * n, "polls {}", polls.get());
+    assert_eq!(waker::used(), 0, "slots given back");
+    // Nested: a join_all of join_alls, inside a task.
+    let polls2 = Rc::new(Cell::new(0u32));
+    let p2 = polls2.clone();
+    let out = block_on(spawn_local(async move {
+        let outer: Vec<_> = (0..10u32)
+            .map(|k| {
+                let p = p2.clone();
+                join_all((0..10u32).map(move |i| Counted(std::boxed::Box::pin(async move {
+                    sleep(Duration::from_millis(2 + (k * 10 + i) as u64)).await;
+                    k * 10 + i
+                }), p.clone())))
+            })
+            .collect();
+        join_all(outer).await
+    }))
+    .unwrap();
+    assert_eq!(out.concat(), (0..100).collect::<Vec<_>>());
+    assert!(polls2.get() <= 300, "nested polls {}", polls2.get());
+    assert_eq!(tasks(), 0);
+}
+
+#[test]
+fn select_all_gives_the_first_and_drops_the_rest() {
+    let _g = lock();
+    let futs: Vec<_> = [300u64, 40, 120, 40]
+        .iter()
+        .map(|&d| std::boxed::Box::pin(async move {
+            sleep(Duration::from_millis(d)).await;
+            d
+        }))
+        .collect();
+    let t0 = now();
+    let (v, i) = block_on(select_all(futs));
+    assert_eq!((v, i), (40, 1));
+    assert!(now() - t0 < 100);
+    assert_eq!(runtime::stats().timers, 0, "the losers' sleeps left the queue");
+    assert_eq!(waker::used(), 0);
+}
+
+#[test]
+fn try_spawn_local_gives_a_handle() {
+    let _g = lock();
+    let h = try_spawn_local(async { 5u8 }).ok().expect("room");
+    assert_eq!(block_on(h), Ok(5));
+    assert_eq!(tasks(), 0);
+}
+
+#[test]
+fn a_nested_pass_polls_the_tasks_an_outer_pass_had_not_reached() {
+    let _g = lock();
+    // `nested` is spawned (and so queued) before `other`: the outer pass
+    // polls `nested` first, whose block_on waits for `other`, which the
+    // outer pass had not polled yet.
+    let cell: Rc<RefCell<Option<JoinHandle<u32>>>> = Rc::new(RefCell::new(None));
+    let c2 = cell.clone();
+    let nested = spawn_local(async move {
+        let h = c2.borrow_mut().take().expect("handle");
+        block_on(timeout(Duration::from_secs(1), h))
+    });
+    let other = spawn_local(async {
+        sleep(Duration::from_millis(100)).await;
+        7u32
+    });
+    *cell.borrow_mut() = Some(other);
+    let r = block_on(nested).expect("nested");
+    assert_eq!(r, Ok(Ok(7)));
+    assert_eq!(tasks(), 0);
 }

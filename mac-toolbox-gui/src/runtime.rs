@@ -156,7 +156,8 @@ pub trait Shell {
     fn confirm(&mut self, words: Words) -> bool { toolbox::confirm(words) }
     fn random(&mut self) -> i16 { toolbox::random() }
     /// Start an async task (feature `async`): it runs on the event loop's
-    /// passes, and `ui` runs after each pass that polled it. Dropping the
+    /// passes, and `ui` runs again when it changes a [`Shared`](crate::Shared)
+    /// value `ui` shows, and when it ends. Dropping the
     /// [`Task`](crate::Task) ends it.
     #[cfg(feature = "async")]
     fn spawn<F: core::future::Future + 'static>(&mut self, future: F) -> crate::Task<F::Output> {
@@ -329,8 +330,10 @@ fn open<V: Window>(window: &mut V, cx: &mut Cx) -> Open<V> {
 fn deliver<V: Window>(window: &mut V, record: &mut Open<V>, cx: &mut Cx, hit: i16, key: u8, what: u8) {
     cx.wake = 0;
     #[cfg(feature = "async")]
-    crate::tasks::ran_ui();
+    crate::tasks::ui_starts();
     window.ui(&mut Ui { dialog: record.dialog, hit, key, what, shown: &mut record.shown, handles: &mut record.handles, cx });
+    #[cfg(feature = "async")]
+    crate::tasks::ui_ends();
 }
 
 /// An event for a window. One that is not for it is handed back.

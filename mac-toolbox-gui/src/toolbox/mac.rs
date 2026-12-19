@@ -535,7 +535,7 @@ pub fn next_event(sleep: i16) -> Event {
             // or after the null event if nothing else comes: the events are
             // still taken first, so a busy task cannot starve the window.
             #[cfg(feature = "async")]
-            let tasks_ran = crate::tasks::pass();
+            let (tasks_ran, ui_owed) = crate::tasks::pass();
             if has_wait_next_event() {
                 // Up to a quarter of a second for other programs, less if the timer is sooner.
                 let rest = if sleep != 0 { (wake.wrapping_sub(sys::TickCount()) as i32).clamp(0, 15) } else { 15 };
@@ -613,7 +613,7 @@ pub fn next_event(sleep: i16) -> Event {
             if what == KEY_DOWN || what == AUTO_KEY { return Event::Key(character) }
             if sleep != 0 && (sys::TickCount().wrapping_sub(wake) as i32) >= 0 { return Event::Tick }
             #[cfg(feature = "async")]
-            if tasks_ran { return Event::Tasks }
+            if ui_owed { return Event::Tasks }
             // With std: a pass of the loop with nothing to do runs `ui`,
             // which reads what the program's threads sent: each pass while
             // any is running or after a `wake`, a quarter of a second apart

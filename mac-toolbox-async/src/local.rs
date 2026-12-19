@@ -150,16 +150,73 @@ impl std::error::Error for Cancelled {}
 ///
 /// Dropping the [`JoinHandle`] lets the task run on (detached), as in
 /// tokio; [`JoinHandle::abort`] ends it.
+///
+/// Panics when memory is too short for the task (with no allocator error
+/// handler, the allocator's failure); [`try_spawn_local`] gives the future
+/// back instead.
 pub fn spawn_local<F: Future + 'static>(fut: F) -> JoinHandle<F::Output> {
+    match try_spawn_local(fut) {
+        Ok(h) => h,
+        Err(_) => no_room(),
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn no_room() -> ! {
+    panic!("aio: spawn_local: no memory for the task (try_spawn_local gives the future back)")
+}
+
+/// The future given back by [`try_spawn_local`]: memory was too short for
+/// the task.
+pub struct SpawnError<F>(pub F);
+
+impl<F> core::fmt::Debug for SpawnError<F> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("SpawnError(out of memory)")
+    }
+}
+
+impl<F> core::fmt::Display for SpawnError<F> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("no memory for the task")
+    }
+}
+
+/// As [`spawn_local`], but when memory is too short for the task (its waker
+/// slot, its record, its place in the table) it gives the future back
+/// instead of failing: a program that spawns per connection or per request
+/// can refuse the work and go on.
+pub fn try_spawn_local<F: Future + 'static>(fut: F) -> Result<JoinHandle<F::Output>, SpawnError<F>> {
     platform::init();
-    let slot = waker::take().expect("aio: no waker slot");
+    let Some(slot) = waker::take() else { return Err(SpawnError(fut)) };
+    // Room for the table and the task: the table grown first (fallibly),
+    // then the task's record tried with the allocator (and given back) so
+    // that `Rc::new` below, of the same size, finds it: nothing allocates
+    // in between on the main thread.
+    let id = slot.id();
+    let table_ok = LOCAL.with(|l| l.by_slot.len() > id || l.by_slot.try_reserve(id + 1 - l.by_slot.len()).is_ok());
+    let layout = core::alloc::Layout::new::<(usize, usize, Task<F>)>();
+    // SAFETY: a non-zero-sized layout (the counts); the block is freed at
+    // once, unused.
+    let rc_ok = table_ok
+        && unsafe {
+            let p = alloc::alloc::alloc(layout);
+            if !p.is_null() {
+                alloc::alloc::dealloc(p, layout);
+            }
+            !p.is_null()
+        };
+    if !rc_ok {
+        waker::give(slot);
+        return Err(SpawnError(fut));
+    }
     let task: Rc<Task<F>> = Rc::new(Task {
         header: Header { slot, state: Cell::new(RUNNING), join: Cell::new(None) },
         fut: RefCell::new(Some(fut)),
         out: Cell::new(None),
     });
     let erased: Rc<dyn Erased> = task.clone();
-    let id = slot.id();
     LOCAL.with(|l| {
         if l.by_slot.len() <= id {
             l.by_slot.resize(id + 1, None);
@@ -168,13 +225,14 @@ pub fn spawn_local<F: Future + 'static>(fut: F) -> JoinHandle<F::Output> {
         l.count += 1;
     });
     waker::wake_slot(slot);
-    JoinHandle { task }
+    Ok(JoinHandle { task })
 }
 
 /// Polls the woken tasks once each (the pass's task half): those on the
-/// ready list when the pass starts; tasks woken during the pass (spawned
-/// ones too) are polled on the next one. Stops at the pass's time budget,
-/// leaving the rest on the list.
+/// ready list when the pass starts, and those the passes further up the
+/// stack (when this one is nested) have not reached; tasks woken during the
+/// pass (spawned ones too) are polled on the next one. Stops at the pass's
+/// time budget, leaving the rest on the list.
 pub(crate) fn poll_ready(clock: &PassClock) {
     if waker::take_foreign() {
         // A wake from another thread set a flag without the list: look at
@@ -188,12 +246,12 @@ pub(crate) fn poll_ready(clock: &PassClock) {
             }
         }
     }
-    let mut batch = waker::take_ready();
+    waker::begin_pass();
     let mut ended: Vec<usize> = Vec::new();
-    while let Some(slot) = batch.pop() {
+    while let Some(slot) = waker::next_in_pass() {
         if !clock.left() {
             // The slot goes back with the rest (still marked queued).
-            waker::put_back(waker::Batch::with_front(slot, batch));
+            waker::stop_pass(slot);
             PassClock::stopped();
             break;
         }
@@ -243,6 +301,15 @@ fn tidy(ended: &[usize]) {
             // Nothing left: the table's memory goes back too (a burst of
             // tasks does not keep it).
             l.by_slot = Vec::new();
+        } else {
+            // Fewer left: the table's empty end goes, and its memory when
+            // it is mostly unused.
+            while matches!(l.by_slot.last(), Some(None)) {
+                l.by_slot.pop();
+            }
+            if l.by_slot.capacity() > 2 * l.by_slot.len() + 32 {
+                l.by_slot.shrink_to_fit();
+            }
         }
     });
     for s in later {

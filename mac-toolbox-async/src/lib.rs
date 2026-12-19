@@ -78,6 +78,8 @@ pub mod runtime;
 pub mod time;
 
 #[cfg(feature = "alloc")]
+mod group;
+#[cfg(feature = "alloc")]
 mod local;
 #[cfg(feature = "alloc")]
 pub mod sync;
@@ -86,10 +88,10 @@ mod blocking;
 
 pub use combinators::{join, join3, race, select, yield_now, Either, Join, Select, YieldNow};
 #[cfg(feature = "alloc")]
-pub use combinators::join_all;
+pub use group::{join_all, select_all, JoinAll, SelectAll};
 pub use executor::{block_on, Executor, Full};
 #[cfg(feature = "alloc")]
-pub use local::{spawn_local, tasks, Cancelled, JoinHandle};
+pub use local::{spawn_local, tasks, try_spawn_local, Cancelled, JoinHandle, SpawnError};
 #[cfg(feature = "std")]
 pub use blocking::spawn_blocking;
 

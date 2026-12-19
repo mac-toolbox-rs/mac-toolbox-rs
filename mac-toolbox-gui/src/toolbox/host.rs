@@ -277,10 +277,13 @@ pub fn next_event(sleep: i16) -> Event {
     // clock on a tick at a time, with a pass after each.
     #[cfg(feature = "async")]
     loop {
-        if crate::tasks::pass() {
+        let (polled, owed) = crate::tasks::pass();
+        if owed {
             sim(|s| s.fresh_step = true);
             return Event::Tasks;
         }
+        // Polled with nothing to show: another pass before the clock moves.
+        if polled { continue }
         let step = sim(|s| { let step = s.wait_left.min(17); s.wait_left -= step; step });
         if step == 0 { break }
         mac_toolbox_async::runtime::__host_advance_ms(step);

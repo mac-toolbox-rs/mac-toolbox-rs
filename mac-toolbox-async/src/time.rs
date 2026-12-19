@@ -18,6 +18,10 @@ use crate::timer::Node;
 
 /// Milliseconds of a duration, at most about 24 days.
 fn ms(d: Duration) -> u32 {
+    // Plain divisions, which LLVM works out at compile time for a constant
+    // duration (`sleep(Duration::from_millis(300))` costs nothing here); a
+    // duration made at run time costs the divisions (and
+    // `Duration::from_millis` itself two 64-bit ones): `sleep_ms` has none.
     let secs = d.as_secs().min(2_000_000) as u32;
     let ms = secs * 1000 + d.subsec_millis();
     // A part of a millisecond counts as one (a sleep never ends early).
@@ -28,7 +32,6 @@ fn ms(d: Duration) -> u32 {
     }
 }
 
-/// A point in time (milliseconds since the clock started, wrapping).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Instant(u32);
 
@@ -81,6 +84,15 @@ pub struct Sleep {
 /// Waits for `d`.
 pub fn sleep(d: Duration) -> Sleep {
     sleep_until(Instant::now() + d)
+}
+
+/// [`sleep`] for `ms` milliseconds, without a `Duration`: on a 68000,
+/// `Duration::from_millis` costs two 64-bit divisions (library calls of a
+/// few thousand cycles each), more than the sleep's own work; a program that
+/// starts sleeps by the thousand saves that here.
+pub fn sleep_ms(ms: u32) -> Sleep {
+    platform::init_for_clock();
+    Sleep { node: Node::new(platform::now_ms().wrapping_add(ms.min(2_000_000_000))) }
 }
 
 /// Waits until `t`.

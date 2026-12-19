@@ -20,20 +20,44 @@
 
 use core::cell::Cell;
 use core::ptr::null;
+#[cfg(feature = "alloc")]
+use core::sync::atomic::{AtomicPtr, Ordering::{Acquire, Release}};
 use core::task::{RawWaker, RawWakerVTable, Waker};
 
 use crate::platform::{self, Flag, MainCell};
 
 pub(crate) struct Slot {
     pub(crate) ready: Flag,
-    /// main: the free list.
+    /// main: the free list (while free); a group's list of woken children
+    /// (a group's slot, see [`Group`](crate::group)).
     next_free: Cell<*const Slot>,
     /// main: the slot's number (its place in the executor's table).
     id: Cell<u16>,
-    /// main: on the ready list (or in a pass's batch taken from it).
+    /// main: on the ready list (or in a pass's batch taken from it), or on
+    /// its group's list.
     queued: Cell<bool>,
-    /// main: the ready list.
+    /// main: the ready list, or a group's list.
     next_ready: Cell<*const Slot>,
+    /// Any thread (read): a child's group slot; a group's slot: the slot of
+    /// the waker that last polled the group (null: none of ours). Null for
+    /// a task's slot.
+    #[cfg(feature = "alloc")]
+    parent: AtomicPtr<Slot>,
+    /// A group's slot: a child was woken from another thread (its children's
+    /// flags are to be looked at).
+    #[cfg(feature = "alloc")]
+    foreign: Flag,
+    /// main: a child's place in its group (groups have at most 65535).
+    #[cfg(feature = "alloc")]
+    tag: Cell<u16>,
+    /// main: a child on its group's list of woken children (kept apart from
+    /// `queued`/`next_ready`: a slot given back may still be on the ready
+    /// list from a stale wake when it is taken again as a child).
+    #[cfg(feature = "alloc")]
+    listed: Cell<bool>,
+    /// main: that list.
+    #[cfg(feature = "alloc")]
+    next_kid: Cell<*const Slot>,
 }
 
 // SAFETY: `ready` is a flag for any thread; the `Cell`s are touched only on
@@ -49,6 +73,16 @@ impl Slot {
             id: Cell::new(0),
             queued: Cell::new(false),
             next_ready: Cell::new(null()),
+            #[cfg(feature = "alloc")]
+            parent: AtomicPtr::new(core::ptr::null_mut()),
+            #[cfg(feature = "alloc")]
+            foreign: Flag::new(),
+            #[cfg(feature = "alloc")]
+            tag: Cell::new(0),
+            #[cfg(feature = "alloc")]
+            listed: Cell::new(false),
+            #[cfg(feature = "alloc")]
+            next_kid: Cell::new(null()),
         }
     }
 
@@ -100,6 +134,51 @@ unsafe fn drop(_: *const ()) {}
 /// list (elsewhere a mark that the list is stale, and the main thread's
 /// wake-up).
 pub(crate) fn wake_slot(slot: &'static Slot) {
+    #[allow(unused_mut)]
+    let mut slot = slot;
+    // A child of a group (`join_all`, `select_all`): marked woken on its
+    // group's list, then the group's poller is woken (itself a task, or a
+    // child of an outer group). Bounded, in case of a cycle a bug made.
+    #[cfg(feature = "alloc")]
+    for _ in 0..64 {
+        let g = slot.parent.load(Acquire);
+        if g.is_null() {
+            break;
+        }
+        // SAFETY: slots are `'static` and never freed: any pointer stored in
+        // `parent` stays valid.
+        let g: &'static Slot = unsafe { &*g };
+        slot.ready.set();
+        if platform::is_main() {
+            if !slot.listed.replace(true) {
+                // At the end (the group's `next_kid` is its list's tail):
+                // children are polled in the order they were woken.
+                slot.next_kid.set(null());
+                let tail = g.next_kid.get();
+                if g.next_free.get().is_null() || tail.is_null() {
+                    g.next_free.set(slot);
+                } else {
+                    // SAFETY: slots are `'static`.
+                    unsafe { (*tail).next_kid.set(slot) };
+                }
+                g.next_kid.set(slot);
+            }
+        } else {
+            g.foreign.set();
+        }
+        let p = g.parent.load(Acquire);
+        if p.is_null() {
+            // Not polled through one of our wakers yet: the first poll
+            // looks at every child.
+            platform::pending().set();
+            if !platform::is_main() {
+                platform::wake_main();
+            }
+            return;
+        }
+        // SAFETY: as above.
+        slot = unsafe { &*p };
+    }
     slot.ready.set();
     platform::pending().set();
     if platform::is_main() {
@@ -109,6 +188,114 @@ pub(crate) fn wake_slot(slot: &'static Slot) {
         FOREIGN.set();
         platform::wake_main();
     }
+}
+
+// ---------------------------------------------------------------------------
+// Groups (`join_all`, `select_all`): a waker per child
+// ---------------------------------------------------------------------------
+
+/// The slot behind one of our wakers.
+#[cfg(feature = "alloc")]
+pub(crate) fn slot_of(w: &Waker) -> Option<&'static Slot> {
+    if is_ours(w) {
+        // SAFETY: our wakers' data is a `&'static Slot` (see `Slot::waker`).
+        Some(unsafe { &*(w.data() as *const Slot) })
+    } else {
+        None
+    }
+}
+
+#[cfg(feature = "alloc")]
+impl Slot {
+    /// Makes this (taken) slot a group's: no poller yet, no woken children.
+    pub(crate) fn make_group(&'static self) {
+        self.parent.store(core::ptr::null_mut(), Release);
+        self.next_free.set(null());
+        self.next_kid.set(null());
+        self.foreign.clear();
+    }
+
+    /// Makes this (taken) slot child `tag` of `group`.
+    pub(crate) fn make_child(&'static self, group: &'static Slot, tag: u16) {
+        self.tag.set(tag);
+        self.listed.set(false);
+        self.parent.store(group as *const Slot as *mut Slot, Release);
+    }
+
+    pub(crate) fn tag(&self) -> usize {
+        self.tag.get() as usize
+    }
+
+    /// A group's slot: who polls it now (`None`: a waker not ours).
+    pub(crate) fn set_poller(&'static self, poller: Option<&'static Slot>) {
+        let p = poller.map_or(core::ptr::null_mut(), |s| s as *const Slot as *mut Slot);
+        self.parent.store(p, Release);
+    }
+
+    /// A group's slot: takes its list of woken children (in wake order).
+    pub(crate) fn take_children(&'static self) -> Kids {
+        self.next_kid.set(null());
+        Kids(self.next_free.replace(null()))
+    }
+
+    /// A group's slot: whether a child was woken from another thread since
+    /// the last call.
+    pub(crate) fn take_foreign(&self) -> bool {
+        self.foreign.take()
+    }
+
+    /// A slot given back: no group.
+    fn ungroup(&self) {
+        self.parent.store(core::ptr::null_mut(), Release);
+        self.listed.set(false);
+    }
+}
+
+/// A group's list of woken children, taken ([`Slot::take_children`]).
+#[cfg(feature = "alloc")]
+pub(crate) struct Kids(*const Slot);
+
+#[cfg(feature = "alloc")]
+impl Kids {
+    /// The next child, off the list (a wake from now on lists it again).
+    pub(crate) fn pop(&mut self) -> Option<&'static Slot> {
+        if self.0.is_null() {
+            return None;
+        }
+        // SAFETY: the list holds `'static` slots.
+        let s: &'static Slot = unsafe { &*self.0 };
+        self.0 = s.next_kid.get();
+        s.listed.set(false);
+        Some(s)
+    }
+}
+
+/// Takes a group's slot and `n` children's, all or none (`None` also when
+/// memory is short: the group then polls every child with its own waker).
+#[cfg(feature = "alloc")]
+pub(crate) fn take_group(n: usize) -> Option<(&'static Slot, alloc::vec::Vec<&'static Slot>)> {
+    let mut kids = alloc::vec::Vec::new();
+    if kids.try_reserve_exact(n).is_err() {
+        return None;
+    }
+    let g = take()?;
+    g.make_group();
+    for i in 0..n {
+        match take() {
+            Some(s) => {
+                s.make_child(g, i as u16);
+                kids.push(s);
+            }
+            None => {
+                for s in kids {
+                    give(s);
+                }
+                give(g);
+                return None;
+            }
+        }
+    }
+    Some((g, kids))
 }
 
 fn push_chunk(f: &mut Free, chunk: &'static [Slot]) {
@@ -123,7 +310,7 @@ fn push_chunk(f: &mut Free, chunk: &'static [Slot]) {
 }
 
 /// A free slot, its flag cleared; `None` when every slot is taken (32
-/// without `alloc`; with it, 65536).
+/// without `alloc`; with it, 65536), or a new chunk could not be allocated.
 pub(crate) fn take() -> Option<&'static Slot> {
     let got = FREE.with(|f| {
         if !f.started {
@@ -132,9 +319,9 @@ pub(crate) fn take() -> Option<&'static Slot> {
         }
         #[cfg(feature = "alloc")]
         if f.head.is_null() && f.made as usize + CHUNK <= u16::MAX as usize + 1 {
-            let chunk: &'static [Slot] =
-                alloc::boxed::Box::leak(alloc::boxed::Box::new([const { Slot::new() }; CHUNK]));
-            push_chunk(f, chunk);
+            if let Some(chunk) = new_chunk() {
+                push_chunk(f, chunk);
+            }
         }
         if f.head.is_null() {
             return None;
@@ -151,8 +338,27 @@ pub(crate) fn take() -> Option<&'static Slot> {
     got
 }
 
+/// A new chunk of slots, never freed (see the module's note); `None` when
+/// memory is short (no abort: `try_spawn_local` and `join_all` fall back).
+#[cfg(feature = "alloc")]
+fn new_chunk() -> Option<&'static [Slot]> {
+    let layout = core::alloc::Layout::new::<[Slot; CHUNK]>();
+    // SAFETY: a layout of non-zero size; the memory is written whole before
+    // it is used, and never freed, so `'static` holds.
+    unsafe {
+        let p = alloc::alloc::alloc(layout) as *mut [Slot; CHUNK];
+        if p.is_null() {
+            return None;
+        }
+        p.write([const { Slot::new() }; CHUNK]);
+        Some(&*p)
+    }
+}
+
 /// Gives a slot back.
 pub(crate) fn give(slot: &'static Slot) {
+    #[cfg(feature = "alloc")]
+    slot.ungroup();
     FREE.with(|f| {
         slot.next_free.set(f.head);
         f.head = slot;
@@ -254,6 +460,48 @@ pub(crate) fn take_ready() -> Batch {
     READY.with(|r| core::mem::replace(r, Batch::new()))
 }
 
+/// The batch of the passes under way: what the ready list held when the
+/// outermost pass began, and what each nested pass added. One for all the
+/// nested passes, so a pass nested inside a task's poll (`block_on` in a
+/// task) also polls the tasks the passes further up had not reached yet:
+/// with a batch of each pass's own, those waited (their wakes ignored, as
+/// their slots were queued) until the nested pass ended, and a nested
+/// `block_on` waiting for one of them never ended.
+static PASS: MainCell<Batch> = MainCell::new(Batch::new());
+
+/// A pass begins: the ready list joins the batch under way.
+#[allow(dead_code)]
+pub(crate) fn begin_pass() {
+    let b = take_ready();
+    if b.is_empty() {
+        return;
+    }
+    PASS.with(|p| {
+        if p.is_empty() {
+            *p = b;
+        } else {
+            // SAFETY: `p.tail` is a live `'static` slot of a non-empty batch.
+            unsafe { (*p.tail).next_ready.set(b.head) };
+            p.tail = b.tail;
+        }
+    });
+}
+
+/// The next slot of the batch under way (still marked queued).
+#[allow(dead_code)]
+pub(crate) fn next_in_pass() -> Option<&'static Slot> {
+    PASS.with(|p| p.pop())
+}
+
+/// A pass stopped at its time budget: `slot` and the rest of the batch go
+/// back to the front of the ready list (for every pass under way: the
+/// outer ones then find the batch empty and end too).
+#[allow(dead_code)]
+pub(crate) fn stop_pass(slot: &'static Slot) {
+    let rest = PASS.with(|p| core::mem::replace(p, Batch::new()));
+    put_back(Batch::with_front(slot, rest));
+}
+
 /// Puts what is left of a batch back at the front of the ready list (a
 /// pass that stopped at its time budget).
 #[allow(dead_code)]
@@ -299,3 +547,4 @@ pub(crate) fn any_ready() -> bool {
 pub(crate) fn take_foreign() -> bool {
     FOREIGN.take()
 }
+

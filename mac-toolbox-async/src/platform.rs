@@ -100,6 +100,28 @@ mod mac {
         aio::shutdown();
     }
 
+    /// A nested pass (`depth` passes already under way) wants `need` bytes
+    /// of stack below it: on 68k, with less left, a panic that says so (on
+    /// a full heap the stack would run into it: system error 28, or heap
+    /// blocks overwritten unseen).
+    #[inline]
+    pub(crate) fn check_nest_stack(depth: u32, need: usize) {
+        let _ = depth;
+        #[cfg(target_arch = "m68k")]
+        if mac_toolbox_base::mem::stack_size() > 0 && mac_toolbox_base::mem::stack_left() < need {
+            nest_too_deep();
+        }
+        #[cfg(not(target_arch = "m68k"))]
+        let _ = need;
+    }
+
+    #[cfg(target_arch = "m68k")]
+    #[cold]
+    #[inline(never)]
+    fn nest_too_deep() -> ! {
+        panic!("aio: block_on (or a pass) nested inside tasks too deep for the stack: under 1.5 KB left (#[mac_main(stack = BYTES)] gives more)")
+    }
+
     /// Counts a wait that took longer than asked (`Stats::max_oversleep`,
     /// `long_oversleeps`).
     pub(crate) fn record_wait(ticks: u32, took: u32) {
@@ -312,6 +334,7 @@ mod host {
     }
     pub(crate) fn wake_main() {}
     pub(crate) fn shutdown_io() {}
+    pub(crate) fn check_nest_stack(_depth: u32, _need: usize) {}
     pub(crate) fn sleeps_in_wne() -> bool {
         true
     }

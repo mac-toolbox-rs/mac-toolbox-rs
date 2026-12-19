@@ -12,12 +12,17 @@
 //! pass turns the reactor and the timers, polls its own future(s), and
 //! polls the other woken tasks of `spawn_local`; the task whose poll is
 //! under way further up the stack is skipped (it is borrowed) and kept for
-//! a later pass. Passes nest at most `MAX_NEST` deep (deeper ones poll only
-//! their own future), to bound the stack.
+//! a later pass. So each level of nesting is a different task, and the depth
+//! is at most the number of tasks that call `block_on` at once: there is no
+//! fixed limit (until 2026-12-19 there was one, 4, past which a pass polled
+//! only its own future, and a fifth nested `block_on` waiting on another
+//! task hung silently). What bounds it is the stack: on 68k a nested pass
+//! with less than `NEST_STACK` bytes of stack left panics with a message
+//! saying so, rather than run into the heap (system error 28).
 
 use core::future::Future;
 use core::marker::PhantomData;
-use core::pin::{pin, Pin};
+use core::pin::Pin;
 use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use core::task::{Context, Poll};
 
@@ -26,10 +31,11 @@ use crate::timer;
 use crate::waker::{self, Slot};
 
 /// Passes polling `spawn_local` tasks now (nested ones included).
-static DEPTH: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
-/// Nested passes that poll tasks: at most this many inside one another.
+static DEPTH: AtomicU32 = AtomicU32::new(0);
+/// The stack a nested pass wants left below it (68k): a task's poll, the
+/// reactor's turn and the system's traps and interrupts.
 #[cfg_attr(not(feature = "alloc"), allow(dead_code))]
-const MAX_NEST: u8 = 4;
+pub(crate) const NEST_STACK: usize = 1536;
 /// A turn ran inside a pass (see `turn`).
 static NESTED_TURN: Flag = Flag::new();
 
@@ -84,21 +90,19 @@ pub(crate) fn poll_task(fut: Pin<&mut dyn Future<Output = ()>>, slot: &'static S
     fut.poll(&mut cx).is_ready()
 }
 
-/// A guard for a pass's polling of `spawn_local` tasks: `None` when passes
-/// are nested `MAX_NEST` deep already.
+/// A guard for a pass's polling of `spawn_local` tasks (counts the nesting).
 #[cfg_attr(not(feature = "alloc"), allow(dead_code))]
 pub(crate) struct Polling(());
 
 #[cfg_attr(not(feature = "alloc"), allow(dead_code))]
 impl Polling {
-    pub(crate) fn enter() -> Option<Polling> {
+    pub(crate) fn enter() -> Polling {
         let d = DEPTH.load(Relaxed);
-        if d >= MAX_NEST {
-            None
-        } else {
-            DEPTH.store(d + 1, Relaxed);
-            Some(Polling(()))
+        if d > 0 {
+            platform::check_nest_stack(d, NEST_STACK);
         }
+        DEPTH.store(d + 1, Relaxed);
+        Polling(())
     }
 }
 
@@ -223,7 +227,8 @@ impl<'a, const N: usize> Executor<'a, N> {
             }
         }
         #[cfg(feature = "alloc")]
-        if let Some(_p) = Polling::enter() {
+        {
+            let _p = Polling::enter();
             crate::local::poll_ready(&clock);
         }
         !self.is_empty()
@@ -256,9 +261,16 @@ impl<const N: usize> Drop for Executor<'_, N> {
 /// tasks of [`spawn_local`](crate::spawn_local) run meanwhile, also when
 /// `block_on` is called from inside a task (all but that task, whose poll
 /// is waiting for this call: see the module).
-pub fn block_on<F: Future>(fut: F) -> F::Output {
+pub fn block_on<F: Future>(mut fut: F) -> F::Output {
     platform::init();
-    let mut fut = pin!(fut);
+    // Pinned where it is (the argument's own place), not moved into a
+    // second copy: one copy of the future on the stack, not two (`pin!`
+    // would move it; on a 68k without an allocator every byte of the stack
+    // counts).
+    // SAFETY: `fut` is this function's own by-value argument and is shadowed
+    // here, so it is never moved again; it is dropped in place when the
+    // function returns or unwinds.
+    let mut fut = unsafe { Pin::new_unchecked(&mut fut) };
     let slot = waker::take().expect("aio: no waker slot for block_on");
     struct Give(&'static Slot);
     impl Drop for Give {
@@ -279,7 +291,8 @@ pub fn block_on<F: Future>(fut: F) -> F::Output {
             }
         }
         #[cfg(feature = "alloc")]
-        if let Some(_p) = Polling::enter() {
+        {
+            let _p = Polling::enter();
             crate::local::poll_ready(&PassClock::start());
         }
         if !slot.ready.get() {

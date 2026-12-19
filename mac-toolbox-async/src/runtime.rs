@@ -18,16 +18,19 @@ use crate::timer;
 /// [`spawn_local`](crate::spawn_local) once. Gives true if a task was
 /// polled. Main thread. Called while a task is being polled (a modal
 /// dialog's filter, `block_on` in a task), it polls the other woken tasks;
-/// the one whose poll is under way waits for a later pass. Nested 4 deep at
-/// most (deeper, it only turns the reactor and the timers).
+/// the one whose poll is under way waits for a later pass. Nesting has no
+/// fixed limit; on 68k a nested pass with less than 1.5 KB of stack left
+/// panics with a message saying so.
 pub fn poll() -> bool {
     executor::turn();
     #[cfg(feature = "alloc")]
-    if let Some(_p) = executor::Polling::enter() {
+    {
+        let _p = executor::Polling::enter();
         let before = executor::POLLS.load(Relaxed);
         crate::local::poll_ready(&executor::PassClock::start());
         return executor::POLLS.load(Relaxed) != before;
     }
+    #[allow(unreachable_code)]
     false
 }
 

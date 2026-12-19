@@ -1,5 +1,6 @@
 //! Combinators: [`join`], [`join3`], [`select`], [`race`], [`yield_now`],
-//! and with `alloc` [`join_all`]. Dropping a combinator drops the futures
+//! and with `alloc` `join_all` and `select_all` (in `group`, a waker per
+//! child). Dropping a combinator drops the futures
 //! in it, which is how the loser of a `select` is cancelled.
 
 use core::future::Future;
@@ -114,31 +115,4 @@ pub async fn race<T>(a: impl Future<Output = T>, b: impl Future<Output = T>) -> 
     match select(a, b).await {
         Either::Left(v) | Either::Right(v) => v,
     }
-}
-
-/// Runs every future at once; gives their outputs in order.
-#[cfg(feature = "alloc")]
-pub async fn join_all<F: Future>(futs: impl IntoIterator<Item = F>) -> alloc::vec::Vec<F::Output> {
-    use alloc::boxed::Box;
-    use alloc::vec::Vec;
-    let mut futs: Vec<Pin<Box<F>>> = futs.into_iter().map(Box::pin).collect();
-    let mut outs: Vec<Option<F::Output>> = futs.iter().map(|_| None).collect();
-    core::future::poll_fn(|cx| {
-        let mut all = true;
-        for (f, o) in futs.iter_mut().zip(outs.iter_mut()) {
-            if o.is_none() {
-                match f.as_mut().poll(cx) {
-                    Poll::Ready(v) => *o = Some(v),
-                    Poll::Pending => all = false,
-                }
-            }
-        }
-        if all {
-            Poll::Ready(())
-        } else {
-            Poll::Pending
-        }
-    })
-    .await;
-    outs.into_iter().map(|o| o.unwrap()).collect()
 }

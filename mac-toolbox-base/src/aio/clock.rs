@@ -12,7 +12,7 @@
 //! The arithmetic is 32-bit (16-bit digits for the division by 1000): no
 //! 64-bit division, which would bring compiler-builtins' panic path in.
 
-use core::sync::atomic::{AtomicU8, Ordering::Relaxed};
+use core::sync::atomic::{AtomicU32, AtomicU8, Ordering::Relaxed};
 
 #[cfg(not(feature = "std"))]
 use super::cell::MainCell;
@@ -156,22 +156,75 @@ fn micros() -> (u32, u32) {
 pub fn now_ms() -> u32 {
     if source() == 1 {
         let (hi, lo) = micros();
-        // The low 32 bits of (hi:lo) / 1000, by 16-bit digits.
+        // Microseconds / 1000, by 16-bit digits: each step's quotient fits
+        // in 16 bits, so on 68k it is one DIVU.W (a 32-bit division there is
+        // a library call of some hundred cycles; four of those per reading
+        // made the clock cost more than the rest of a timer's poll).
         let mut rem = 0u32;
         let mut q = 0u32;
         for digit in [hi >> 16, hi & 0xFFFF, lo >> 16, lo & 0xFFFF] {
-            let cur = (rem << 16) | digit;
-            q = (q << 16) | (cur / 1000);
-            rem = cur % 1000;
+            let (dq, r) = div1000((rem << 16) | digit);
+            q = (q << 16) | dq;
+            rem = r;
         }
         q
     } else {
+        // Ticks (1/60 s): the same all through a tick, so worked out once
+        // per tick (two divisions) and kept.
         let ticks = super::irq::ticks_now();
-        (ticks / 3).wrapping_mul(50).wrapping_add((ticks % 3) * 50 / 3)
+        if TICK_AT.load(Relaxed) == ticks {
+            return TICK_MS.load(Relaxed);
+        }
+        let ms = (ticks / 3).wrapping_mul(50).wrapping_add((ticks % 3) * 50 / 3);
+        TICK_MS.store(ms, Relaxed);
+        TICK_AT.store(ticks, Relaxed);
+        ms
     }
 }
 
-/// `a` is before `b` on the wrapping clock.
+/// The tick `TICK_MS` was worked out for (`u32::MAX`: none yet).
+static TICK_AT: AtomicU32 = AtomicU32::new(u32::MAX);
+static TICK_MS: AtomicU32 = AtomicU32::new(0);
+
+/// `n / d` and `n % d` when the quotient fits in 16 bits: on 68k one
+/// DIVU.W, not a call of the 32-bit division routine (some hundred cycles
+/// on a 68000).
+#[inline(always)]
+pub fn div_u16(n: u32, d: u16) -> (u32, u32) {
+    #[cfg(target_arch = "m68k")]
+    {
+        let mut d0 = n;
+        // SAFETY: DIVU.W D1,D0 (0x80C1): D0 = remainder << 16 | quotient,
+        // no overflow as the quotient fits in 16 bits (caller); D1 is only
+        // read.
+        unsafe { core::arch::asm!(".short 0x80C1", inout("d0") d0, in("d1") d as u32, options(pure, nomem, nostack)) };
+        (d0 & 0xFFFF, d0 >> 16)
+    }
+    #[cfg(not(target_arch = "m68k"))]
+    {
+        (n / d as u32, n % d as u32)
+    }
+}
+
+/// `cur / 1000` and `cur % 1000` for `cur < 1000 << 16` (the quotient fits
+/// in 16 bits).
+#[inline(always)]
+fn div1000(cur: u32) -> (u32, u32) {
+    #[cfg(target_arch = "m68k")]
+    {
+        let mut d0 = cur;
+        // SAFETY: DIVU.W #1000,D0 (0x80FC 0x03E8): D0 = remainder << 16 |
+        // quotient; no overflow, as the quotient fits in 16 bits (caller);
+        // touches D0 and the condition codes only.
+        unsafe { core::arch::asm!(".short 0x80FC, 0x03E8", inout("d0") d0, options(pure, nomem, nostack)) };
+        (d0 & 0xFFFF, d0 >> 16)
+    }
+    #[cfg(not(target_arch = "m68k"))]
+    {
+        (cur / 1000, cur % 1000)
+    }
+}
+
 #[inline]
 pub fn before(a: u32, b: u32) -> bool {
     (a.wrapping_sub(b) as i32) < 0

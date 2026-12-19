@@ -42,28 +42,55 @@ mod host {
 }
 
 /// Reads bytes asynchronously.
+///
+/// A read the Mac cannot cancel (a File Manager call) stays in flight when
+/// the future that polled it is dropped. [`abandon_read`](Self::abandon_read)
+/// says so: the futures of [`AsyncReadExt`] call it when they are dropped
+/// after `Pending`, and a later read is then a new call, never the old
+/// call's result (which may predate a write made since). A caller of
+/// `poll_read` itself (futures-io's style, through [`Compat`]) that gives up
+/// on a read calls it too; without it a re-poll with the same position,
+/// length and buffer takes the call in flight for its own (as it must, to
+/// make progress).
 pub trait AsyncRead {
     /// Reads up to `buf.len()` bytes: the count, 0 at the end.
     fn poll_read(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut [u8]) -> Poll<Result<usize>>;
+
+    /// The read last polled will not be polled again: the next read is a new
+    /// one. Nothing for streams (TCP, serial), where the bytes a read in
+    /// flight takes are the next ones anyway and go to the next read.
+    fn abandon_read(self: Pin<&mut Self>) {}
 }
 
-/// Writes bytes asynchronously.
+/// Writes bytes asynchronously. As with [`AsyncRead`], a write in flight
+/// when its future is dropped still happens;
+/// [`abandon_write`](Self::abandon_write) makes the next write a new call
+/// (after the old one), not the old one taken for it.
 pub trait AsyncWrite {
     fn poll_write(self: Pin<&mut Self>, cx: &mut Context<'_>, data: &[u8]) -> Poll<Result<usize>>;
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<()>>;
     /// Ends the writing half (TCP: an orderly close; files: a flush).
     fn poll_close(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<()>>;
+
+    /// The write last polled will not be polled again (see the trait).
+    fn abandon_write(self: Pin<&mut Self>) {}
 }
 
 impl<T: AsyncRead + Unpin + ?Sized> AsyncRead for &mut T {
     fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut [u8]) -> Poll<Result<usize>> {
         Pin::new(&mut **self).poll_read(cx, buf)
     }
+    fn abandon_read(mut self: Pin<&mut Self>) {
+        Pin::new(&mut **self).abandon_read()
+    }
 }
 
 impl<T: AsyncWrite + Unpin + ?Sized> AsyncWrite for &mut T {
     fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, data: &[u8]) -> Poll<Result<usize>> {
         Pin::new(&mut **self).poll_write(cx, data)
+    }
+    fn abandon_write(mut self: Pin<&mut Self>) {
+        Pin::new(&mut **self).abandon_write()
     }
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<()>> {
         Pin::new(&mut **self).poll_flush(cx)
@@ -73,11 +100,66 @@ impl<T: AsyncWrite + Unpin + ?Sized> AsyncWrite for &mut T {
     }
 }
 
-/// The `async fn`s over [`AsyncRead`].
+/// The future of [`AsyncReadExt::read`]: dropped after `Pending`, it
+/// abandons the read ([`AsyncRead::abandon_read`]).
+pub struct Read<'a, R: AsyncRead + Unpin + ?Sized> {
+    r: &'a mut R,
+    buf: &'a mut [u8],
+    pending: bool,
+}
+
+impl<R: AsyncRead + Unpin + ?Sized> Future for Read<'_, R> {
+    type Output = Result<usize>;
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<usize>> {
+        let this = self.get_mut();
+        let r = Pin::new(&mut *this.r).poll_read(cx, this.buf);
+        this.pending = r.is_pending();
+        r
+    }
+}
+
+impl<R: AsyncRead + Unpin + ?Sized> Drop for Read<'_, R> {
+    fn drop(&mut self) {
+        if self.pending {
+            Pin::new(&mut *self.r).abandon_read();
+        }
+    }
+}
+
+/// The future of [`AsyncWriteExt::write`]: dropped after `Pending`, it
+/// abandons the write ([`AsyncWrite::abandon_write`]; the write itself may
+/// still happen).
+pub struct Write<'a, W: AsyncWrite + Unpin + ?Sized> {
+    w: &'a mut W,
+    data: &'a [u8],
+    pending: bool,
+}
+
+impl<W: AsyncWrite + Unpin + ?Sized> Future for Write<'_, W> {
+    type Output = Result<usize>;
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<usize>> {
+        let this = self.get_mut();
+        let r = Pin::new(&mut *this.w).poll_write(cx, this.data);
+        this.pending = r.is_pending();
+        r
+    }
+}
+
+impl<W: AsyncWrite + Unpin + ?Sized> Drop for Write<'_, W> {
+    fn drop(&mut self) {
+        if self.pending {
+            Pin::new(&mut *self.w).abandon_write();
+        }
+    }
+}
+
+/// The `async fn`s over [`AsyncRead`]. Each reads through [`Read`], so a
+/// future dropped in flight (a `select`, a `timeout`) abandons its read: a
+/// retry after a cancel never returns an older call's bytes.
 pub trait AsyncReadExt: AsyncRead + Unpin {
     /// Reads up to `buf.len()` bytes.
-    fn read<'a>(&'a mut self, buf: &'a mut [u8]) -> impl Future<Output = Result<usize>> + 'a {
-        poll_fn(move |cx| Pin::new(&mut *self).poll_read(cx, buf))
+    fn read<'a>(&'a mut self, buf: &'a mut [u8]) -> Read<'a, Self> {
+        Read { r: self, buf, pending: false }
     }
 
     /// Reads exactly `buf.len()` bytes (`UnexpectedEof` if the end comes first).
@@ -95,18 +177,32 @@ pub trait AsyncReadExt: AsyncRead + Unpin {
         }
     }
 
-    /// Reads to the end, appending to `v`; the count.
+    /// Reads to the end, appending to `v`; the count. Reads straight into
+    /// `v`'s spare room (512 bytes at a time at least), not through a
+    /// buffer in the future.
     #[cfg(feature = "alloc")]
     fn read_to_end<'a>(&'a mut self, v: &'a mut alloc::vec::Vec<u8>) -> impl Future<Output = Result<usize>> + 'a {
+        /// Cuts `v` back to what was read, also when the future is dropped
+        /// in the read.
+        struct Keep<'v>(&'v mut alloc::vec::Vec<u8>, usize);
+        impl Drop for Keep<'_> {
+            fn drop(&mut self) {
+                self.0.truncate(self.1);
+            }
+        }
         async move {
-            let mut chunk = [0u8; 512];
             let mut total = 0;
             loop {
-                let n = self.read(&mut chunk).await?;
+                let at = v.len();
+                v.resize(at + 512.max(v.capacity() - at), 0);
+                let mut k = Keep(&mut *v, at);
+                let r = self.read(&mut k.0[at..]).await;
+                k.1 = at + *r.as_ref().unwrap_or(&0);
+                drop(k);
+                let n = r?;
                 if n == 0 {
                     return Ok(total);
                 }
-                v.extend_from_slice(&chunk[..n]);
                 total += n;
             }
         }
@@ -138,8 +234,10 @@ impl<T: AsyncRead + Unpin + ?Sized> AsyncReadExt for T {}
 
 /// The `async fn`s over [`AsyncWrite`].
 pub trait AsyncWriteExt: AsyncWrite + Unpin {
-    fn write<'a>(&'a mut self, data: &'a [u8]) -> impl Future<Output = Result<usize>> + 'a {
-        poll_fn(move |cx| Pin::new(&mut *self).poll_write(cx, data))
+    /// Writes up to `data.len()` bytes (through [`Write`]: dropped in
+    /// flight, the write is abandoned and the next one is a new call).
+    fn write<'a>(&'a mut self, data: &'a [u8]) -> Write<'a, Self> {
+        Write { w: self, data, pending: false }
     }
 
     /// Writes all of `data`.
@@ -224,6 +322,12 @@ impl<R: AsyncRead + Unpin, const N: usize> BufReader<R, N> {
         self.pos = (self.pos + n).min(self.len);
     }
 
+    /// Fills the buffer when it is empty; dropped after `Pending`, abandons
+    /// the source's read (see [`AsyncRead::abandon_read`]).
+    fn fill(&mut self) -> Fill<'_, R, N> {
+        Fill { b: self, pending: false }
+    }
+
     /// Reads up to and including `byte` (or the end), appending to `v`; the
     /// count (0 at the end).
     #[cfg(feature = "alloc")]
@@ -231,13 +335,7 @@ impl<R: AsyncRead + Unpin, const N: usize> BufReader<R, N> {
         let mut total = 0;
         loop {
             let (done, used) = {
-                let avail = poll_fn(|cx| match self.poll_fill_buf(cx) {
-                    Poll::Ready(Ok(_)) => Poll::Ready(Ok(())),
-                    Poll::Ready(Err(e)) => Poll::Ready(Err(e)),
-                    Poll::Pending => Poll::Pending,
-                })
-                .await;
-                avail?;
+                self.fill().await?;
                 let avail = self.buffer();
                 if avail.is_empty() {
                     return Ok(total);
@@ -272,7 +370,35 @@ impl<R: AsyncRead + Unpin, const N: usize> BufReader<R, N> {
     }
 }
 
+/// [`BufReader::fill`]'s future.
+struct Fill<'a, R: AsyncRead + Unpin, const N: usize> {
+    b: &'a mut BufReader<R, N>,
+    pending: bool,
+}
+
+impl<R: AsyncRead + Unpin, const N: usize> Future for Fill<'_, R, N> {
+    type Output = Result<()>;
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<()>> {
+        let this = self.get_mut();
+        let r = this.b.poll_fill_buf(cx).map(|r| r.map(|_| ()));
+        this.pending = r.is_pending();
+        r
+    }
+}
+
+impl<R: AsyncRead + Unpin, const N: usize> Drop for Fill<'_, R, N> {
+    fn drop(&mut self) {
+        if self.pending {
+            Pin::new(&mut self.b.inner).abandon_read();
+        }
+    }
+}
+
 impl<R: AsyncRead + Unpin, const N: usize> AsyncRead for BufReader<R, N> {
+    fn abandon_read(self: Pin<&mut Self>) {
+        Pin::new(&mut self.get_mut().inner).abandon_read()
+    }
+
     fn poll_read(self: Pin<&mut Self>, cx: &mut Context<'_>, out: &mut [u8]) -> Poll<Result<usize>> {
         let this = self.get_mut();
         // A read as large as the buffer with nothing buffered goes straight
@@ -295,6 +421,9 @@ impl<R: AsyncRead + Unpin, const N: usize> AsyncRead for BufReader<R, N> {
 }
 
 impl<R: AsyncRead + AsyncWrite + Unpin, const N: usize> AsyncWrite for BufReader<R, N> {
+    fn abandon_write(self: Pin<&mut Self>) {
+        Pin::new(&mut self.get_mut().inner).abandon_write()
+    }
     fn poll_write(self: Pin<&mut Self>, cx: &mut Context<'_>, data: &[u8]) -> Poll<Result<usize>> {
         Pin::new(&mut self.get_mut().inner).poll_write(cx, data)
     }
@@ -317,8 +446,14 @@ mod impls {
         fn poll_read(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut [u8]) -> Poll<Result<usize>> {
             File::poll_read(self.get_mut(), cx, buf)
         }
+        fn abandon_read(self: Pin<&mut Self>) {
+            self.get_mut().abandon_call()
+        }
     }
     impl AsyncWrite for File {
+        fn abandon_write(self: Pin<&mut Self>) {
+            self.get_mut().abandon_call()
+        }
         fn poll_write(self: Pin<&mut Self>, cx: &mut Context<'_>, data: &[u8]) -> Poll<Result<usize>> {
             File::poll_write(self.get_mut(), cx, data)
         }

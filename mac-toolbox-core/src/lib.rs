@@ -222,12 +222,15 @@ pub mod prelude;
 #[cfg(feature = "panic_alert")]
 pub mod panic;
 
-/// Called by `#[mac_main]`'s entry point before the program's `main`: with
-/// the feature `panic_alert`, sets aside the memory the panic alert needs
-/// ([`panic::reserve_memory`]); without it, nothing (no code).
+/// Called by `#[mac_main]`'s entry point before the program's `main`: on
+/// 68k sets the stack's size (`stack`: `#[mac_main(stack = BYTES)]`, 0 for
+/// [`mem::default_stack_size`]; see [`mem::set_stack_size`]), then with
+/// the feature `panic_alert` sets aside the memory the panic alert needs
+/// ([`panic::reserve_memory`]).
 #[doc(hidden)]
 #[inline(always)]
-pub fn __at_start() {
+pub fn __at_start(stack: usize) {
+    mac_toolbox_base::mem::__start_stack(stack);
     #[cfg(feature = "panic_alert")]
     panic::reserve_memory();
 }

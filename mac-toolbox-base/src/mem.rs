@@ -133,6 +133,247 @@ pub fn heap_growth_room() -> usize {
 }
 
 // ============================================================================
+// The main stack (68k)
+// ============================================================================
+//
+// On 68k the program's stack runs down from `CurStackBase` (the start of the
+// application's globals) to `ApplLimit`, the limit the heap may grow up to.
+// The System gives 8 KB before Color QuickDraw (the 128K to the Plus and SE)
+// and 24 KB with it; once the heap has grown to `ApplLimit` (a program that
+// fills it), a stack deeper than that runs into the heap: system error 28
+// when the stack sniffer (a VBL task) sees it, and silently corrupted heap
+// blocks when it does not (seen on the 128K). Apple's way to get more is
+// `SetApplLimit` before the heap grows (Inside Macintosh: Memory, "Changing
+// the Size of the Stack"): `#[mac_main]` does it at start-up
+// ([`default_stack_size`], or `#[mac_main(stack = BYTES)]`), and
+// [`set_stack_size`] does it later. Without std a program's `async` tasks
+// pinned with `core::pin::pin!` (`Executor`) live on this stack too.
+
+/// The stack `#[mac_main]` gives a program on a Macintosh with 128 KB of
+/// RAM (64K ROM): 12 KB, 4 KB more than the System's 8 KB, out of a heap of
+/// about 80 KB.
+pub const STACK_SMALL: usize = 12 * 1024;
+/// The stack `#[mac_main]` gives a program on every other 68k Mac whose
+/// System gives less (the 512K, 512Ke, Plus and SE: 8 KB): 16 KB. A System
+/// that gives more (24 KB with Color QuickDraw) keeps its size.
+pub const STACK_DEFAULT: usize = 16 * 1024;
+/// The smallest stack [`set_stack_size`] sets.
+pub const STACK_MIN: usize = 4 * 1024;
+
+/// Why [`set_stack_size`] could not set the stack.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StackError {
+    /// The heap has already grown past where the new limit would be (ask
+    /// before the heap grows: at start-up, or with `#[mac_main(stack = N)]`).
+    HeapInTheWay,
+    /// Smaller than [`STACK_MIN`], or smaller than what is in use now.
+    TooSmall,
+    /// Not on this system: PowerPC (the stack is the code fragment's, set
+    /// by the linker's `--mac-stack`), A/UX.
+    Unsupported,
+}
+
+#[cfg(all(target_arch = "m68k", not(target_os = "aux")))]
+mod stack {
+    use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
+
+    /// The stack's base as `#[mac_main]` saw it (a fallback for Systems
+    /// whose `CurStackBase` is not set).
+    pub(super) static TOP: AtomicU32 = AtomicU32::new(0);
+    /// The painted range (see `paint_stack`).
+    pub(super) static PAINTED: AtomicU32 = AtomicU32::new(0);
+    pub(super) const PATTERN: u32 = 0x5AA5_C33C;
+
+    /// A low-memory pointer, without the flags byte a 24-bit system may keep
+    /// in its top byte.
+    pub(super) fn lm_ptr(addr: usize) -> usize {
+        // SAFETY: low memory, readable on every 68k Mac.
+        let v = unsafe { core::ptr::read_volatile(addr as *const u32) } as usize;
+        // SAFETY: as above (MemTop).
+        let memtop = unsafe { core::ptr::read_volatile(0x108 as *const u32) } as usize;
+        if memtop & 0xFF00_0000 == 0 && memtop <= 0x0100_0000 {
+            v & 0x00FF_FFFF
+        } else {
+            v
+        }
+    }
+
+    pub(super) fn sp() -> usize {
+        let here = 0u8;
+        core::hint::black_box(&here) as *const u8 as usize
+    }
+
+    /// `CurStackBase`, or (not set: 0 or above `MemTop`) what `#[mac_main]` saw.
+    pub(super) fn base() -> usize {
+        let b = lm_ptr(0x908);
+        let limit = lm_ptr(0x130);
+        let memtop = lm_ptr(0x108);
+        if b > limit && b <= memtop && b != 0x00FF_FFFF {
+            b
+        } else {
+            let t = TOP.load(Relaxed) as usize;
+            if t > limit {
+                t
+            } else {
+                (sp() + 255) & !255
+            }
+        }
+    }
+}
+
+/// The main stack's size in bytes: from its base down to `ApplLimit`. 0 on
+/// PowerPC and A/UX.
+pub fn stack_size() -> usize {
+    #[cfg(all(target_arch = "m68k", not(target_os = "aux")))]
+    {
+        stack::base().saturating_sub(stack::lm_ptr(0x130))
+    }
+    #[cfg(not(all(target_arch = "m68k", not(target_os = "aux"))))]
+    {
+        0
+    }
+}
+
+/// The stack left below the caller: from here down to `ApplLimit` (68k; 0
+/// elsewhere). With the heap grown to its limit, using more than this is
+/// system error 28.
+pub fn stack_left() -> usize {
+    #[cfg(all(target_arch = "m68k", not(target_os = "aux")))]
+    {
+        stack::sp().saturating_sub(stack::lm_ptr(0x130))
+    }
+    #[cfg(not(all(target_arch = "m68k", not(target_os = "aux"))))]
+    {
+        0
+    }
+}
+
+/// The stack `#[mac_main]` sets up on this Macintosh when the program does
+/// not name one: [`STACK_SMALL`] with 128 KB of RAM, else
+/// [`STACK_DEFAULT`]; never less than the System gave (0 on PowerPC and
+/// A/UX: the System's).
+pub fn default_stack_size() -> usize {
+    #[cfg(all(target_arch = "m68k", not(target_os = "aux")))]
+    {
+        let want = if stack::lm_ptr(0x108) <= 0x2_0000 { STACK_SMALL } else { STACK_DEFAULT };
+        want.max(stack_size())
+    }
+    #[cfg(not(all(target_arch = "m68k", not(target_os = "aux"))))]
+    {
+        0
+    }
+}
+
+/// Makes the main stack `bytes` long (rounded up to 4) by moving the heap's
+/// limit (`SetApplLimit`), as Inside Macintosh describes: the heap gives up
+/// what the stack gains. Gives the size now. Ask before the heap grows
+/// (`#[mac_main(stack = BYTES)]` does it before `main`): once the heap has
+/// grown past the new limit it is [`StackError::HeapInTheWay`]. Making the
+/// stack smaller is refused below [`STACK_MIN`] or below what is in use.
+/// 68k only.
+pub fn set_stack_size(bytes: usize) -> Result<usize, StackError> {
+    #[cfg(all(target_arch = "m68k", not(target_os = "aux")))]
+    {
+        crate::main_thread::assert_main("mem::set_stack_size");
+        let bytes = (bytes + 3) & !3;
+        if bytes < STACK_MIN {
+            return Err(StackError::TooSmall);
+        }
+        let base = stack::base();
+        let Some(limit) = base.checked_sub(bytes) else { return Err(StackError::HeapInTheWay) };
+        // What is in use, with room for interrupts on top of it.
+        if limit + 512 > stack::sp() {
+            return Err(StackError::TooSmall);
+        }
+        let heap_end = stack::lm_ptr(0x114);
+        if limit < heap_end + 64 {
+            return Err(StackError::HeapInTheWay);
+        }
+        // SAFETY: main thread; the new limit is above the heap's end and
+        // below what the stack uses now, so neither the heap nor the stack
+        // has anything in the range that changes hands.
+        unsafe { mac_toolbox_sys::SetApplLimit(limit as mac_toolbox_sys::Ptr) };
+        // SAFETY: MemError reads the low-memory error of the last call.
+        if unsafe { mac_toolbox_sys::MemError() } != 0 {
+            return Err(StackError::HeapInTheWay);
+        }
+        Ok(stack_size())
+    }
+    #[cfg(not(all(target_arch = "m68k", not(target_os = "aux"))))]
+    {
+        let _ = bytes;
+        Err(StackError::Unsupported)
+    }
+}
+
+/// Fills the stack below the caller with a pattern, for [`stack_peak`]: a
+/// measure of how deep the program's stack goes (the program's frames,
+/// the system's traps and interrupts that run on it). 68k; nothing elsewhere.
+pub fn paint_stack() {
+    #[cfg(all(target_arch = "m68k", not(target_os = "aux")))]
+    {
+        use core::sync::atomic::Ordering::Relaxed;
+        let limit = (stack::lm_ptr(0x130) + 3) & !3;
+        // Leave this function's own frame and some room below it alone.
+        let top = stack::sp().saturating_sub(256) & !3;
+        let mut p = limit;
+        while p < top {
+            // SAFETY: [ApplLimit, SP - 256) is stack below the deepest live
+            // frame: nothing lives there now (an interrupt pushes below the
+            // stack pointer and pops before this code runs again), and the
+            // heap never grows past ApplLimit.
+            unsafe { core::ptr::write_volatile(p as *mut u32, stack::PATTERN) };
+            p += 4;
+        }
+        stack::PAINTED.store(top as u32, Relaxed);
+    }
+}
+
+/// The deepest the stack has gone since [`paint_stack`], in bytes from its
+/// base: at most [`stack_size`] (and at that, it may have gone further,
+/// into the heap). 0 before `paint_stack`, and on PowerPC and A/UX.
+pub fn stack_peak() -> usize {
+    #[cfg(all(target_arch = "m68k", not(target_os = "aux")))]
+    {
+        use core::sync::atomic::Ordering::Relaxed;
+        let top = stack::PAINTED.load(Relaxed) as usize;
+        if top == 0 {
+            return 0;
+        }
+        let limit = (stack::lm_ptr(0x130) + 3) & !3;
+        let mut p = limit;
+        // SAFETY: as in `paint_stack`: reads of the stack's own range.
+        while p < top && unsafe { core::ptr::read_volatile(p as *const u32) } == stack::PATTERN {
+            p += 4;
+        }
+        stack::base().saturating_sub(p)
+    }
+    #[cfg(not(all(target_arch = "m68k", not(target_os = "aux"))))]
+    {
+        0
+    }
+}
+
+/// `#[mac_main]`'s start: the stack the program asked for (`stack = N`), or
+/// [`default_stack_size`] (0).
+#[doc(hidden)]
+#[inline(never)]
+pub fn __start_stack(requested: usize) {
+    #[cfg(all(target_arch = "m68k", not(target_os = "aux")))]
+    {
+        use core::sync::atomic::Ordering::Relaxed;
+        // The entry's frame is a few bytes below the base.
+        stack::TOP.store(((stack::sp() + 255) & !255) as u32, Relaxed);
+        let want = if requested > 0 { requested } else { default_stack_size() };
+        if want != stack_size() {
+            let _ = set_stack_size(want);
+        }
+    }
+    #[cfg(not(all(target_arch = "m68k", not(target_os = "aux"))))]
+    let _ = requested;
+}
+
+// ============================================================================
 // Room for what the Toolbox makes: its records and what it loads for them.
 // At the end (see the crate's note on panic locations).
 // ============================================================================

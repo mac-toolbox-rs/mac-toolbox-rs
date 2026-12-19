@@ -159,6 +159,10 @@ fn is_result_type(ret: &ReturnType) -> bool {
 ///
 /// - `#[mac_main]` - Default, no global allocator (use handle-based types)
 /// - `#[mac_main(with_alloc)]` - Enables global allocator for `alloc` crate types (`Vec`, `Box`, `String`)
+/// - `#[mac_main(stack = 20 * 1024)]` - 68k: the main stack's size in bytes, set before `main`
+///   (`SetApplLimit`, `mac_toolbox_core::mem::set_stack_size`). Without it the stack is
+///   `mem::default_stack_size()`: 12 KB on a Macintosh with 128 KB, else 16 KB, or what the
+///   System gives when that is more (24 KB with Color QuickDraw). Combines with `with_alloc`.
 /// - `#[mac_main(std)]` - **No longer needed.** A program that uses Rust's standard library
 ///   (no `#![no_std]`, no `#![no_main]`; the framework crates with their feature `std`) writes
 ///   an ordinary `fn main`, which std's start-up calls; the framework does the rest by itself
@@ -260,7 +264,8 @@ fn mac_main_impl(attr: TokenStream, input: TokenStream, facade: Option<&proc_mac
     // Check if main returns Result
     let returns_result = is_result_type(ret_type);
 
-    // The attribute: `with_alloc`, `std`, or nothing.
+    // The attribute: `with_alloc`, `std`, `stack = BYTES`, or nothing.
+    let mut stack: Option<syn::Expr> = None;
     let (with_alloc, with_std) = if attr.is_empty() {
         (false, false)
     } else {
@@ -272,14 +277,20 @@ fn mac_main_impl(attr: TokenStream, input: TokenStream, facade: Option<&proc_mac
             match meta {
                 Meta::Path(path) if path.is_ident("with_alloc") => flags.0 = true,
                 Meta::Path(path) if path.is_ident("std") => flags.1 = true,
+                Meta::NameValue(nv) if nv.path.is_ident("stack") => stack = Some(nv.value.clone()),
                 _ => {
-                    return syn::Error::new_spanned(meta, "expected `with_alloc` or `std`")
+                    return syn::Error::new_spanned(meta, "expected `with_alloc`, `std` or `stack = BYTES`")
                         .to_compile_error()
                         .into()
                 }
             }
         }
         flags
+    };
+    // 0: the framework's default for the machine (`mem::default_stack_size`).
+    let stack = match stack {
+        Some(e) => quote! { (#e) as usize },
+        None => quote! { 0usize },
     };
     if with_alloc && with_std {
         return syn::Error::new_spanned(
@@ -537,7 +548,7 @@ fn mac_main_impl(attr: TokenStream, input: TokenStream, facade: Option<&proc_mac
         #[no_mangle]
         pub extern "C" fn main() -> ! {
             ::mac_toolbox_core::processes::enter();
-            ::mac_toolbox_core::__at_start();
+            ::mac_toolbox_core::__at_start(#stack);
             #main_call
             ::mac_toolbox_core::processes::exit_to_shell()
         }

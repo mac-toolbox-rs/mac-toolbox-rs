@@ -163,16 +163,36 @@ impl AsMacPath for &std::string::String {
     }
 }
 
+/// Where a path is written before its operation's buffer is made: a static,
+/// not the stack (a 255-byte local in every file call's poll was the largest
+/// frame of the poll path: on a 68k without an allocator the tasks and their
+/// polls share an 8 KB stack).
+static PATH: MainCell<[u8; 255]> = MainCell::new([0; 255]);
+
+/// `path`'s bytes as a Pascal string at the start of `buf` (256 bytes or
+/// more); its length.
+fn put_path(path: &impl AsMacPath, buf: &mut [u8]) -> Result<usize> {
+    PATH.with(|name| {
+        let n = path.write_mac_path(name)?;
+        buf[0] = n as u8;
+        buf[1..1 + n].copy_from_slice(&name[..n]);
+        Ok(n)
+    })
+}
+
 /// An operation whose buffer starts with the Pascal string of `path`
 /// (`extra` bytes more after it), with `ioNamePtr` and `ioVRefNum` 0 set.
 fn named(path: &impl AsMacPath, extra: usize) -> Result<OpBox> {
-    let mut name = [0u8; 255];
-    let n = path.write_mac_path(&mut name)?;
-    let room = if n < 64 { 64 } else { 256 };
-    let mut op = OpBox::new(Kind::File, room + extra)?;
-    let buf = op.buf();
-    buf[0] = n as u8;
-    buf[1..1 + n].copy_from_slice(&name[..n]);
+    let (n, mut op) = PATH.with(|name| {
+        let n = path.write_mac_path(name)?;
+        let room = if n < 64 { 64 } else { 256 };
+        let mut op = OpBox::new(Kind::File, room + extra)?;
+        let buf = op.buf();
+        buf[0] = n as u8;
+        buf[1..1 + n].copy_from_slice(&name[..n]);
+        Ok::<_, Error>((n, op))
+    })?;
+    let _ = n;
     let p = op.buf_ptr();
     // SAFETY: the operation's own parameter block, not in flight; the name
     // is in its own buffer.
@@ -289,15 +309,9 @@ unsafe fn get_cat_info(pb: sys::ParmBlkPtr) -> sys::OSErr {
 /// `PBRename` cannot do: HFS refuses it with `bdNamErr` (-37, InvalidInput;
 /// measured on Mac OS 9). MFS has one folder per volume.
 pub async fn rename(from: impl AsMacPath, to: impl AsMacPath) -> Result<()> {
-    let mut new = [0u8; 255];
-    let n = to.write_mac_path(&mut new)?;
     let mut op = named(&from, 256)?;
     let at = op.buf_len() - 256;
-    {
-        let buf = op.buf();
-        buf[at] = n as u8;
-        buf[at + 1..at + 1 + n].copy_from_slice(&new[..n]);
-    }
+    put_path(&to, &mut op.buf()[at..])?;
     let p = op.buf_ptr();
     // SAFETY: ioMisc (the new name) points into the operation's own buffer.
     unsafe { (*op.io()).ioParam.ioMisc = p.add(at) as sys::IOMiscType };
@@ -432,14 +446,9 @@ pub struct ReadDir {
 /// the default folder. A path that names a file gives `NotADirectory`, and
 /// a folder path on an MFS volume `NotFound`.
 pub fn read_dir(folder: impl AsMacPath) -> ReadDir {
-    let mut tmp = [0u8; 255];
     let mut path = [0u8; 256];
-    let at = match folder.write_mac_path(&mut tmp) {
-        Ok(n) => {
-            path[0] = n as u8;
-            path[1..1 + n].copy_from_slice(&tmp[..n]);
-            Where::Path
-        }
+    let at = match put_path(&folder, &mut path) {
+        Ok(_) => Where::Path,
         Err(_) => Where::Done,
     };
     let index = if matches!(at, Where::Done) { -1 } else { 1 };
@@ -482,9 +491,9 @@ impl ReadDir {
     }
 
     /// Where the folder is: its volume and directory ID on HFS.
-    async fn find(&mut self) -> Result<Where> {
-        let path = self.path;
-        let p = &path[1..1 + path[0] as usize];
+    async fn find(&self) -> Result<Where> {
+        // Borrowed, not copied: a copy would put 256 more bytes in the future.
+        let p = self.path();
         // "Name:" alone (a volume) and "" (the default folder) are what MFS
         // has; anything else names a folder.
         let colon = p.iter().position(|b| *b == b':');
@@ -649,8 +658,9 @@ impl AsMacPath for &[u8] {
 /// still happens (the File Manager cannot cancel it); a cancelled read's
 /// bytes are dropped, and the position of `read`/`write` does not move.
 ///
-/// Without their futures (`AsyncRead`/`AsyncWrite`, whose users re-poll
-/// after `Pending`) a write in flight is taken for a new one only when the
+/// mac-toolbox-async's `AsyncReadExt`/`AsyncWriteExt` futures do the same
+/// through `File::abandon_call`. A bare `poll_read`/`poll_write` (re-polled
+/// after `Pending`, futures-io's style) takes a write in flight for its own only when the
 /// new one would write the same bytes at the same place (compared with the
 /// call's own copy: on a 68000 about 20 ms for 8 KB, once per completion),
 /// and a read when it reads the same length at the same place into the same
@@ -949,6 +959,17 @@ impl File {
             self.pos += n as u32;
         }
         r
+    }
+
+    /// Marks the call in flight (if any) abandoned: its result is no one's,
+    /// and the next read or write is a new call, made after it has ended.
+    /// What the futures of the `async fn`s do when dropped in flight, and
+    /// what mac-toolbox-async's `AsyncRead::abandon_read` and
+    /// `AsyncWrite::abandon_write` do for a `File`.
+    pub fn abandon_call(&mut self) {
+        if let Some(cur) = &mut self.cur {
+            cur.abandoned = true;
+        }
     }
 
     /// Waits for a call left by a dropped future (`AsyncWrite::poll_flush`).

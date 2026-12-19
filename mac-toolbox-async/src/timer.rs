@@ -1,8 +1,11 @@
 //! The timer queue: the pending sleeps, sorted by deadline, in a doubly
 //! linked list whose nodes live inside the (pinned) `Sleep` futures
 //! themselves, so any number of timers needs no allocator. A new sleep is
-//! placed at the front when it ends before all the others, else searched
-//! for from the end (most sleeps end after those already queued); a sleep
+//! placed at the front when it ends before all the others, at the end when
+//! it ends after them, else searched for from the sleep inserted last (a
+//! burst of sleeps lands near the one before it, whatever the order of
+//! their deadlines: 1000 sleeps made in descending order, a tick of the
+//! clock apart now and then, take a few steps each, not hundreds); a sleep
 //! dropped early unlinks itself without a search. One Time Manager task is primed for the
 //! earliest deadline where the revised Time Manager is used; elsewhere the
 //! loop's sleep is cut to the earliest deadline and the queue polls the
@@ -92,15 +95,30 @@ impl Node {
                 if !(*p).linked {
                     // Insert sorted, after equal deadlines (first come, first
                     // fired), searching from the end.
-                    let mut after = t.tail;
-                    if !t.head.is_null() && before((*p).deadline, (*t.head).deadline) {
+                    let d = (*p).deadline;
+                    // `after`: the last queued node due no later than `d`.
+                    let after = if t.head.is_null() || before(d, (*t.head).deadline) {
                         // Sooner than every queued one: at the front.
-                        after = null_mut();
+                        null_mut()
+                    } else if !before(d, (*t.tail).deadline) {
+                        // Later than every queued one: at the end.
+                        t.tail
                     } else {
-                        while !after.is_null() && before((*p).deadline, (*after).deadline) {
-                            after = (*after).prev;
+                        // From the last node inserted (a burst of sleeps,
+                        // in any order of deadlines, is inserted near the
+                        // one before it), or the end.
+                        let mut a = if t.hint.is_null() { t.tail } else { t.hint };
+                        if before(d, (*a).deadline) {
+                            while !a.is_null() && before(d, (*a).deadline) {
+                                a = (*a).prev;
+                            }
+                        } else {
+                            while !(*a).next.is_null() && !before(d, (*(*a).next).deadline) {
+                                a = (*a).next;
+                            }
                         }
-                    }
+                        a
+                    };
                     let next = if after.is_null() { t.head } else { (*after).next };
                     (*p).prev = after;
                     (*p).next = next;
@@ -115,6 +133,7 @@ impl Node {
                         (*next).prev = p;
                     }
                     (*p).linked = true;
+                    t.hint = p;
                     t.count += 1;
                 }
             }
@@ -134,12 +153,15 @@ impl Drop for Node {
 struct Timers {
     head: *mut Node,
     tail: *mut Node,
+    /// The node inserted last (null once it leaves the list): where the
+    /// next insertion's search starts.
+    hint: *mut Node,
     count: u32,
     /// The deadline the Time Manager task is primed for, if it is.
     armed: Option<u32>,
 }
 
-static TIMERS: MainCell<Timers> = MainCell::new(Timers { head: null_mut(), tail: null_mut(), count: 0, armed: None });
+static TIMERS: MainCell<Timers> = MainCell::new(Timers { head: null_mut(), tail: null_mut(), hint: null_mut(), count: 0, armed: None });
 
 /// Takes a linked node off the list (O(1)).
 fn unlink(p: *mut Node) {
@@ -151,6 +173,9 @@ fn unlink(p: *mut Node) {
                 return None;
             }
             let (prev, next) = ((*p).prev, (*p).next);
+            if t.hint == p {
+                t.hint = if prev.is_null() { next } else { prev };
+            }
             if prev.is_null() {
                 t.head = next;
             } else {
@@ -186,6 +211,9 @@ pub(crate) fn turn() {
                     return None;
                 }
                 t.head = (*h).next;
+                if t.hint == h {
+                    t.hint = t.head;
+                }
                 if t.head.is_null() {
                     t.tail = null_mut();
                 } else {

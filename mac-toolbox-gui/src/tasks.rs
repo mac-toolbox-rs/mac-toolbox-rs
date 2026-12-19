@@ -5,10 +5,15 @@
 //! asynchronous calls. The window's event loop is their executor: each pass
 //! of `next_event` turns the reactor and polls the tasks that were woken
 //! (`aio::runtime::poll`), and sleeps in `WaitNextEvent` no longer than the
-//! next timer (`aio::runtime::sleep_ticks`). After a pass that polled a task,
-//! `ui` runs once, so what the task changed (a [`Shared`] value) is shown;
-//! as `ui` compares each value with what its item last showed, a task that
-//! changes one number costs one item's redraw.
+//! next timer (`aio::runtime::sleep_ticks`). `ui` runs again when a task has
+//! changed a [`Shared`] value that `ui` shows (one it read with `get` or
+//! `with` in an earlier run), or a task `ui.spawn` started has finished;
+//! a pass that only polled tasks (a read a byte at a time, a timer of a
+//! task's own) costs no `ui` run. So state a task changes for the window
+//! goes in a `Shared`: a value in a plain `Rc<Cell<..>>` is shown again only
+//! at the next event. As `ui` compares each value with what its item last
+//! showed, a task that changes one number costs one item's redraw. A
+//! change `ui` makes itself does not run `ui` again.
 //!
 //! - **Handles.** [`Task<T>`] is what `ui.spawn` gives: dropping it, or
 //!   [`Task::cancel`], ends the task (its future is dropped: timers come off
@@ -21,7 +26,7 @@
 //!   through `aio::sync::channel`.
 //! - **Modal dialogs and alerts** keep the tasks running: their filter
 //!   polls on null events, and a gui modal dialog's `ui` runs after a pass
-//!   that polled a task. A task that opens a modal itself waits in it (its
+//!   in which a task changed what it shows. A task that opens a modal itself waits in it (its
 //!   own poll is under way) while the filter's passes run the other tasks;
 //!   better: tasks change state, `ui` opens modals.
 //! - **Quit** drops every task, takes the Time Manager task out and waits
@@ -74,15 +79,28 @@ impl<T> Drop for Task<T> {
     fn drop(&mut self) { self.cancel() }
 }
 
-/// Starts `future` as a task of the window's event loop.
+/// Starts `future` as a task of the window's event loop. Its end runs `ui`
+/// (it may show the result).
 pub(crate) fn spawn<F: Future + 'static>(future: F) -> Task<F::Output> {
     STARTED.with(|s| s.set(true));
-    Task { handle: Some(spawn_local(future)) }
+    Task { handle: Some(spawn_local(async move {
+        let out = future.await;
+        changed();
+        out
+    })) }
 }
 
 /// A value a window shows and its tasks change: `Rc<RefCell<T>>` under
-/// another name. Clones share the value.
-pub struct Shared<T>(Rc<RefCell<T>>);
+/// another name. Clones share the value. Once `ui` has read it (`get`,
+/// `with`), a change (`set`, `replace`, `update`) made outside `ui` runs
+/// `ui` again after the pass.
+pub struct Shared<T>(Rc<Inner<T>>);
+
+struct Inner<T> {
+    value: RefCell<T>,
+    /// `ui` has read it.
+    shown: Cell<bool>,
+}
 
 impl<T> Clone for Shared<T> {
     fn clone(&self) -> Self { Shared(self.0.clone()) }
@@ -91,19 +109,27 @@ impl<T: Default> Default for Shared<T> {
     fn default() -> Self { Shared::new(T::default()) }
 }
 impl<T> Shared<T> {
-    pub fn new(value: T) -> Self { Shared(Rc::new(RefCell::new(value))) }
+    pub fn new(value: T) -> Self { Shared(Rc::new(Inner { value: RefCell::new(value), shown: Cell::new(false) })) }
+    #[inline]
+    fn read(&self) {
+        if in_ui() { self.0.shown.set(true) }
+    }
+    #[inline]
+    fn wrote(&self) {
+        if self.0.shown.get() { changed() }
+    }
     /// Replaces the value.
-    pub fn set(&self, value: T) { *self.0.borrow_mut() = value }
+    pub fn set(&self, value: T) { *self.0.value.borrow_mut() = value; self.wrote() }
     /// Replaces the value and gives the old one.
-    pub fn replace(&self, value: T) -> T { self.0.replace(value) }
+    pub fn replace(&self, value: T) -> T { let old = self.0.value.replace(value); self.wrote(); old }
     /// Reads the value in place.
-    pub fn with<R>(&self, f: impl FnOnce(&T) -> R) -> R { f(&self.0.borrow()) }
+    pub fn with<R>(&self, f: impl FnOnce(&T) -> R) -> R { self.read(); f(&self.0.value.borrow()) }
     /// Changes the value in place.
-    pub fn update<R>(&self, f: impl FnOnce(&mut T) -> R) -> R { f(&mut self.0.borrow_mut()) }
+    pub fn update<R>(&self, f: impl FnOnce(&mut T) -> R) -> R { let r = f(&mut self.0.value.borrow_mut()); self.wrote(); r }
 }
 impl<T: Clone> Shared<T> {
     /// A copy of the value.
-    pub fn get(&self) -> T { self.0.borrow().clone() }
+    pub fn get(&self) -> T { self.read(); self.0.value.borrow().clone() }
 }
 
 /// A flag of the event loop's, on a Mac.
@@ -126,34 +152,54 @@ impl Flag {
 /// handling (no filter).
 #[cfg(any(target_arch = "m68k", target_arch = "powerpc"))]
 static STARTED: Flag = Flag(Cell::new(false));
-/// A pass polled a task and `ui` has not run since.
+/// A task changed what `ui` shows, and `ui` has not run since.
 #[cfg(any(target_arch = "m68k", target_arch = "powerpc"))]
 static OWED: Flag = Flag(Cell::new(false));
+/// `ui` is running (a `Shared` read now is one it shows; a change made now
+/// is its own).
+#[cfg(any(target_arch = "m68k", target_arch = "powerpc"))]
+static IN_UI: Flag = Flag(Cell::new(false));
 #[cfg(not(any(target_arch = "m68k", target_arch = "powerpc")))]
 std::thread_local! {
     static STARTED: Cell<bool> = const { Cell::new(false) };
     static OWED: Cell<bool> = const { Cell::new(false) };
+    static IN_UI: Cell<bool> = const { Cell::new(false) };
+}
+
+#[inline]
+fn in_ui() -> bool { IN_UI.with(|f| f.get()) }
+
+/// What `ui` shows changed (outside `ui`).
+#[inline]
+fn changed() {
+    if !in_ui() { OWED.with(|o| o.set(true)) }
 }
 
 pub(crate) fn started() -> bool { STARTED.with(|s| s.get()) }
 
-/// The event loop's pass: true while `ui` is owed a run for what the
-/// tasks did (until `ran_ui`). Nothing until the first `spawn`: a program
-/// built with the feature that starts no task never starts the runtime
-/// (tasks are started with `ui.spawn` and `Start::spawn`).
+/// The event loop's pass: whether it polled a task (the loop then does not
+/// sleep), and whether `ui` is owed a run for what the tasks changed (until
+/// `ui_starts`). Nothing until the first `spawn`: a program built with the
+/// feature that starts no task never starts the runtime (tasks are started
+/// with `ui.spawn` and `Start::spawn`).
 #[inline]
-pub(crate) fn pass() -> bool {
+pub(crate) fn pass() -> (bool, bool) {
     if !started() {
-        return false;
+        return (false, false);
     }
-    if mac_toolbox_async::runtime::poll() {
-        OWED.with(|o| o.set(true));
-    }
-    OWED.with(|o| o.get())
+    let polled = mac_toolbox_async::runtime::poll();
+    (polled, OWED.with(|o| o.get()))
 }
-/// `ui` has run: it has shown what the tasks changed.
+/// `ui` starts: it shows what the tasks changed; what it changes itself
+/// does not call for another run.
 #[inline(always)]
-pub(crate) fn ran_ui() { OWED.with(|o| o.set(false)) }
+pub(crate) fn ui_starts() {
+    OWED.with(|o| o.set(false));
+    IN_UI.with(|f| f.set(true));
+}
+/// `ui` has ended.
+#[inline(always)]
+pub(crate) fn ui_ends() { IN_UI.with(|f| f.set(false)) }
 
 /// The end of the program's tasks (Quit): every task is dropped and the
 /// calls in flight are waited for.
@@ -169,8 +215,9 @@ pub(crate) mod modal {
     use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
     use mac_toolbox_sys as sys;
 
-    /// A pass that polled a task ends `ModalDialog` with item 0 (a gui
-    /// dialog's `ui` then runs); an alert's filter leaves it running.
+    /// A pass after which `ui` is owed a run (a task changed what it shows)
+    /// ends `ModalDialog` with item 0 (a gui dialog's `ui` then runs); an
+    /// alert's filter leaves it running.
     static ITEM0: AtomicBool = AtomicBool::new(false);
     static UPP: AtomicUsize = AtomicUsize::new(0);
 
@@ -184,7 +231,9 @@ pub(crate) mod modal {
         if what == 0 || (what == 6 && message as usize != dialog as usize) {
             #[cfg(feature = "std")]
             mac_toolbox_core::events::yield_to_threads();
-            let ran = mac_toolbox_async::runtime::poll();
+            let _ = mac_toolbox_async::runtime::poll();
+            // `ui` is owed a run: a task changed what it shows.
+            let ran = super::OWED.with(|o| o.get());
             #[cfg(feature = "std")]
             let ran = mac_toolbox_core::main_thread::take_wake() || ran;
             if ran && ITEM0.load(Relaxed) {
