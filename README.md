@@ -20,6 +20,8 @@ mac-toolbox-base         Safe types over mac-toolbox-sys alone: handles, strings
 mac-toolbox-core         mac-toolbox-base re-exported, plus menus, dialogs, controls, TextEdit, resources
 mac-toolbox-app          Application framework: managers, the event loop, the Application trait
 mac-toolbox-gui          GUI layer written as for egui: windows and menus become resources at compile time
+mac-toolbox-async        async/await over the Mac's own asynchronous calls: executors, timers, files,
+                         TCP (Open Transport or MacTCP), serial; no threads, from the 128K to Mac OS 9
 mac-toolbox-gui-macros   #[window], #[menu_bar] and p_rsrc!() behind it
 mac-toolbox-macros       #[mac_main] (the entry point without std), p!() and m!()
 mac-toolbox-rsrc         Resource definitions (menus, dialogs, alerts, windows, strings)
@@ -462,6 +464,40 @@ impl Counter {
 It does not run as egui does. `#[window]` lays the window out when the program is compiled and writes it to `DLOG` and `DITL` resources, which the Dialog Manager draws and tracks. What is left in the program is each widget's item number and its value: `ui` runs once for an event, and the Toolbox is called only for an item whose value has changed. On a Macintosh Plus a click on a check box costs 34 of the program's own instructions and one Toolbox call, against 29 and two for the same dialog in C.
 
 `mac-toolbox-gui/examples/` has a dialog, a small application and a game (`salt_road`), written on `mac-toolbox-gui` directly (`use mac_toolbox_gui::*;`); `mac-toolbox/examples/facade_counter.rs` is the counter through `mac-toolbox`. The same sources build for this computer against a pretend Toolbox, which is how `just test-gui` tests them. `CLAUDE.md` has the rules, the measurements and what is not done yet.
+
+## async/await
+
+`mac-toolbox-async` runs futures over the Mac's own asynchronous calls: the File Manager's and the Device Manager's calls with a completion routine (the 64K ROM has them), MacTCP's and Open Transport's, the Serial Driver's, and the Time Manager. A completion routine marks its call done and a small executor on the main thread polls the future that waited for it, so no threads are needed and the same code runs on a Macintosh 128K and on Mac OS 9:
+
+```rust
+#![no_std]
+#![no_main]
+#![forbid(unsafe_code)]
+
+use core::{pin::pin, time::Duration};
+use mac_toolbox_async::{fs::File, io::IoBuffer, time::sleep, Executor};
+use mac_toolbox_macros::mac_main;
+
+#[mac_main]
+fn main() {
+    let ticker = pin!(async {
+        for _ in 0..5 { sleep(Duration::from_millis(100)).await; /* draw a dot */ }
+    });
+    let saver = pin!(async {
+        let buf = IoBuffer::new(4096).expect("memory");
+        if let Ok(mut f) = File::create("Log").await {
+            let (_written, _buf) = f.write_owned(0, buf).await;   // the call owns the buffer until done
+            let _ = f.close().await;
+        }
+    });
+    let mut ex = Executor::<2>::new();          // no allocator: the tasks live on this stack
+    ex.spawn(ticker).ok();
+    ex.spawn(saver).ok();
+    ex.run();
+}
+```
+
+With an allocator (or std) there are `spawn_local` and `JoinHandle`, channels, `join_all`; with std also `spawn_blocking`. `select`, `join`, `timeout`, `sleep` and `interval` work everywhere. A future dropped while its call is in flight never leaves the system writing into freed memory: the call's block (and an owned buffer) is freed after the call completes. With std, `std::fs` and `std::net` stay the blocking APIs and `aio::fs`/`aio::net` are the asynchronous ones beside them. `CLAUDE.md` ("Async (aio)") has the design, what dropping does per source, and what has been run on which Mac.
 
 ## Editor
 
