@@ -72,7 +72,11 @@ impl Node {
         // is not active here, and the link fields only inside it, as below.
         let node = unsafe { self.get_unchecked_mut() };
         let p = node as *mut Node;
-        let now = platform::now_ms();
+        // The clock as the pass's turn read it (never ahead of the real one,
+        // so a sleep never ends early): reading the clock costs about 0.4 ms
+        // on a 68000, and a `join_all` of 1000 sleeps polls them all each
+        // time one is woken. A sleep due since is ended by the next turn.
+        let now = TIMERS.with(|t| t.now);
         if !before(now, node.deadline) {
             if node.linked {
                 unlink(p);
@@ -134,12 +138,14 @@ impl Drop for Node {
 struct Timers {
     head: *mut Node,
     tail: *mut Node,
+    /// The clock at the last turn (ms).
+    now: u32,
     count: u32,
     /// The deadline the Time Manager task is primed for, if it is.
     armed: Option<u32>,
 }
 
-static TIMERS: MainCell<Timers> = MainCell::new(Timers { head: null_mut(), tail: null_mut(), count: 0, armed: None });
+static TIMERS: MainCell<Timers> = MainCell::new(Timers { head: null_mut(), tail: null_mut(), now: 0, count: 0, armed: None });
 
 /// Takes a linked node off the list (O(1)).
 fn unlink(p: *mut Node) {
@@ -177,6 +183,7 @@ fn unlink(p: *mut Node) {
 pub(crate) fn turn() {
     let fired = platform::timer_take_fired();
     let now = platform::now_ms();
+    TIMERS.with(|t| t.now = now);
     loop {
         let w = TIMERS.with(|t| {
             let h = t.head;
