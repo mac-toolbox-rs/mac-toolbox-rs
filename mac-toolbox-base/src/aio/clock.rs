@@ -70,7 +70,18 @@ fn micros() -> (u32, u32) {
 }
 
 #[cfg(not(feature = "std"))]
-static LAST: MainCell<(u32, u32)> = MainCell::new((0, 0));
+struct Last {
+    /// The last reading given.
+    v: (u32, u32),
+    /// The last reading that was not held back, and `Ticks` then.
+    anchor: (u32, u32),
+    anchor_ticks: u32,
+    /// `Ticks` when readings began to be held back (they run ahead).
+    held_since: Option<u32>,
+}
+
+#[cfg(not(feature = "std"))]
+static LAST: MainCell<Last> = MainCell::new(Last { v: (0, 0), anchor: (0, 0), anchor_ticks: 0, held_since: None });
 
 #[cfg(not(feature = "std"))]
 fn read_raw() -> (u32, u32) {
@@ -91,14 +102,30 @@ fn diff(a: (u32, u32), b: (u32, u32)) -> Option<u32> {
     Some(if hi != 0 { u32::MAX } else { lo })
 }
 
-/// Microseconds that never go back (the C library's `checked_microseconds`).
+/// `a + d`, with the carry.
+#[cfg(not(feature = "std"))]
+fn add(a: (u32, u32), d: u32) -> (u32, u32) {
+    let (lo, carry) = a.1.overflowing_add(d);
+    (a.0.wrapping_add(carry as u32), lo)
+}
+
+/// Microseconds that never go back (the C library's `checked_microseconds`)
+/// and do not run ahead of `Ticks`: a reading more than two ticks past the
+/// last good one (plus the ticks since) is held back, for up to a second
+/// (a jump that lasts for more than one reading passes the re-reading
+/// alone; seen as interval ticks 57 and 62 ms "late" on the Quadra 800 in
+/// QEMU, with nothing late in the program). Ahead for longer, the reading
+/// is taken: then it is `Ticks` that lost time.
 #[cfg(not(feature = "std"))]
 fn micros() -> (u32, u32) {
     const SANE_STEP: u32 = 20_000;
     const AGREE: u32 = 2_000;
+    const TICK_US: u32 = 16_667;
+    const HOLD_TICKS: u32 = 60;
     let mut v = read_raw();
-    LAST.with(|last| {
-        let ok = matches!(diff(v, *last), Some(d) if d < SANE_STEP);
+    let now_ticks = super::irq::ticks_now();
+    LAST.with(|l| {
+        let ok = matches!(diff(v, l.v), Some(d) if d < SANE_STEP);
         if !ok {
             for _ in 0..8 {
                 let b = read_raw();
@@ -109,10 +136,29 @@ fn micros() -> (u32, u32) {
                 v = b;
             }
         }
-        if diff(v, *last).is_none() {
-            v = *last;
+        let mut held = false;
+        if l.anchor != (0, 0) {
+            let ticks = now_ticks.wrapping_sub(l.anchor_ticks).min(200_000);
+            let bound = add(l.anchor, (ticks + 2) * TICK_US);
+            if diff(v, bound).is_some_and(|d| d > 0) {
+                let since = *l.held_since.get_or_insert(now_ticks);
+                if now_ticks.wrapping_sub(since) < HOLD_TICKS {
+                    v = bound;
+                    held = true;
+                }
+            }
         }
-        *last = v;
+        if !held {
+            l.held_since = None;
+        }
+        if diff(v, l.v).is_none() {
+            v = l.v;
+        }
+        if !held {
+            l.anchor = v;
+            l.anchor_ticks = now_ticks;
+        }
+        l.v = v;
         v
     })
 }
