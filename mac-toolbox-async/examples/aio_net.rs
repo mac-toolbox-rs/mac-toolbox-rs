@@ -115,7 +115,6 @@ fn run(r: &mut Report, stack: Stack) {
         let mut b = [0u8; 16];
         let first = select(s.read(&mut b), sleep(ms(50))).await;
         let pending = matches!(first, Either::Right(()));
-        drop(first);
         let in_flight = s.__read_in_flight();
         s.write_all(b"ping\r\n").await?;
         let got = line(&mut s).await?;

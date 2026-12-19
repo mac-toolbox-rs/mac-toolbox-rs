@@ -220,7 +220,10 @@ fn main() {
         ),
     );
 
-    // 6: short sleeps.
+    // 6: short sleeps. A run over the bound passes only when the system
+    // overslept WaitNextEvent meanwhile (Mac OS 9 under QEMU), shown as
+    // OVERSLEPT.
+    let os0 = runtime::stats().long_oversleeps;
     let t = Instant::now();
     block_on(async {
         for _ in 0..10 {
@@ -228,7 +231,20 @@ fn main() {
         }
     });
     let took = t.elapsed().as_millis() as u32;
-    r.check((50..=400).contains(&took), "10 x 5 ms", format_args!("{} ms", took));
+    let st = runtime::stats();
+    let in_bounds = (50..=400).contains(&took);
+    r.check(
+        took >= 50 && (in_bounds || st.long_oversleeps > os0),
+        "10 x 5 ms",
+        format_args!(
+            "{} ms (oversleep max {}t asked {}t, long {}){}",
+            took,
+            st.max_oversleep,
+            st.max_oversleep_asked,
+            st.long_oversleeps,
+            if in_bounds { "" } else { " OVERSLEPT" }
+        ),
+    );
 
     // 7: a write dropped in flight.
     let before = runtime::stats().io;
