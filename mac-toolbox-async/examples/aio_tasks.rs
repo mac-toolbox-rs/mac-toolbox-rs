@@ -200,12 +200,13 @@ fn main() {
         matches!(writes, Ok(Ok(n)) if n == expect) && (late_max.get() <= bound_ms || os || !b1.time_manager),
         "fairness",
         format_args!(
-            "64 writes {} ms, interval ticked {} late max {} ms, inline {} budget stops {}{}",
+            "64 writes {} ms, interval ticked {} late max {} ms, inline {} budget stops {}, longest in a trap {}t{}",
             took,
             ticks_seen.get(),
             late_max.get(),
             b1.io.inline - b0.io.inline,
             b1.budget_stops - b0.budget_stops,
+            b1.io.max_trap_ticks,
             if late_max.get() > bound_ms { " LATE" } else { "" }
         ),
     );
