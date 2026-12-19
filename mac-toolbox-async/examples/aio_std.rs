@@ -203,7 +203,13 @@ mod program {
         let tail = format!("AIO-STD {}/{} {}", r.passed, r.checks, verdict);
         r.text.push_str(&tail);
         r.text.push('\r');
-        let _ = std::fs::write(format!("{dir}std-result.txt"), r.text.as_bytes());
+        // `sync_all` (fsync: the file, then its volume): a new file's catalog
+        // entry stays in the File Manager's cache otherwise, and a machine
+        // switched off (or an emulator stopped at the marker) loses it.
+        if let Ok(mut f) = std::fs::File::create(format!("{dir}std-result.txt")) {
+            use std::io::Write as _;
+            let _ = f.write_all(r.text.as_bytes()).and_then(|_| f.sync_all());
+        }
         let mut line = String::new();
         let _ = write!(line, "{tail}");
         println!("{line}");
