@@ -206,14 +206,15 @@ for `Vec` and `Box`), and uses the framework's `files` (create, read, write, see
 list, type and creator, Standard File), `resources::ResFile` (preferences files) and `serial`.
 Calls the oldest ROM lacks fall back at run time. A 128K leaves about 75 KB for the program's
 code and its heap together; keep `core::fmt` (`{:?}` above all) out of small programs. When the
-heap is full, the framework's windows, controls, TextEdit records and dialogs come back `None`
-(the ROM itself would crash), and with `panic_alert` a panic still shows its alert (3 KB is set
+heap is full, the framework's windows, controls, TextEdit records, dialogs, menus and Standard
+File dialogs come back `None` (the ROM itself would crash), and with `panic_alert` a panic still shows its alert (3 KB is set
 aside for it at start). A 2 KB memory reserve, which a grow-zone function gives to the Toolbox
 when the heap is full (never to the program's own allocations), lets closing, disposing and
 drawing finish then too (`mem::reserve_intact`, `mem::set_reserve_size`); while the Toolbox
 has used it up, the program's own allocations and resource loads are refused until it is back
 (`mem::low_space`). Opening a `ResFile` never changes the current resource file, so the
-program's own resources stay found, and a `Resource` of a closed file reads as empty.
+program's own resources stay found, and a `Resource` of a closed file reads as empty; the bytes
+`with_data` lends stay while it runs (a `ResFile` dropped inside it is closed afterwards).
 `mac-toolbox-core/examples/early_*.rs` test all of this; `tools/run-early.py` runs a program
 in Snow on these machines and reads its result file back (CLAUDE.md, "Old 68k systems").
 

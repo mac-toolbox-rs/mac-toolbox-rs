@@ -450,7 +450,9 @@ mod interop_impls {
         #[inline]
         pub fn menu(&self, menu_id: ResourceId<MenuMarker>) -> Option<Menu> {
             let handle = unsafe { sys::GetMenuHandle(menu_id.get()) };
-            if handle.is_null() {
+            // A purged one (a purgeable `MENU` the program's file put in the
+            // menu bar) is not given out.
+            if handle.is_null() || unsafe { (*handle).is_null() } {
                 None
             } else {
                 Some(Menu { handle })
@@ -538,12 +540,33 @@ fn menu_room(bytes: usize) -> bool {
 /// `GetMenu` after a room check: the `MENU` resource, its handle, and the
 /// `MDEF` that measures it (`GetMenu` does not check its allocations).
 /// Null when there is no room or no such menu.
+///
+/// The menu's handle is the `MENU` resource's, which the Resource Manager
+/// may purge (a purgeable `MENU`) or dispose of (its file closed), while a
+/// `Menu` is `Copy` and the Menu Manager keeps the handle in the menu list:
+/// seen in Snow (2026-12-19), a purged one read through and drawn gave
+/// system error 84, one of a closed document was read and drawn from freed
+/// memory. So it is made unpurgeable, and one from a file other than the
+/// program's own and the System (a `ResFile`, which can be closed) is
+/// detached from its file (`DetachResource`): it is then the program's, as
+/// a menu from `NewMenu`, and stays until the program ends.
 #[inline]
 pub(crate) fn load_menu(id: i16) -> sys::MenuRef {
     if !crate::mem::has_room_for(256, 2, &[(u32::from_be_bytes(*b"MENU"), id), (u32::from_be_bytes(*b"MDEF"), 0)]) {
         return core::ptr::null_mut();
     }
-    crate::mem::program_alloc(core::ptr::null_mut(), || unsafe { sys::GetMenu(id) })
+    let menu = crate::mem::program_alloc(core::ptr::null_mut(), || unsafe { sys::GetMenu(id) });
+    if !menu.is_null() {
+        unsafe {
+            let handle = menu as sys::Handle;
+            sys::HNoPurge(handle);
+            let file = sys::HomeResFile(handle);
+            if file > 0 && file != sys::LMGetSysMap() && file != sys::LMGetCurApRefNum() {
+                sys::DetachResource(handle);
+            }
+        }
+    }
+    menu
 }
 
 /// `InsertMenu` after a room check (the menu list grows by 6 bytes).

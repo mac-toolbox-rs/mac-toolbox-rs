@@ -50,7 +50,8 @@ impl<'a> Text<'a> {
             return None;
         }
 
-        let te = TextEditHandle::new(handle);
+        // Safety: a record `TENew` just made, owned by nothing else.
+        let te = unsafe { TextEditHandle::new(handle) };
         te.set_single_line();
         te.set_auto_view(true);
 
@@ -87,7 +88,8 @@ impl<'a> Text<'a> {
             return None;
         }
 
-        let te = TextEditHandle::new(handle);
+        // Safety: a record `TENew` just made, owned by nothing else.
+        let te = unsafe { TextEditHandle::new(handle) };
         te.set_auto_view(true);
 
         if !initial_text.is_empty() {

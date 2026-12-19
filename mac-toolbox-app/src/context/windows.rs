@@ -149,7 +149,8 @@ impl<'a> Windows<'a> {
         if handle.is_null() {
             None
         } else {
-            Some(ControlHandle::new(handle))
+            // Safety: a control the Toolbox just made, owned by nothing else.
+            Some(unsafe { ControlHandle::new(handle) })
         }
     }
 
@@ -237,7 +238,8 @@ impl<'a> Windows<'a> {
             None
         } else {
             Some(ControlHit {
-                control: ControlId::from_raw(control),
+                // Safety: `FindControl` names a control of the window.
+                control: unsafe { ControlId::from_raw(control) },
                 part,
             })
         }
@@ -273,7 +275,8 @@ impl<'a> Windows<'a> {
         if handle.is_null() {
             None
         } else {
-            Some(ControlHandle::new(handle))
+            // Safety: a control the Toolbox just made, owned by nothing else.
+            Some(unsafe { ControlHandle::new(handle) })
         }
     }
 }

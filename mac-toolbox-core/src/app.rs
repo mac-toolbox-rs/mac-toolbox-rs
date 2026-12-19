@@ -872,14 +872,20 @@ impl EventContext {
     }
 
     /// Begin updating a window.
+    ///
+    /// # Safety
+    /// `window` must be an open window from the Toolbox.
     #[inline]
-    pub fn begin_update(&self, window: sys::WindowRef) {
+    pub unsafe fn begin_update(&self, window: sys::WindowRef) {
         unsafe { sys::BeginUpdate(window) }
     }
 
     /// End updating a window.
+    ///
+    /// # Safety
+    /// `window` must be an open window from the Toolbox.
     #[inline]
-    pub fn end_update(&self, window: sys::WindowRef) {
+    pub unsafe fn end_update(&self, window: sys::WindowRef) {
         unsafe { sys::EndUpdate(window) }
     }
 

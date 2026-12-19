@@ -1009,7 +1009,9 @@ impl EventRecord {
                     self.modifiers(),
                 ))
             }
-            event_kind::UPDATE_EVT => Event::Update(WindowId::from_ptr(self.window())),
+            // Safety: an update or activate event from the Toolbox names an
+            // open window (an `EventRecord` is only filled by the Toolbox).
+            event_kind::UPDATE_EVT => Event::Update(unsafe { WindowId::from_ptr(self.window()) }),
             event_kind::DISK_EVT => {
                 let message = self.message();
                 Event::Disk(DiskEvent::new(
@@ -1019,7 +1021,7 @@ impl EventRecord {
                 ))
             }
             event_kind::ACTIVATE_EVT => Event::Activate(ActivateEvent::new(
-                WindowId::from_ptr(self.window()),
+                unsafe { WindowId::from_ptr(self.window()) },
                 self.is_activating(),
                 self.when(),
                 self.modifiers(),
@@ -1290,17 +1292,18 @@ pub fn find_window(point: Point) -> WindowPart {
     crate::main_thread::assert_main("events::find_window");
     let mut window_ref: sys::WindowRef = ptr::null_mut();
     let part_code = unsafe { sys::FindWindow(point.to_sys(), &mut window_ref) };
+    // Safety (`WindowId::from_ptr` below): `FindWindow` names an open window.
 
     match part_code {
         window_part_code::IN_DESK => WindowPart::Desktop,
         window_part_code::IN_MENU_BAR => WindowPart::MenuBar,
-        window_part_code::IN_SYS_WINDOW => WindowPart::SystemWindow(WindowId::from_ptr(window_ref)),
-        window_part_code::IN_CONTENT => WindowPart::Content(WindowId::from_ptr(window_ref)),
-        window_part_code::IN_DRAG => WindowPart::Drag(WindowId::from_ptr(window_ref)),
-        window_part_code::IN_GROW => WindowPart::Grow(WindowId::from_ptr(window_ref)),
-        window_part_code::IN_GO_AWAY => WindowPart::GoAway(WindowId::from_ptr(window_ref)),
-        window_part_code::IN_ZOOM_IN => WindowPart::ZoomIn(WindowId::from_ptr(window_ref)),
-        window_part_code::IN_ZOOM_OUT => WindowPart::ZoomOut(WindowId::from_ptr(window_ref)),
+        window_part_code::IN_SYS_WINDOW => WindowPart::SystemWindow(unsafe { WindowId::from_ptr(window_ref) }),
+        window_part_code::IN_CONTENT => WindowPart::Content(unsafe { WindowId::from_ptr(window_ref) }),
+        window_part_code::IN_DRAG => WindowPart::Drag(unsafe { WindowId::from_ptr(window_ref) }),
+        window_part_code::IN_GROW => WindowPart::Grow(unsafe { WindowId::from_ptr(window_ref) }),
+        window_part_code::IN_GO_AWAY => WindowPart::GoAway(unsafe { WindowId::from_ptr(window_ref) }),
+        window_part_code::IN_ZOOM_IN => WindowPart::ZoomIn(unsafe { WindowId::from_ptr(window_ref) }),
+        window_part_code::IN_ZOOM_OUT => WindowPart::ZoomOut(unsafe { WindowId::from_ptr(window_ref) }),
         _ => WindowPart::Desktop, // Unknown part code, treat as desktop
     }
 }

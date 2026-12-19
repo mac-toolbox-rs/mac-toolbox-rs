@@ -206,7 +206,9 @@ const CDEF: u32 = u32::from_be_bytes(*b"CDEF");
 /// allocation before the Toolbox's own use may purge it, and it is then
 /// loaded again); 0 when it is in memory and stays (in ROM, or not
 /// purgeable, or locked), or when there is no such resource. `None` when
-/// the Resource Manager has no room even to look it up. Nothing is loaded.
+/// the Resource Manager has no room even to look it up (a master pointer,
+/// and on the 64K ROM a 4-byte block: [`__room_to_look_up`]). Nothing is
+/// loaded.
 ///
 /// Looked up as the Window Manager looks up its `WDEF` on the 128K ROM and
 /// later: the ROM's resources first (`RomMapInsert`), then the open files.
@@ -217,6 +219,9 @@ pub fn resource_room(res_type: u32, id: i16) -> Option<usize> {
     #[cfg(target_arch = "m68k")]
     unsafe {
         use mac_toolbox_sys as sys;
+        if !__room_to_look_up() {
+            return None;
+        }
         sys::SetResLoad(0);
         if !crate::compat::is_64k_rom() {
             // mapFalse: the ROM's map first, and not loaded, for this call.
@@ -248,6 +253,22 @@ pub fn resource_room(res_type: u32, id: i16) -> Option<usize> {
     }
 }
 
+/// True when the Resource Manager has the room to look a resource up
+/// without loading it (`SetResLoad(false)`) now. The 64K ROM (Macintosh 128K
+/// and 512K) makes a handle of 4 bytes for a resource that is not in memory
+/// and empties it, without checking that it got one: with the heap full (no
+/// free master pointer that can be had, or not 12 bytes), `EmptyHandle` of
+/// nil and system error 2 (seen in Snow, 2026-12-19: `Menu::from_resource`
+/// and a first rounded window, through [`resource_room`], with the heap
+/// full, on all four 64K ROM configurations; the 128K ROM checks). So on the
+/// 64K ROM a trial block of 4 bytes first, guarded: the Resource Manager's
+/// own block then fits where the trial was. Always true on later ROMs.
+#[doc(hidden)]
+#[inline]
+pub fn __room_to_look_up() -> bool {
+    !crate::compat::is_64k_rom() || guarded(|| fits(4))
+}
+
 /// True when resource `res_type` `id` is purgeable (its `resPurgeable`
 /// attribute; from its handle's state when it is in memory). Nothing is
 /// loaded. False when there is no such resource, and on PowerPC.
@@ -256,6 +277,9 @@ fn resource_purgeable(res_type: u32, id: i16) -> bool {
     #[cfg(target_arch = "m68k")]
     unsafe {
         use mac_toolbox_sys as sys;
+        if !__room_to_look_up() {
+            return false;
+        }
         sys::SetResLoad(0);
         let handle = sys::GetResource(res_type, id);
         sys::SetResLoad(1);
@@ -581,6 +605,58 @@ fn items_room(ditl_id: i16, extra: usize, first: &[(u32, i16)]) -> bool {
     }
     total += purgeable_icons;
     fits(total.saturating_add(master_room(8 + 2 * items)))
+}
+
+/// Bytes for a Standard File dialog besides what [`has_room_for_items`]
+/// counts for its `DLOG` and the package: the package's own blocks, and a
+/// margin. See [`has_room_for_standard_file`].
+///
+/// Measured in Snow (2026-12-19), `SFGetFile` made after a purge with the
+/// largest free block (and nearly all the free memory) at each size, in
+/// 512-byte steps, with no check: the smallest size it was made at without
+/// taking the memory reserve, and the next step, where it took it: 6,144
+/// and 5,632 bytes on the 64K ROM with System 1.1 (6,656 and 6,144 with 30
+/// more files on the volume), 5,120 and 4,608 on the 128K ROM with 1.1,
+/// 10,752 and 10,240 with 3.2 (HFS), 9,216 and 8,704 on the Plus with 3.0;
+/// `SFPutFile` 5,120 and 4,608 on the 64K ROM with 1.1, 10,240 and 9,728
+/// with 3.2. Below the reserve's help, system error 25, 10, 3 or 20. With
+/// the check (this, 32 bytes a file, and what it counts) the same descent
+/// shows the open dialog down to 9,216 and refuses it from 8,704 with
+/// Systems 1.1 and 2.0 on all three machines, 12,800 and 12,288 with 3.0
+/// and 3.2 (the save dialog: 512 bytes more), never taking the reserve.
+pub const ROOM_STANDARD_FILE: usize = 1536;
+/// Bytes for each file of the volume in a Standard File dialog's list (30
+/// more files took less than 512 bytes more).
+pub const ROOM_STANDARD_FILE_NAME: usize = 32;
+
+/// Room for a Standard File dialog (`SFGetFile` with `save` false,
+/// `SFPutFile` with true) listing up to `files` files: the Standard File
+/// package (`PACK` 3; loading it is not checked either: with the heap full,
+/// system error 20 on the 128K ROM, 10 on the 64K ROM, seen in Snow
+/// 2026-12-19), its dialog (`DLOG` -4000 or -3999, as
+/// [`has_room_for_items`]), the scroll bar of the list (`CDEF` 1 and
+/// [`ROOM_CONTROL_RECORD`]), [`ROOM_STANDARD_FILE`] and
+/// [`ROOM_STANDARD_FILE_NAME`] for each file. Where the `DLOG` is not in
+/// the System (a later System's own dialogs), the package and a fixed
+/// estimate.
+#[inline]
+pub fn has_room_for_standard_file(save: bool, files: usize) -> bool {
+    const DLOG: u32 = u32::from_be_bytes(*b"DLOG");
+    const PACK: u32 = u32::from_be_bytes(*b"PACK");
+    let dlog_id = if save { -3999 } else { -4000 };
+    checked(|| {
+        let extra = ROOM_STANDARD_FILE + ROOM_CONTROL_RECORD + files.min(512) * ROOM_STANDARD_FILE_NAME;
+        match (template_field(DLOG, dlog_id, 8, 20), template_field(DLOG, dlog_id, 18, 0)) {
+            (Some((proc_id, title_len)), Some((ditl_id, _))) => {
+                let window = extra + title_len + window_room(proc_id) - ROOM_WINDOW;
+                items_room(ditl_id, window, &[(PACK, 3), (DLOG, dlog_id), (WDEF, proc_id >> 4), (CDEF, 1)])
+            }
+            _ => match resource_room(PACK, 3) {
+                Some(package) => fits(extra + package + ROOM_DIALOG + ROOM_WINDOW + 4096),
+                None => false,
+            },
+        }
+    })
 }
 
 /// Runs a room check: the reserve in place (taken back now if it can be,

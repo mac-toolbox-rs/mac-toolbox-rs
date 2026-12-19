@@ -91,9 +91,18 @@ pub struct ResourceInfo {
 /// bytes, [`size`](Self::size) 0, [`info`](Self::info) ID 0 with type 0 and
 /// no name, [`attrs`](Self::attrs) 0. The check is cheap: each `Resource`
 /// remembers how many times resources had been disposed of when it was
-/// found, and only after that has changed does it look itself up in the
-/// open files' maps (`HomeResFile`; no memory is read through the old
-/// handle).
+/// found, and the file it came from; only after that count has changed does
+/// it look itself up in the open files' maps (`HomeResFile`; no memory is
+/// read through the old handle), and it is used only if its handle is still
+/// in the same file, and that file has stayed open since (a file opened
+/// later may get the same reference number, and the Memory Manager may give
+/// the old handle's master pointer to one of its resources).
+///
+/// **While [`with_data`](Self::with_data) lends the bytes** they stay: a
+/// [`ResFile`] dropped or closed inside the closure is closed when the last
+/// `with_data` returns (its changes are written at once), and
+/// [`ResFile::add`] that replaces the resource being read takes it out of
+/// the file at once and disposes of it when the borrow ends.
 ///
 /// **Loading** (`get`, `get_named`, `get_in_current_file`, the iterators,
 /// and `with_data` of a purged resource) is an allocation the program asks
@@ -104,6 +113,8 @@ pub struct Resource {
     handle: sys::Handle,
     /// `CLOSED` when it was found.
     epoch: u32,
+    /// Its file's reference number when it was found (`HomeResFile`).
+    file: i16,
 }
 
 impl PartialEq for Resource {
@@ -135,21 +146,112 @@ pub(crate) fn resources_disposed() {
     unsafe { *core::ptr::addr_of_mut!(CLOSED) = closed_epoch().wrapping_add(1) };
 }
 
+/// The resources whose bytes `with_data` is lending (innermost last), each
+/// with whether `ResFile::add` replaced it meanwhile (it is disposed of when
+/// the last borrow of it ends). Main thread only.
+const MAX_BORROWS: usize = 8;
+static mut BORROWED: [(usize, bool); MAX_BORROWS] = [(0, false); MAX_BORROWS];
+/// How many of `BORROWED` are in use.
+static mut BORROWS: usize = 0;
+
+/// `BORROWED[..BORROWS]`, on the main thread (every caller is).
+#[inline]
+fn borrowed() -> &'static mut [(usize, bool)] {
+    // Safety: main thread, one call at a time; no reference outlives its
+    // caller (the closure of `with_data` runs between two calls).
+    unsafe {
+        let count = core::ptr::read(core::ptr::addr_of!(BORROWS));
+        let all: &'static mut [(usize, bool); MAX_BORROWS] = &mut *core::ptr::addr_of_mut!(BORROWED);
+        &mut all[..count]
+    }
+}
+
+/// True while a `with_data` closure runs: a `ResFile` closed then is closed
+/// when the borrow ends.
+#[inline]
+pub(crate) fn borrowing() -> bool {
+    !borrowed().is_empty()
+}
+
+/// For `ResFile::add` after it took `old` out of its file: true when `old`
+/// is being lent (its disposal then waits for the end of the borrow).
+#[inline]
+pub(crate) fn defer_dispose(old: sys::Handle) -> bool {
+    let mut lent = false;
+    for slot in borrowed().iter_mut() {
+        if slot.0 == old as usize {
+            slot.1 = true;
+            lent = true;
+        }
+    }
+    lent
+}
+
+/// One borrow of a resource's bytes by `with_data`; locks it, and when it
+/// ends puts its state back (or disposes of it, when `add` replaced it and
+/// no outer borrow has it), then, at the end of the outermost one, closes
+/// the files dropped meanwhile.
+struct Borrow {
+    handle: sys::Handle,
+    state: i8,
+}
+
+impl Borrow {
+    /// `None` when `MAX_BORROWS` are lent already.
+    #[inline]
+    fn new(handle: sys::Handle) -> Option<Self> {
+        unsafe {
+            let count = core::ptr::read(core::ptr::addr_of!(BORROWS));
+            if count == MAX_BORROWS {
+                return None;
+            }
+            (*core::ptr::addr_of_mut!(BORROWED))[count] = (handle as usize, false);
+            *core::ptr::addr_of_mut!(BORROWS) = count + 1;
+            let state = crate::compat::h_get_state(handle);
+            sys::HLock(handle);
+            Some(Borrow { handle, state })
+        }
+    }
+}
+
+impl Drop for Borrow {
+    #[inline]
+    fn drop(&mut self) {
+        unsafe {
+            let count = core::ptr::read(core::ptr::addr_of!(BORROWS)) - 1;
+            *core::ptr::addr_of_mut!(BORROWS) = count;
+            let replaced = (*core::ptr::addr_of!(BORROWED))[count].1;
+            if !replaced {
+                crate::compat::h_set_state(self.handle, self.state);
+            } else if !borrowed().iter().any(|slot| slot.0 == self.handle as usize) {
+                sys::DisposeHandle(self.handle);
+            }
+            if count == 0 {
+                res_file_impls::close_deferred();
+            }
+        }
+    }
+}
+
 impl Resource {
     #[inline]
     fn found(handle: sys::Handle) -> Option<Self> {
         if handle.is_null() {
             None
         } else {
-            Some(Self { handle, epoch: closed_epoch() })
+            Some(Self { handle, epoch: closed_epoch(), file: unsafe { sys::HomeResFile(handle) } })
         }
     }
 
     /// True while the resource still exists: no resource was disposed of
-    /// since it was found, or it is still in an open file's map.
+    /// since it was found, or its handle is still in its file's map and that
+    /// file was not closed (and another opened with its reference number)
+    /// since.
     #[inline]
     fn live(&self) -> bool {
-        self.epoch == closed_epoch() || unsafe { sys::HomeResFile(self.handle) != -1 && sys::ResError() == 0 }
+        self.epoch == closed_epoch()
+            || (unsafe { sys::HomeResFile(self.handle) == self.file && sys::ResError() == 0 }
+                && res_file_impls::opened_since(self.file) <= self.epoch)
     }
 
     /// A Resource Manager call that loads a resource for the program:
@@ -232,19 +334,21 @@ impl Resource {
     /// The contents are read from the file if they are not in memory, and
     /// kept from moving while `f` runs. A resource that cannot be read (no
     /// memory to load it again, the low-space state) or that is gone (its
-    /// file closed) is given as no bytes at all.
+    /// file closed) is given as no bytes at all, as is one read inside 8
+    /// `with_data` closures already.
+    ///
+    /// The bytes stay while `f` runs, whatever it does with the framework:
+    /// a [`ResFile`] closed in `f` is closed when the last `with_data`
+    /// returns, and a [`ResFile::add`] that replaces this resource leaves
+    /// these bytes as they were (they are disposed of afterwards).
     pub fn with_data<R>(&self, f: impl FnOnce(&[u8]) -> R) -> R {
         if !self.live() || !self.loaded() {
             return f(&[]);
         }
+        let Some(_borrow) = Borrow::new(self.handle) else { return f(&[]) };
         unsafe {
-            let start = *self.handle;
-            let state = crate::compat::h_get_state(self.handle);
-            sys::HLock(self.handle);
             let size = sys::GetHandleSize(self.handle).max(0) as usize;
-            let result = f(core::slice::from_raw_parts(start as *const u8, size));
-            crate::compat::h_set_state(self.handle, state);
-            result
+            f(core::slice::from_raw_parts(*self.handle as *const u8, size))
         }
     }
 
@@ -366,18 +470,33 @@ fn current_file_has_type(code: sys::ResType) -> bool {
     unsafe {
         let current = sys::CurResFile();
         let count = sys::CountResources(code);
-        sys::SetResLoad(0);
-        let mut found = false;
         for index in 1..=count {
-            let h = sys::GetIndResource(code, index);
+            let h = look_up(|| sys::GetIndResource(code, index));
             if !h.is_null() && sys::HomeResFile(h) == current {
-                found = true;
-                break;
+                return true;
             }
         }
-        sys::SetResLoad(1);
-        found
+        false
     }
+}
+
+/// A resource looked up without loading it (`SetResLoad(false)`, for the
+/// 64K ROM, which has no `Get1` calls): the Resource Manager makes an empty
+/// handle for it, so this is an allocation of the program's (refused in the
+/// low-space state, never given the reserve), and on the 64K ROM it is
+/// tried only where the ROM's unchecked block fits
+/// (`mem::__room_to_look_up`). Null when it cannot be looked up.
+#[inline]
+fn look_up(f: impl FnOnce() -> sys::Handle) -> sys::Handle {
+    Resource::load(|| unsafe {
+        if !crate::mem::__room_to_look_up() {
+            return core::ptr::null_mut();
+        }
+        sys::SetResLoad(0);
+        let handle = f();
+        sys::SetResLoad(1);
+        handle
+    })
 }
 
 /// Iterator over the resources of a type; see [`of_type`].
@@ -399,9 +518,7 @@ impl Iterator for Resources {
                 if crate::compat::is_64k_rom() {
                     // No Get1IndResource (A80E): look without loading, and
                     // load only one of the current file.
-                    sys::SetResLoad(0);
-                    let h = sys::GetIndResource(self.res_type.0, self.next);
-                    sys::SetResLoad(1);
+                    let h = look_up(|| sys::GetIndResource(self.res_type.0, self.next));
                     if h.is_null() || sys::HomeResFile(h) != sys::CurResFile() {
                         core::ptr::null_mut()
                     } else {
@@ -546,15 +663,52 @@ mod res_file_impls {
     const MAX_OPEN: usize = 16;
 
     /// The files `ResFile::open` opened: (reference number, number of
-    /// `ResFile`s holding it); 0 holders is a free slot. Main thread only.
-    static mut OPENED: [(i16, u16); MAX_OPEN] = [(0, 0); MAX_OPEN];
+    /// `ResFile`s holding it, `CLOSED` when it was opened). Reference number
+    /// 0 is a free slot; 0 holders, a file whose last `ResFile` went while
+    /// `Resource::with_data` was lending bytes (closed when that ends).
+    /// Main thread only.
+    static mut OPENED: [(i16, u16, u32); MAX_OPEN] = [(0, 0, 0); MAX_OPEN];
 
     /// `OPENED`, on the main thread (every caller asserts it).
     #[inline]
-    fn opened() -> &'static mut [(i16, u16); MAX_OPEN] {
+    fn opened() -> &'static mut [(i16, u16, u32); MAX_OPEN] {
         // Safety: only ever reached on the main thread, one call at a time,
         // and no reference outlives the caller.
         unsafe { &mut *core::ptr::addr_of_mut!(OPENED) }
+    }
+
+    /// `CLOSED` when the file `ref_num` was opened through `ResFile`; 0 for
+    /// a file open before (the application's, the System's: never closed).
+    #[inline]
+    pub(super) fn opened_since(ref_num: i16) -> u32 {
+        opened().iter().find(|slot| slot.0 == ref_num && ref_num != 0).map_or(0, |slot| slot.2)
+    }
+
+    /// Closes the files whose last `ResFile` went while bytes were lent
+    /// (`Resource::with_data`), now that no borrow is left.
+    #[inline]
+    pub(super) fn close_deferred() {
+        for slot in opened().iter_mut() {
+            if slot.0 != 0 && slot.1 == 0 {
+                let ref_num = core::mem::replace(&mut slot.0, 0);
+                close_file(ref_num);
+            }
+        }
+    }
+
+    /// `CloseResFile`; its resources are gone, and when it was current the
+    /// program's own file is made current.
+    #[inline]
+    fn close_file(ref_num: i16) {
+        unsafe {
+            let was_current = sys::CurResFile() == ref_num;
+            sys::CloseResFile(ref_num);
+            // Its resources are disposed of: `Resource`s of it are gone.
+            resources_disposed();
+            if was_current {
+                sys::UseResFile(sys::LMGetCurApRefNum());
+            }
+        }
     }
 
     /// How many resource files are open (the maps chained from
@@ -620,16 +774,17 @@ mod res_file_impls {
             let table = opened();
             let counted = if open_map_count() > before {
                 // Newly opened: ours to close.
-                match table.iter_mut().find(|slot| slot.1 == 0) {
-                    Some(slot) => *slot = (ref_num, 1),
+                match table.iter_mut().find(|slot| slot.0 == 0) {
+                    Some(slot) => *slot = (ref_num, 1, closed_epoch()),
                     None => {
                         unsafe { sys::CloseResFile(ref_num) };
                         return Err(OsError(-42));
                     }
                 }
                 true
-            } else if let Some(slot) = table.iter_mut().find(|slot| slot.1 != 0 && slot.0 == ref_num) {
-                // Open through another `ResFile`: one more holder.
+            } else if let Some(slot) = table.iter_mut().find(|slot| slot.0 == ref_num && ref_num != 0) {
+                // Open through another `ResFile` (or waiting to be closed
+                // after a borrow): one more holder.
                 slot.1 += 1;
                 true
             } else {
@@ -642,7 +797,9 @@ mod res_file_impls {
         /// Gives up this holder of the file: `CloseResFile` when it was the
         /// last one, else `UpdateResFile`; then the Resource Manager's error.
         /// If the file was the current one and is closed now, or was open
-        /// before `ResFile`, the program's own file is made current.
+        /// before `ResFile`, the program's own file is made current. While
+        /// `Resource::with_data` lends bytes, the last holder only updates
+        /// the file, and it is closed when the borrow ends.
         #[inline]
         fn release(&self) -> OsResult<()> {
             let was_current = unsafe { sys::CurResFile() } == self.ref_num;
@@ -651,13 +808,16 @@ mod res_file_impls {
                 match table.iter_mut().find(|slot| slot.1 != 0 && slot.0 == self.ref_num) {
                     Some(slot) => {
                         slot.1 -= 1;
+                        if slot.1 == 0 && !borrowing() {
+                            slot.0 = 0;
+                        }
                         slot.1 == 0
                     }
                     None => false,
                 }
             };
             let result = unsafe {
-                if last {
+                if last && !borrowing() {
                     sys::CloseResFile(self.ref_num);
                     // Its resources are disposed of: `Resource`s of it are gone.
                     resources_disposed();
@@ -720,7 +880,9 @@ mod res_file_impls {
 
         /// Adds a resource with these bytes (`AddResource`; written to the
         /// disk by [`update`](Self::update) or when the file is closed). An
-        /// existing resource of the type and ID is replaced.
+        /// existing resource of the type and ID is replaced (when its bytes
+        /// are being read in `Resource::with_data`, they stay until that
+        /// returns, then are disposed of).
         #[inline]
         pub fn add(&self, res_type: ResType, id: i16, name: &pstr, data: &[u8]) -> OsResult<()> {
             crate::main_thread::assert_main("resources::ResFile::add");
@@ -732,16 +894,29 @@ mod res_file_impls {
                     sys::DisposeHandle(handle.into_raw());
                     return Err(OsError(-193));
                 }
-                // Replace: the old one goes first.
-                let old = if crate::compat::is_64k_rom() {
-                    let h = sys::GetResource(res_type.0, id);
-                    if !h.is_null() && sys::HomeResFile(h) == self.ref_num { h } else { core::ptr::null_mut() }
-                } else {
-                    sys::Get1Resource(res_type.0, id)
-                };
+                // Replace: the old one goes first. Looked up without loading
+                // it (an empty handle is made for it: a master pointer, and
+                // on the 64K ROM an unchecked block), guarded.
+                if !crate::mem::__room_to_look_up() {
+                    sys::DisposeHandle(handle.into_raw());
+                    return Err(OsError(-108));
+                }
+                sys::SetResLoad(0);
+                let old = crate::mem::guarded(|| {
+                    if crate::compat::is_64k_rom() {
+                        let h = sys::GetResource(res_type.0, id);
+                        if !h.is_null() && sys::HomeResFile(h) == self.ref_num { h } else { core::ptr::null_mut() }
+                    } else {
+                        sys::Get1Resource(res_type.0, id)
+                    }
+                });
+                sys::SetResLoad(1);
                 if !old.is_null() {
                     sys::RemoveResource(old);
-                    sys::DisposeHandle(old);
+                    // Bytes `with_data` is lending stay until it returns.
+                    if !defer_dispose(old) {
+                        sys::DisposeHandle(old);
+                    }
                     // A `Resource` of the old one is gone.
                     resources_disposed();
                 }
@@ -782,7 +957,9 @@ mod res_file_impls {
 
         /// Writes and closes the file (`CloseResFile`), with its error; only
         /// writes it (`UpdateResFile`) while another `ResFile` holds it, or
-        /// when it was open before (see [`ResFile`]).
+        /// when it was open before (see [`ResFile`]). Inside
+        /// `Resource::with_data` the file is written now and closed when the
+        /// borrow ends.
         #[inline]
         pub fn close(self) -> OsResult<()> {
             let this = core::mem::ManuallyDrop::new(self);

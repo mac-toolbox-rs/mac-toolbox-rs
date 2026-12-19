@@ -79,6 +79,24 @@ unsafe extern "pascal" fn grow_zone(_needed: sys::Size) -> sys::LONGINT {
     SIZE as sys::LONGINT
 }
 
+/// What the Plus ROM's routine (see [`avoid_plus_rom_make_space_bug`]) does
+/// before it calls the grow-zone function, without its `ResrvMem`: while the
+/// Memory Manager moves a block (`GZMoveHnd`, $330, set and not the block
+/// being grown, `GZRootHnd`) it calls the function only when the zone's
+/// flags (byte $16 of its header) have bit 2 set; otherwise it gives
+/// nothing. Read from the ROM at $410C6C (Snow's decoder, 2026-12-19).
+/// Without this check the reserve could be emptied while it was itself the
+/// block being moved (found by reading the ROM, not seen happen).
+#[cfg(all(target_arch = "m68k", not(target_os = "aux"), not(feature = "std")))]
+unsafe extern "pascal" fn plus_rom_spare(needed: sys::Size) -> sys::LONGINT {
+    let moving = core::ptr::read_volatile(0x330 as *const usize);
+    let zone = core::ptr::read_volatile(0x2AA as *const usize) & 0x00FF_FFFF;
+    if moving != 0 && moving != core::ptr::read_volatile(0x328 as *const usize) && core::ptr::read_volatile((zone + 0x16) as *const u8) & 4 == 0 {
+        return 0;
+    }
+    grow_zone(needed)
+}
+
 /// Sets the reserve aside and installs the grow-zone function, once (the
 /// application heap must be the current zone, as at start). `#[mac_main]`
 /// calls it before the program's `main`.
@@ -99,7 +117,7 @@ pub fn __install_reserve() {
         SIZE = size;
         let upp = sys::NewGrowZoneUPP(Some(grow_zone));
         sys::SetGrowZone(upp);
-        avoid_plus_rom_make_space_bug(upp as usize);
+        avoid_plus_rom_make_space_bug(sys::NewGrowZoneUPP(Some(plus_rom_spare)) as usize);
     }
 }
 
@@ -119,11 +137,12 @@ pub fn __install_reserve() {
 /// the reserve existed, a hang in the same descent. System 3.x replaces the
 /// application zone's routine with one of its own (in RAM) and patches the
 /// Memory Manager's traps; there the same program passes. Here the
-/// application zone's routine is replaced by the grow-zone function itself
+/// application zone's routine is replaced by the grow-zone function
 /// (the same Pascal function of one `Size`, which the ROM calls with every
 /// register saved), so a failed allocation goes straight to the reserve,
-/// without the `ResrvMem` that walks into the bug. Only when the zone's
-/// routine is still the ROM's (System 3.x's is left alone).
+/// without the `ResrvMem` that walks into the bug ([`plus_rom_spare`], which
+/// keeps the routine's other checks). Only when the zone's routine is still
+/// the ROM's (System 3.x's is left alone).
 #[cfg(all(target_arch = "m68k", not(target_os = "aux"), not(feature = "std")))]
 #[inline]
 unsafe fn avoid_plus_rom_make_space_bug(grow_zone: usize) {

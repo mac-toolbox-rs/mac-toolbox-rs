@@ -415,9 +415,13 @@ pub struct TextEditId(sys::TEHandle);
 
 impl TextEditId {
     /// Create a TextEditId from a raw handle.
+    ///
+    /// # Safety
+    /// The handle must be a TextEdit record from the Toolbox that stays
+    /// while the id is used: every method reads and changes it.
     #[inline]
     #[allow(dead_code)]
-    pub fn from_raw(handle: sys::TEHandle) -> Self {
+    pub unsafe fn from_raw(handle: sys::TEHandle) -> Self {
         crate::main_thread::assert_main("textedit::TextEditId::from_raw");
         Self(handle)
     }
@@ -1023,9 +1027,15 @@ impl TextEditId {
 pub struct TextEditHandle(sys::TEHandle);
 
 impl TextEditHandle {
-    /// Create a TextEditHandle from a raw pointer.
+    /// Create a TextEditHandle from a raw pointer: the handle owns the
+    /// record and disposes of it when dropped.
+    ///
+    /// # Safety
+    /// The handle must be a TextEdit record just made by the Toolbox
+    /// (`TENew`, `TEStyleNew`) that nothing else owns: every method reads
+    /// and changes it, and it is disposed of when the handle is dropped.
     #[inline]
-    pub fn new(handle: sys::TEHandle) -> Self {
+    pub unsafe fn new(handle: sys::TEHandle) -> Self {
         crate::main_thread::assert_main("textedit::TextEditHandle::new");
         Self(handle)
     }

@@ -137,8 +137,12 @@ pub struct BWWindowRef(sys::WindowRef);
 
 impl BWWindowRef {
     /// Create a BWWindowRef from a raw pointer.
+    ///
+    /// # Safety
+    /// The pointer must be an open window from the Toolbox that stays open
+    /// while the reference is used: every method reads through it.
     #[inline]
-    pub fn from_ptr(ptr: sys::WindowRef) -> Self {
+    pub unsafe fn from_ptr(ptr: sys::WindowRef) -> Self {
         crate::main_thread::assert_main("windows::BWWindowRef::from_ptr");
         BWWindowRef(ptr)
     }
@@ -566,8 +570,12 @@ impl WindowId {
     /// Create a WindowId from a raw pointer.
     ///
     /// This is used internally when returning window identifiers from events.
+    ///
+    /// # Safety
+    /// The pointer must be an open window from the Toolbox (or the desk
+    /// accessory's window an event names): every method reads through it.
     #[inline]
-    pub fn from_ptr(ptr: sys::WindowRef) -> Self {
+    pub unsafe fn from_ptr(ptr: sys::WindowRef) -> Self {
         crate::main_thread::assert_main("windows::WindowId::from_ptr");
         Self(ptr)
     }
@@ -1000,7 +1008,8 @@ pub fn front_window() -> Option<WindowId> {
     if ptr.is_null() {
         None
     } else {
-        Some(WindowId::from_ptr(ptr))
+        // Safety: `FrontWindow` gives an open window.
+        Some(unsafe { WindowId::from_ptr(ptr) })
     }
 }
 

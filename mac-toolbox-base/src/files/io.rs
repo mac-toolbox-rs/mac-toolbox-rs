@@ -367,12 +367,41 @@ pub struct Chosen {
 /// 512 by 342 screen of the compact Macs.
 const SF_WHERE: u32 = (50 << 16) | 82;
 
+/// The number of files Standard File may list: those of the volume it shows
+/// first (`SFSaveDisk`, $214, the negated volume reference number it used
+/// last; the default volume when that is 0 or gone). On HFS the root
+/// folder's count, as `PBGetVInfo` gives it; a folder may hold more.
+#[inline]
+fn standard_file_count() -> usize {
+    let mut pb = sys::ParamBlockRec::default();
+    let mut count = |vol: i16| unsafe {
+        pb.volumeParam.ioVRefNum = vol;
+        pb.volumeParam.ioVolIndex = 0;
+        if sys::PBGetVInfoSync(&mut pb) == 0 { Some(pb.volumeParam.ioVNmFls as usize) } else { None }
+    };
+    let last = unsafe { sys::LMGetSFSaveDisk() };
+    (if last != 0 { count(-last) } else { None }).or_else(|| count(0)).unwrap_or(64)
+}
+
+/// `None` (as for Cancel) when there is no room for the dialog (see
+/// `mem::has_room_for_standard_file`), or in the low-space state.
+#[inline]
+fn standard_file_room(save: bool) -> bool {
+    crate::mem::has_room_for_standard_file(save, standard_file_count())
+}
+
 /// The Standard File "Open" dialog (`SFGetFile`; Standard File is in
 /// every System, back to System 1): the files of the given types, every
-/// file with no type. `None` when the user cancels.
+/// file with no type. `None` when the user cancels, and when the heap has no
+/// room for the dialog (`mem::has_room_for_standard_file`: the Standard File
+/// package does not check its allocations, and with the heap full it ends
+/// in a system error) or in the low-space state (`mem::low_space`).
 #[inline]
 pub fn ask_open(types: &[[u8; 4]]) -> Option<Chosen> {
     crate::main_thread::assert_main("files::ask_open");
+    if !standard_file_room(false) {
+        return None;
+    }
     let mut list = [0u32; 4];
     let count = types.len().min(4);
     for (slot, code) in list.iter_mut().zip(types.iter()) {
@@ -394,12 +423,16 @@ pub fn ask_open(types: &[[u8; 4]]) -> Option<Chosen> {
 }
 
 /// The Standard File "Save" dialog (`SFPutFile`) with a prompt and a
-/// suggested name. `None` when the user cancels. The file is not created:
+/// suggested name. `None` when the user cancels, and as for [`ask_open`]
+/// when there is no room for the dialog. The file is not created:
 /// [`create`] it with the name and `vol` given back (`dupFNErr` when it
 /// exists and the user agreed to replace it).
 #[inline]
 pub fn ask_save(prompt: &pstr, name: &pstr) -> Option<Chosen> {
     crate::main_thread::assert_main("files::ask_save");
+    if !standard_file_room(true) {
+        return None;
+    }
     let mut reply = sys::SFReply::default();
     unsafe { sys::SFPutFile(SF_WHERE, prompt.as_ptr(), name.as_ptr(), core::ptr::null_mut(), &mut reply) };
     chosen(&reply)
