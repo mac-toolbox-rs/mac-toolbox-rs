@@ -106,20 +106,34 @@ impl<T: Clone> Shared<T> {
     pub fn get(&self) -> T { self.0.borrow().clone() }
 }
 
-/// Whether a task has ever been started: until then modal dialogs keep the
-/// Dialog Manager's own handling (no filter).
+/// A flag of the event loop's, on a Mac.
+#[cfg(any(target_arch = "m68k", target_arch = "powerpc"))]
 struct Flag(Cell<bool>);
-// SAFETY: the gui runs on the main thread only (`toolbox::assert_main` at
-// its entry points); with std the program's other threads have no way to it
-// (it is private to this module, used by `spawn` and the modal filter, both
-// main-thread code).
+// SAFETY: on a Mac the gui runs on the main thread only
+// (`toolbox::assert_main` at its entry points, `mac_toolbox_core`'s check);
+// with std the program's other threads have no way to these flags (private
+// to this module, used by `spawn`, the event loop and the modal filter, all
+// main-thread code). (On the development computer each test thread runs its
+// own program: the flags are thread-locals there.)
+#[cfg(any(target_arch = "m68k", target_arch = "powerpc"))]
 unsafe impl Sync for Flag {}
+#[cfg(any(target_arch = "m68k", target_arch = "powerpc"))]
 impl Flag {
     fn with<R>(&self, f: impl FnOnce(&Cell<bool>) -> R) -> R { f(&self.0) }
 }
+/// Whether a task has ever been started: until then the event loop leaves
+/// the runtime alone and modal dialogs keep the Dialog Manager's own
+/// handling (no filter).
+#[cfg(any(target_arch = "m68k", target_arch = "powerpc"))]
 static STARTED: Flag = Flag(Cell::new(false));
 /// A pass polled a task and `ui` has not run since.
+#[cfg(any(target_arch = "m68k", target_arch = "powerpc"))]
 static OWED: Flag = Flag(Cell::new(false));
+#[cfg(not(any(target_arch = "m68k", target_arch = "powerpc")))]
+std::thread_local! {
+    static STARTED: Cell<bool> = const { Cell::new(false) };
+    static OWED: Cell<bool> = const { Cell::new(false) };
+}
 
 pub(crate) fn started() -> bool { STARTED.with(|s| s.get()) }
 
