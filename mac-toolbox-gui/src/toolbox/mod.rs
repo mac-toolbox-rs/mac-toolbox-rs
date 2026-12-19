@@ -27,6 +27,11 @@ pub enum Event {
     #[cfg(feature = "std")]
     #[cfg_attr(not(any(target_arch = "m68k", target_arch = "powerpc")), allow(dead_code))]
     Pass,
+    /// With the feature `async`: a pass of the event loop polled a task, so
+    /// `ui` runs to show what it changed.
+    #[cfg(feature = "async")]
+    #[cfg_attr(not(any(target_arch = "m68k", target_arch = "powerpc")), allow(dead_code))]
+    Tasks,
     /// The window has been drawn again; what the program draws itself has to follow.
     Update,
     /// The user went to the menus: with the mouse in the menu bar or with a

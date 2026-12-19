@@ -31,6 +31,9 @@ macro_rules! numbers {
 numbers!(i16 u16 i32 u32);
 impl Key for Words { #[inline(always)] fn key(self) -> i32 { self.id() as i32 } }
 impl Shows for Words { #[inline(always)] fn show(self, it: Item) { toolbox::set_item_words(it, self) } }
+/// Text the program holds: compared by its stamp, so an unchanged one costs one comparison.
+impl<const N: usize> Key for &Str<N> { #[inline(always)] fn key(self) -> i32 { self.stamp() as i32 } }
+impl<const N: usize> Shows for &Str<N> { #[inline(always)] fn show(self, it: Item) { toolbox::set_item_text(it, self) } }
 
 // ---------------------------------------------------------------------------
 // A window and its `ui` function
@@ -73,7 +76,16 @@ pub trait App: Window {
     const EDIT_MENU: i16;
     fn new() -> Self;
     fn menus(&mut self, ui: &mut Menus<Self>);
+    /// Once, when the window is up and before the first event: start what
+    /// the program does from the beginning (with the feature `async`,
+    /// `cx.spawn(..)`). Nothing by default.
+    #[inline(always)]
+    fn start(&mut self, cx: &mut Start<'_>) { let _ = cx; }
 }
+
+/// What `App::start` may do: what `ui` may do besides showing things (`Shell`).
+pub struct Start<'a> { cx: &'a mut Cx }
+impl Shell for Start<'_> { fn cx(&mut self) -> &mut Cx { self.cx } }
 
 /// What a run of `ui` asked for: nothing (0), or some of these.
 const CLOSE: u8 = 1;
@@ -143,6 +155,13 @@ pub trait Shell {
     fn alert(&mut self, words: Words) { toolbox::alert(words) }
     fn confirm(&mut self, words: Words) -> bool { toolbox::confirm(words) }
     fn random(&mut self) -> i16 { toolbox::random() }
+    /// Start an async task (feature `async`): it runs on the event loop's
+    /// passes, and `ui` runs after each pass that polled it. Dropping the
+    /// [`Task`](crate::Task) ends it.
+    #[cfg(feature = "async")]
+    fn spawn<F: core::future::Future + 'static>(&mut self, future: F) -> crate::Task<F::Output> {
+        crate::tasks::spawn(future)
+    }
     /// Show a dialog and stay in it until its `ui` calls `close`.
     fn run_dialog<D: Window>(&mut self, dialog: &mut D) {
         if run_modal(dialog, true) { self.quit() }
@@ -309,6 +328,8 @@ fn open<V: Window>(window: &mut V, cx: &mut Cx) -> Open<V> {
 #[inline]
 fn deliver<V: Window>(window: &mut V, record: &mut Open<V>, cx: &mut Cx, hit: i16, key: u8, what: u8) {
     cx.wake = 0;
+    #[cfg(feature = "async")]
+    crate::tasks::ran_ui();
     window.ui(&mut Ui { dialog: record.dialog, hit, key, what, shown: &mut record.shown, handles: &mut record.handles, cx });
 }
 
@@ -324,6 +345,9 @@ fn handle<V: Window>(window: &mut V, record: &mut Open<V>, cx: &mut Cx, event: E
         Event::Tick => deliver(window, record, cx, 0, 0, TICKED),
         #[cfg(feature = "std")]
         Event::Pass => deliver(window, record, cx, 0, 0, 0),
+        // The tasks ran (polled in `next_event`): `ui` shows what they changed.
+        #[cfg(feature = "async")]
+        Event::Tasks => deliver(window, record, cx, 0, 0, 0),
         Event::Update => deliver(window, record, cx, 0, 0, UPDATING),
         other => return Some(other),
     }
@@ -394,6 +418,8 @@ pub fn run_one_dialog<D: Window>(dialog: &mut D) {
     #[cfg(not(any(target_arch = "m68k", target_arch = "powerpc")))]
     toolbox::load_script();
     run_modal(dialog, false);
+    #[cfg(feature = "async")]
+    crate::tasks::shutdown();
     toolbox::flush_events();
     #[cfg(not(any(target_arch = "m68k", target_arch = "powerpc")))]
     toolbox::finish();
@@ -410,6 +436,7 @@ pub fn run<A: App>() {
     let mut cx = Cx { state: 0, wake: 0, _main_only: core::marker::PhantomData };
     let mut menu_shown = A::MENU_SHOWN;
     let mut record = open(&mut app, &mut cx);
+    app.start(&mut Start { cx: &mut cx });
     while cx.state & QUIT == 0 {
         let event = toolbox::next_event(cx.wake);
         match handle(&mut app, &mut record, &mut cx, event) {
@@ -435,6 +462,12 @@ pub fn run<A: App>() {
             None => {}
         }
     }
+    // Quit: every task's future is dropped (timers come off the queue, open
+    // files are closed) and the calls still in flight are waited for, before
+    // the window's state (and the `Task`s in it) goes.
+    #[cfg(feature = "async")]
+    crate::tasks::shutdown();
+    drop(app);
     #[cfg(not(any(target_arch = "m68k", target_arch = "powerpc")))]
     toolbox::finish();
 }

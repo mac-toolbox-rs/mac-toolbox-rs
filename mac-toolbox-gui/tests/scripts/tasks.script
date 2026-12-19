@@ -1,0 +1,25 @@
+title Tasks
+after Left: = 3
+dimmed Start
+enabled Cancel
+wait 150
+after Left: = 2
+wait 400
+after Left: = 0
+after Done: = 3
+enabled Start
+dimmed Cancel
+click Start
+after Left: = 5
+wait 250
+after Left: = 3
+click Cancel
+after Left: = 3
+enabled Start
+wait 500
+after Left: = 3
+after Done: = 3
+click Start
+wait 120
+after Left: = 4
+menu File/Quit

@@ -40,6 +40,8 @@ struct Sim {
     file: Option<Vec<u8>>,
     quiet: bool,
     fresh_step: bool,
+    /// `wait N`: milliseconds of the tasks' clock still to pass.
+    wait_left: u32,
 }
 thread_local! { static SIM: RefCell<Sim> = RefCell::new(Sim::default()); }
 fn sim<R>(f: impl FnOnce(&mut Sim) -> R) -> R { SIM.with(|s| f(&mut s.borrow_mut())) }
@@ -270,6 +272,18 @@ pub fn read_file(_file: &Chosen, bytes: &mut [u8]) -> bool {
 /// The next thing the user does. Script lines that check the screen are done
 /// here, between events.
 pub fn next_event(sleep: i16) -> Event {
+    // With tasks: a pass first, as on a Mac; `wait N` moves the tasks' fake
+    // clock on a tick at a time, with a pass after each.
+    #[cfg(feature = "async")]
+    loop {
+        if crate::tasks::pass() {
+            sim(|s| s.fresh_step = true);
+            return Event::Tasks;
+        }
+        let step = sim(|s| { let step = s.wait_left.min(17); s.wait_left -= step; step });
+        if step == 0 { break }
+        mac_toolbox_async::runtime::__host_advance_ms(step);
+    }
     let event = script_event(sleep);
     sim(|s| s.fresh_step = true);
     event
@@ -312,6 +326,12 @@ fn script_event(sleep: i16) -> Event {
                 if sleep == 0 { s.check(false, "no timer is running".into()); continue }
                 s.ticks_left = rest.parse().unwrap_or(1);
                 s.ticks_done = 0;
+            }
+            "wait" => {
+                #[cfg(feature = "async")]
+                { s.wait_left = rest.parse().unwrap_or(0); return Event::Tasks }
+                #[cfg(not(feature = "async"))]
+                s.check(false, "`wait` is for programs with tasks (feature `async`)".into());
             }
             "random" => s.randoms.extend(rest.split_whitespace().filter_map(|n| n.parse::<i16>().ok())),
             "quiet" => s.quiet = rest == "on",

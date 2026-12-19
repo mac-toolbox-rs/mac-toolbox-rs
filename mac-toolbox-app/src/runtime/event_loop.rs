@@ -40,6 +40,10 @@ pub fn run_app<M: ManagerSet, A: Application<M>>(mut app: A, mut ctx: AppContext
         let sleep = mac_toolbox_core::main_thread::loop_sleep_ticks(1);
         #[cfg(not(feature = "std"))]
         let sleep = 1;
+        // With tasks: a pass (completions wake their tasks, woken tasks are
+        // polled), then no sleep if it polled one, else none past the next timer.
+        #[cfg(feature = "async")]
+        let sleep = if mac_toolbox_async::runtime::poll() { 0 } else { mac_toolbox_async::runtime::sleep_ticks(sleep) };
         wait_next_event(event_mask::EVERY_EVENT, &mut raw_event, sleep);
         #[cfg(feature = "std")]
         mac_toolbox_core::main_thread::take_wake();
@@ -75,6 +79,10 @@ pub fn run_app<M: ManagerSet, A: Application<M>>(mut app: A, mut ctx: AppContext
 
     // Give the application a chance to clean up (close connections, save state, etc.)
     app.exit(&mut ctx);
+
+    // The tasks: dropped, their timers taken out, their calls in flight waited for.
+    #[cfg(feature = "async")]
+    mac_toolbox_async::runtime::shutdown();
 
     // Shut down the managers that need it (Open Transport, if the application uses it)
     M::shutdown_all();

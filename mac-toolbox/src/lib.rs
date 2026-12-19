@@ -216,6 +216,16 @@ pub mod rsrc {
 }
 
 // ---------------------------------------------------------------------------
+// mac-toolbox-async
+// ---------------------------------------------------------------------------
+
+/// async/await over the Mac's own asynchronous calls (`mac-toolbox-async`).
+/// Feature `async`: `aio::spawn_local`, `aio::block_on`, `aio::time`,
+/// `aio::fs`, `aio::net`, `aio::serial`, `aio::io`, `aio::sync`.
+#[cfg(feature = "async")]
+pub use mac_toolbox_async as aio;
+
+// ---------------------------------------------------------------------------
 // mac-toolbox-gui
 // ---------------------------------------------------------------------------
 
@@ -250,6 +260,13 @@ macro_rules! __mac_toolbox_p_rsrc {
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __mac_toolbox_run_app {
+    ($app:ty, with_alloc) => {
+        #[cfg(any(target_arch = "m68k", target_arch = "powerpc"))]
+        #[$crate::__private::macros::__facade_mac_main(crate = $crate, with_alloc)]
+        fn main() { $crate::__private::gui::__rt::run::<$app>() }
+        #[cfg(not(any(target_arch = "m68k", target_arch = "powerpc")))]
+        pub fn main() { $crate::__private::gui::__rt::run::<$app>() }
+    };
     ($app:ty) => {
         #[cfg(any(target_arch = "m68k", target_arch = "powerpc"))]
         #[$crate::__private::macros::__facade_mac_main(crate = $crate)]
@@ -280,6 +297,9 @@ macro_rules! __mac_toolbox_run_dialog {
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __mac_toolbox_run_app {
+    ($app:ty, with_alloc) => {
+        pub fn main() { $crate::__private::gui::__rt::run::<$app>() }
+    };
     ($app:ty) => {
         pub fn main() { $crate::__private::gui::__rt::run::<$app>() }
     };

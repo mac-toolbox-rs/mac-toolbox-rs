@@ -146,6 +146,7 @@ build-gui-example-aux name features="": (_build "mac-toolbox-gui" name aux featu
 # (mac-toolbox-gui/tests/scripts.rs), and the macro crate's own tests
 test-gui:
     cargo test -p mac-toolbox-gui -p mac-toolbox-gui-macros
+    cargo test -p mac-toolbox-gui --features async --test scripts --test tasks
     cargo test -p mac-toolbox --features gui
 
 # The async layer's tests on this computer (executor, timers, wakers, with a

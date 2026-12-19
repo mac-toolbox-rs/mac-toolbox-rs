@@ -276,6 +276,13 @@ mod host {
     pub(crate) fn sleeps_in_wne() -> bool {
         true
     }
+    /// Moves the fake clock on by `ms`.
+    pub(crate) fn idle_wait_ms(ms: u32) {
+        NOW.fetch_add(ms, SeqCst);
+        if timer_take_fired() {
+            PENDING.set();
+        }
+    }
     /// Moves the fake clock on by the sleep (a tick is 50/3 ms).
     pub(crate) fn idle_wait(ticks: u32) {
         if ticks == 0 || PENDING.get() {

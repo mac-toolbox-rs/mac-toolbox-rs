@@ -20,7 +20,12 @@ app = ["dep:mac-toolbox-app"]
 gui = ["dep:mac-toolbox-gui", "dep:mac-toolbox-gui-macros"]
 # The program also uses Rust's standard library. Its entry point is then an
 # ordinary `fn main` (no attribute; `run_app!` and `run_dialog!` write one).
-std = ["mac-toolbox-core/std", "mac-toolbox-app?/std", "mac-toolbox-gui?/std"]
+std = ["mac-toolbox-core/std", "mac-toolbox-app?/std", "mac-toolbox-gui?/std", "mac-toolbox-async?/std"]
+# async/await over the Mac's own asynchronous calls: `mac_toolbox::aio`
+# (mac-toolbox-async: executors, timers, files, TCP, serial). With `gui`,
+# also `ui.spawn`, `Task`, `Shared` and `App::start`. Without std the program
+# needs an allocator (`#[mac_main(with_alloc)]`, `run_app!(App, with_alloc)`).
+async = ["dep:mac-toolbox-async", "mac-toolbox-async/alloc", "mac-toolbox-gui?/async", "mac-toolbox-app?/async"]
 # MacRoman <-> UTF-8 (`encoding`, `Display`, `chars()`).
 utf8 = ["mac-toolbox-core/utf8"]
 # Reserved, as in mac-toolbox-core: no effect yet. The global allocator of a
@@ -39,6 +44,8 @@ mac-toolbox-gui-macros = { path = "../mac-toolbox-gui-macros", optional = true }
 # Built for the development computer, mac-toolbox-gui calls a pretend Toolbox,
 # so a gui program builds and runs its tests there.
 mac-toolbox-gui = { path = "../mac-toolbox-gui", optional = true }
+# Also built for the development computer (a fake clock), as mac-toolbox-gui is.
+mac-toolbox-async = { path = "../mac-toolbox-async", optional = true }
 
 # The Toolbox itself is only there on a Mac (mac-toolbox-sys does not build
 # for the development computer).

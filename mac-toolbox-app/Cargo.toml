@@ -19,13 +19,20 @@ panic_alert = ["mac-toolbox-core/panic_alert"]
 # The program also uses Rust's standard library: an ordinary `fn main` (no
 # attribute), built with -Zbuild-std. The event loop then lets std's threads
 # run while it waits for events and redraws the console window.
-std = ["mac-toolbox-core/std"]
+std = ["mac-toolbox-core/std", "mac-toolbox-async?/std"]
+# Async tasks (mac-toolbox-async): the event loop runs a pass of the
+# runtime before each WaitNextEvent and sleeps no longer than the next
+# timer, so `mac_toolbox_async::spawn_local` tasks started in `init`,
+# `update` or `idle` run between events. Quitting drops them and waits for
+# their calls in flight. Without std the program needs an allocator.
+async = ["dep:mac-toolbox-async", "mac-toolbox-async/alloc"]
 
 [dependencies]
 mac-toolbox-core = { path = "../mac-toolbox-core" }
 mac-toolbox-sys = { path = "../mac-toolbox-sys" }
 mac-toolbox-rsrc = { path = "../mac-toolbox-rsrc" }
 mac-toolbox-macros = { path = "../mac-toolbox-macros" }
+mac-toolbox-async = { path = "../mac-toolbox-async", optional = true }
 
 [[example]]
 name = "toolbox_demo"

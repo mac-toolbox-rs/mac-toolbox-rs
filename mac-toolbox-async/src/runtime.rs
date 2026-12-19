@@ -121,3 +121,11 @@ pub fn stats() -> Stats {
         wakes_process: false,
     }
 }
+
+/// The development computer's fake clock: moves it on by `ms` (for the
+/// scripts of mac-toolbox-gui's pretend Toolbox and other host tests).
+#[cfg(not(any(target_arch = "m68k", target_arch = "powerpc")))]
+#[doc(hidden)]
+pub fn __host_advance_ms(ms: u32) {
+    platform::idle_wait_ms(ms)
+}

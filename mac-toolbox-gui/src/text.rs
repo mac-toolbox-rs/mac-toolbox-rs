@@ -102,6 +102,7 @@ impl<const N: usize> PartialEq for Str<N> {
 }
 
 /// Text kept in a `STR ` resource: its ID. `p_rsrc!("text")` makes these.
+/// The default is [`Words::EMPTY`] (no text).
 #[cfg(any(target_arch = "m68k", target_arch = "powerpc"))]
 #[derive(Clone, Copy, PartialEq)]
 pub struct Words(i16);
@@ -125,4 +126,8 @@ impl Words {
     pub const EMPTY: Words = Words { id: 0, text: "" };
     pub const fn new(id: i16, text: &'static str) -> Words { Words { id, text } }
     pub const fn id(self) -> i16 { self.id }
+}
+
+impl Default for Words {
+    fn default() -> Self { Words::EMPTY }
 }

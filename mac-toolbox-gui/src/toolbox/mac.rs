@@ -292,6 +292,10 @@ pub fn modal_hit() -> i16 {
     let filter = mac_toolbox_core::main_thread::modal_filter(true);
     #[cfg(not(all(feature = "std", not(target_os = "aux"))))]
     let filter = null_mut();
+    // With tasks: they keep running, and a pass that polled one ends with
+    // item 0, so the dialog's `ui` shows what they changed.
+    #[cfg(feature = "async")]
+    let filter = { let f = crate::tasks::modal::filter(true); if f.is_null() { filter } else { f } };
     unsafe { sys::ModalDialog(filter, item.as_mut_ptr()); item.assume_init() }
 }
 
@@ -365,6 +369,9 @@ fn stock_alert(words: Words, id: i16) -> i16 {
         let filter = mac_toolbox_core::main_thread::modal_filter(false);
         #[cfg(not(all(feature = "std", not(target_os = "aux"))))]
         let filter = null_mut();
+        // With tasks: they keep running while the alert is up.
+        #[cfg(feature = "async")]
+        let filter = { let f = crate::tasks::modal::filter(false); if f.is_null() { filter } else { f } };
         item = if id == ALERT_ID { sys::NoteAlert(id, filter) } else { sys::CautionAlert(id, filter) };
     });
     item
@@ -523,12 +530,22 @@ pub fn next_event(sleep: i16) -> Event {
             // With std: std's threads run while this one waits.
             #[cfg(feature = "std")]
             mac_toolbox_core::events::yield_to_threads();
+            // With tasks: one pass (completions wake their tasks, woken tasks
+            // are polled). If it polled a task, `ui` runs after this event,
+            // or after the null event if nothing else comes: the events are
+            // still taken first, so a busy task cannot starve the window.
+            #[cfg(feature = "async")]
+            let tasks_ran = crate::tasks::pass();
             if has_wait_next_event() {
                 // Up to a quarter of a second for other programs, less if the timer is sooner.
                 let rest = if sleep != 0 { (wake.wrapping_sub(sys::TickCount()) as i32).clamp(0, 15) } else { 15 };
                 // With std: a tick while threads are running, none after a `wake`.
                 #[cfg(feature = "std")]
                 let rest = mac_toolbox_core::main_thread::loop_sleep_ticks(rest as u32) as i32;
+                // With tasks: no sleep after a pass that polled (the tasks
+                // may be ready again), else no later than the next timer.
+                #[cfg(feature = "async")]
+                let rest = if tasks_ran { 0 } else { mac_toolbox_async::runtime::sleep_ticks(rest as u32) as i32 };
                 sys::WaitNextEvent(-1, event, rest, null_mut());
             } else {
                 sys::SystemTask();
@@ -587,6 +604,8 @@ pub fn next_event(sleep: i16) -> Event {
             // A key no text field took.
             if what == KEY_DOWN || what == AUTO_KEY { return Event::Key(character) }
             if sleep != 0 && (sys::TickCount().wrapping_sub(wake) as i32) >= 0 { return Event::Tick }
+            #[cfg(feature = "async")]
+            if tasks_ran { return Event::Tasks }
             // With std: a pass of the loop with nothing to do runs `ui`,
             // which reads what the program's threads sent: each pass while
             // any is running or after a `wake`, a quarter of a second apart
