@@ -59,3 +59,7 @@ name = "aio_exit"
 
 [[example]]
 name = "aio_tiny"
+
+[[example]]
+name = "async_many"
+required-features = ["alloc"]
