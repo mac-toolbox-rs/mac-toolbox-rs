@@ -76,3 +76,22 @@ required-features = ["std"]
 [[example]]
 name = "pin_lend"
 required-features = ["std"]
+
+[[example]]
+name = "async_plus"
+path = "examples/async_plus/main.rs"
+required-features = ["gui", "async"]
+
+[[example]]
+name = "async_fetch"
+path = "examples/async_fetch/main.rs"
+required-features = ["gui", "async"]
+
+[[example]]
+name = "fetch_threads"
+required-features = ["std", "gui"]
+
+[[example]]
+name = "plus_blocking"
+path = "examples/plus_blocking/main.rs"
+required-features = ["gui"]
