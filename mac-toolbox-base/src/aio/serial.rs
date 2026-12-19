@@ -145,18 +145,25 @@ impl Serial {
         r
     }
 
-    /// Ends a read in flight (`KillIO` on the input driver).
+    /// Ends a read in flight (`KillIO` on the input driver). A read that has
+    /// already got its byte is kept: the next read returns it.
     fn kill_read(&mut self) {
-        if self.rx.as_ref().is_some_and(|op| op.in_flight()) {
+        let Some(op) = &mut self.rx else { return };
+        if op.check_done() == Some(0) {
+            return;
+        }
+        if op.in_flight() {
             // SAFETY: main thread; our open input driver. Its pending request
             // completes (abortErr) through our completion routine.
             unsafe { sys::KillIO(self.port.ref_nums().0) };
-            // Done now, or an orphan the reactor frees after its completion.
-            if let Some(op) = &mut self.rx {
-                let _ = op.check_done();
+            // The byte may have come just before the kill.
+            if op.check_done() == Some(0) {
+                return;
             }
-            self.rx = None;
         }
+        // Done now (aborted), or an orphan the reactor frees after its
+        // completion.
+        self.rx = None;
     }
 
     pub fn poll_write(&mut self, cx: &mut Context<'_>, data: &[u8]) -> Poll<Result<usize>> {
@@ -205,7 +212,18 @@ impl Serial {
 
     /// Writes some of `data`: the count.
     pub async fn write(&mut self, data: &[u8]) -> Result<usize> {
-        poll_fn(|cx| self.poll_write(cx, data)).await
+        // Dropped while its write is in flight: that write is never taken
+        // for a later one of the same length from the same buffer.
+        struct Abandon<'a>(&'a mut Serial);
+        impl Drop for Abandon<'_> {
+            fn drop(&mut self) {
+                if let Some((_, _, a)) = &mut self.0.tx {
+                    *a = usize::MAX;
+                }
+            }
+        }
+        let g = Abandon(self);
+        poll_fn(|cx| g.0.poll_write(cx, data)).await
     }
 
     /// Writes all of `data`.

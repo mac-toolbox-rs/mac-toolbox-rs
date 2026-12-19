@@ -216,7 +216,18 @@ impl TcpStream {
 
     /// Sends some of `data`: the count.
     pub async fn write(&mut self, data: &[u8]) -> Result<usize> {
-        core::future::poll_fn(|cx| self.poll_write(cx, data)).await
+        // Dropped while its send is in flight: that send is never taken for
+        // a later write of the same length from the same buffer.
+        struct Abandon<'a>(&'a mut TcpStream);
+        impl Drop for Abandon<'_> {
+            fn drop(&mut self) {
+                if let Inner::Tcp(s) = &mut self.0.inner {
+                    s.abandon_write();
+                }
+            }
+        }
+        let g = Abandon(self);
+        core::future::poll_fn(|cx| g.0.poll_write(cx, data)).await
     }
 
     /// Sends all of `data`.

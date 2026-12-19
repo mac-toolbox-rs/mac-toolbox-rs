@@ -327,6 +327,10 @@ impl OpBox {
     pub(crate) fn new(kind: Kind, buf_len: usize) -> Result<OpBox> {
         crate::main_thread::assert_main("aio operation");
         super::init();
+        if super::shut_down() {
+            // After the exit's drain nothing would wait for a new call.
+            return Err(Error::new(super::io::ErrorKind::Other));
+        }
         let from_pool = REACTOR.with(|r| {
             if r.pooled > 0 {
                 r.pooled -= 1;
@@ -648,7 +652,9 @@ impl Drop for OpBox {
         let h = self.head();
         // SAFETY: main thread (OpBox is not Send). In flight and not done:
         // the block becomes an orphan on the list, freed by `turn` after its
-        // routine has run. Otherwise nothing refers to it: freed now.
+        // routine has run. Otherwise nothing refers to it: freed now, or
+        // reused for the background close of a file its finished open
+        // opened (the open's future was dropped before it took the refNum).
         unsafe {
             if (*h).state == IN_FLIGHT {
                 if !(*h).done.get() {
@@ -658,6 +664,14 @@ impl Drop for OpBox {
                     return;
                 }
                 finish(h);
+            }
+            if (*h).state == FINISHED && (*h).after == After::CloseRefNum as u8 {
+                (*h).orphan = true;
+                (*h).waker = None;
+                if reissue_close(h) {
+                    REACTOR.with(|r| r.stats.orphaned = r.stats.orphaned.wrapping_add(1));
+                    return;
+                }
             }
             free_block(h);
         }

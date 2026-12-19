@@ -24,6 +24,8 @@ use crate::waker::{self, Slot};
 
 /// Set while tasks are polled (the pass is not re-entrant).
 static IN_POLL: Flag = Flag::new();
+/// A turn ran inside a pass (see `turn`).
+static NESTED_TURN: Flag = Flag::new();
 
 pub(crate) static PASSES: AtomicU32 = AtomicU32::new(0);
 pub(crate) static POLLS: AtomicU32 = AtomicU32::new(0);
@@ -59,6 +61,12 @@ pub(crate) fn turn() {
     // asynchronous).
     platform::turn_io();
     timer::turn();
+    if IN_POLL.get() {
+        // A nested pass (block_on in a task, a modal filter): the tasks it
+        // made ready but cannot poll are for the outer pass's loop, which
+        // must not sleep past them (`Polling`'s drop says so).
+        NESTED_TURN.set();
+    }
 }
 
 /// Polls one task with a fresh cooperative budget. Gives true when done.
@@ -87,6 +95,9 @@ impl Polling {
 impl Drop for Polling {
     fn drop(&mut self) {
         IN_POLL.clear();
+        if NESTED_TURN.take() {
+            platform::pending().set();
+        }
     }
 }
 

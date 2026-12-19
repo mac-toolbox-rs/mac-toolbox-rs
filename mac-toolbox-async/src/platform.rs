@@ -15,6 +15,17 @@ mod mac {
         aio::init();
     }
 
+    /// `init` when on the main thread. With std the clock needs no `init`,
+    /// so a std thread may read it.
+    #[inline]
+    pub(crate) fn init_for_clock() {
+        #[cfg(feature = "std")]
+        if !mac_toolbox_base::main_thread::is_current() {
+            return;
+        }
+        aio::init();
+    }
+
     #[inline]
     pub(crate) fn pending() -> &'static Flag {
         &aio::irq::PENDING
@@ -218,6 +229,7 @@ mod host {
     pub(crate) static USE_TIMER: AtomicBool = AtomicBool::new(true);
 
     pub(crate) fn init() {}
+    pub(crate) fn init_for_clock() {}
     pub(crate) fn pending() -> &'static Flag {
         &PENDING
     }

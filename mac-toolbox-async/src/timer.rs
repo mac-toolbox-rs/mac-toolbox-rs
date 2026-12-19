@@ -48,8 +48,10 @@ impl Node {
     pub(crate) fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
         // SAFETY: the node is pinned (it never moves) and is unlinked in its
         // `Drop` before its memory goes, so the list's pointer to it is valid
-        // while it is linked. Fields are written through the list only inside
-        // `TIMERS.with`, on the main thread, as here.
+        // while it is linked. Everything runs on the main thread, and the
+        // list's code (`turn`, `unlink`) never runs while this function
+        // holds `node`: it touches the waker only inside `TIMERS.with`, which
+        // is not active here, and the link fields only inside it, as below.
         let node = unsafe { self.get_unchecked_mut() };
         let p = node as *mut Node;
         let now = platform::now_ms();
@@ -59,13 +61,16 @@ impl Node {
             }
             return Poll::Ready(());
         }
+        // The task's waker is cloned, and the old one dropped, outside the
+        // queue's borrow: a foreign waker may run code that uses the queue.
+        let old = match &node.waker {
+            Some(w) if w.will_wake(cx.waker()) => None,
+            _ => node.waker.replace(cx.waker().clone()),
+        };
+        drop(old);
         TIMERS.with(|t| {
             // SAFETY: as above; main thread.
             unsafe {
-                match &(*p).waker {
-                    Some(w) if w.will_wake(cx.waker()) => {}
-                    _ => (*p).waker = Some(cx.waker().clone()),
-                }
                 if !(*p).linked {
                     // Insert sorted (after equal deadlines: first come, first fired).
                     let mut link: *mut *mut Node = &mut t.head;
@@ -101,7 +106,7 @@ struct Timers {
 static TIMERS: MainCell<Timers> = MainCell::new(Timers { head: null_mut(), count: 0, armed: None });
 
 fn unlink(p: *mut Node) {
-    TIMERS.with(|t| {
+    let old = TIMERS.with(|t| {
         // SAFETY: main thread; the list holds live pinned nodes.
         unsafe {
             let mut link: *mut *mut Node = &mut t.head;
@@ -110,14 +115,16 @@ fn unlink(p: *mut Node) {
                     *link = (*p).next;
                     (*p).next = null_mut();
                     (*p).linked = false;
-                    (*p).waker = None;
                     t.count -= 1;
-                    return;
+                    return (*p).waker.take();
                 }
                 link = &mut (**link).next;
             }
+            None
         }
-    })
+    });
+    // Dropped outside the queue's borrow (a foreign waker's drop may use it).
+    drop(old);
 }
 
 /// Wakes the sleeps whose deadline has passed, then primes the Time

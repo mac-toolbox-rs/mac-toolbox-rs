@@ -21,6 +21,9 @@ where
     R: Send + 'static,
     F: FnOnce() -> R + Send + 'static,
 {
+    // The layer starts here, on the main thread, before `f` can run on
+    // another one.
+    crate::platform::init();
     let slot: Arc<Mutex<Slot<R>>> = Arc::new(Mutex::new(Slot { result: None, waker: None }));
     let theirs = slot.clone();
     let job: Arc<Mutex<Option<F>>> = Arc::new(Mutex::new(Some(f)));

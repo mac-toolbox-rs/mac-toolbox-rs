@@ -102,9 +102,13 @@ impl<T> Receiver<T> {
 
 impl<T> Drop for Receiver<T> {
     fn drop(&mut self) {
-        let mut c = self.chan.borrow_mut();
-        c.receiver = false;
-        c.queue.clear();
+        let queued = {
+            let mut c = self.chan.borrow_mut();
+            c.receiver = false;
+            core::mem::take(&mut c.queue)
+        };
+        // Dropped after the borrow: a message may hold a Sender of this channel.
+        drop(queued);
     }
 }
 

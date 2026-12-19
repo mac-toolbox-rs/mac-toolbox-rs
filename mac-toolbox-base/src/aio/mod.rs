@@ -96,6 +96,11 @@ pub fn init() {
     ensure_exit_hook();
 }
 
+/// [`shutdown`] has run: no new call is started.
+pub(crate) fn shut_down() -> bool {
+    STATE.load(Relaxed) == 2
+}
+
 pub(crate) fn ensure_exit_hook() {
     if HOOKED.load(Relaxed) == 0 {
         HOOKED.store(1, Relaxed);

@@ -34,7 +34,7 @@ pub struct Instant(u32);
 
 impl Instant {
     pub fn now() -> Instant {
-        platform::init();
+        platform::init_for_clock();
         Instant(platform::now_ms())
     }
 

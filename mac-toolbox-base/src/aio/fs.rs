@@ -465,13 +465,28 @@ impl AsMacPath for &[u8] {
 
 /// The call of a `File` in progress: kept by the file, so a future dropped
 /// in the middle leaves it here, and the next call waits for it first.
+/// Dropped with its future: a call that future left in flight is never
+/// taken for a later call with the same position, length and buffer (whose
+/// bytes may differ). Without the future (`AsyncRead`/`AsyncWrite`), the
+/// caller re-polls with the same bytes, as the traits' users do.
+struct Abandon<'a>(&'a mut File);
+
+impl Drop for Abandon<'_> {
+    fn drop(&mut self) {
+        if let Some(cur) = &mut self.0.cur {
+            cur.addr = usize::MAX;
+        }
+    }
+}
+
 struct Cur {
     op: OpBox,
     write: bool,
     pos: u32,
     len: usize,
     /// The caller's buffer: a new call with the same position and length
-    /// but another buffer is another call.
+    /// but another buffer is another call. `usize::MAX` once the call's
+    /// future has been dropped (matches no buffer).
     addr: usize,
 }
 
@@ -485,21 +500,29 @@ struct Cur {
 /// gone on systems before 7. Sixteen at most are tracked.
 static OPEN_FILES: MainCell<[i16; 16]> = MainCell::new([0; 16]);
 
-fn track(ref_num: i16) {
+/// Notes an open file for [`close_open_files`]: false when the table is full
+/// (the file is then not closed at exit by the layer).
+fn track(ref_num: i16) -> bool {
     super::HOOKS.with(|h| h.fs_shutdown = Some(close_open_files));
-    OPEN_FILES.with(|o| {
-        if let Some(slot) = o.iter_mut().find(|r| **r == 0) {
+    OPEN_FILES.with(|o| match o.iter_mut().find(|r| **r == 0) {
+        Some(slot) => {
             *slot = ref_num;
+            true
         }
-    });
+        None => false,
+    })
 }
 
-fn untrack(ref_num: i16) {
-    OPEN_FILES.with(|o| {
-        if let Some(slot) = o.iter_mut().find(|r| **r == ref_num) {
+/// Takes the file off the table: false when it is not there (closed at
+/// exit by [`close_open_files`]).
+fn untrack(ref_num: i16) -> bool {
+    OPEN_FILES.with(|o| match o.iter_mut().find(|r| **r == ref_num) {
+        Some(slot) => {
             *slot = 0;
+            true
         }
-    });
+        None => false,
+    })
 }
 
 /// At exit, after the calls in flight have ended: closes the files still
@@ -517,6 +540,8 @@ fn close_open_files() {
 
 pub struct File {
     ref_num: i16,
+    /// On the table of open files (see [`track`]).
+    tracked: bool,
     /// The position of the sequential calls (`AsyncRead`/`AsyncWrite`, `read`, `write`).
     pos: u32,
     cur: Option<Cur>,
@@ -534,11 +559,16 @@ impl File {
         unsafe { (*op.io()).ioParam.ioPermssn = perm };
         // Dropped before the open completes: the reactor closes what it opened.
         op.set_after(After::CloseRefNum);
-        Error::check(call(&mut op, sys::PBOpenAsync).await)?;
+        let r = call(&mut op, sys::PBOpenAsync).await;
+        if r != 0 {
+            return Err(Error::from_os(r as i32));
+        }
         // SAFETY: the call has ended.
         let ref_num = unsafe { (*op.io()).ioParam.ioRefNum };
-        track(ref_num);
-        Ok(File { ref_num, pos: 0, cur: None, _not_send: core::marker::PhantomData })
+        // The File owns the refNum from here (no await in between).
+        op.set_after(After::Free);
+        let tracked = track(ref_num);
+        Ok(File { ref_num, tracked, pos: 0, cur: None, _not_send: core::marker::PhantomData })
     }
 
     /// Opens the data fork for reading and writing (as the file allows:
@@ -645,13 +675,15 @@ impl File {
     /// Reads up to `buf.len()` bytes (32 KB at most per call) from `pos`:
     /// fewer at the end of the file, 0 there.
     pub async fn read_at(&mut self, pos: u32, buf: &mut [u8]) -> Result<usize> {
-        poll_fn(|cx| self.poll_transfer(cx, false, pos, &[], buf)).await
+        let g = Abandon(self);
+        poll_fn(|cx| g.0.poll_transfer(cx, false, pos, &[], buf)).await
     }
 
     /// Writes up to `data.len()` bytes (32 KB at most per call) at `pos`;
     /// gives how many.
     pub async fn write_at(&mut self, pos: u32, data: &[u8]) -> Result<usize> {
-        poll_fn(|cx| self.poll_transfer(cx, true, pos, data, &mut [])).await
+        let g = Abandon(self);
+        poll_fn(|cx| g.0.poll_transfer(cx, true, pos, data, &mut [])).await
     }
 
     /// Writes all of `data` at `pos`.
@@ -803,9 +835,13 @@ impl File {
     pub async fn close(mut self) -> Result<()> {
         poll_fn(|cx| self.poll_flush(cx)).await?;
         let mut op = OpBox::new(Kind::File, 0)?;
+        if self.tracked && !untrack(self.ref_num) {
+            // Closed by the layer's exit already.
+            self.ref_num = 0;
+            return Ok(());
+        }
         // SAFETY: the operation's own block.
         unsafe { (*op.io()).ioParam.ioRefNum = self.ref_num };
-        untrack(self.ref_num);
         self.ref_num = 0;
         Error::check(call(&mut op, sys::PBCloseAsync).await)
     }
@@ -818,7 +854,13 @@ impl Drop for File {
         if self.ref_num == 0 {
             return;
         }
-        untrack(self.ref_num);
+        if self.tracked && !untrack(self.ref_num) {
+            // Closed by the layer's exit already (the refNum may now be
+            // another file's).
+            return;
+        }
+        // After the layer's exit no call is started (`OpBox::new` fails):
+        // the close is synchronous then.
         match OpBox::new(Kind::File, 0) {
             Ok(mut op) => {
                 // SAFETY: the operation's own block; dropped at once while in

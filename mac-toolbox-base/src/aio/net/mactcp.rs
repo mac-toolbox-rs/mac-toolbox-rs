@@ -313,6 +313,15 @@ impl Stream {
         self.rx.as_ref().is_some_and(|op| op.in_flight())
     }
 
+    /// The send in flight (not a close) matches no later write.
+    pub(crate) fn abandon_write(&mut self) {
+        if let Some((_, l, a)) = &mut self.tx {
+            if *l != 0 {
+                *a = usize::MAX;
+            }
+        }
+    }
+
     pub(crate) fn poll_write(&mut self, cx: &mut Context<'_>, data: &[u8]) -> Poll<Result<usize>> {
         let len = data.len().min(TX_CHUNK);
         if len == 0 {
@@ -369,6 +378,10 @@ impl Stream {
     }
 
     pub(crate) fn poll_flush(&mut self, cx: &mut Context<'_>) -> Poll<Result<()>> {
+        if matches!(self.tx, Some((_, 0, _))) {
+            // A close in flight: `poll_close` takes its result.
+            return self.poll_close(cx);
+        }
         if let Some((op, _, _)) = &mut self.tx {
             let r = match op.poll_done(cx) {
                 Poll::Pending => return Poll::Pending,
@@ -385,10 +398,15 @@ impl Stream {
         if self.closed {
             return Poll::Ready(Ok(()));
         }
-        match self.poll_flush(cx) {
-            Poll::Pending => return Poll::Pending,
-            Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
-            Poll::Ready(Ok(())) => {}
+        // A close already in flight (length 0 marks it) is waited for below;
+        // only a send is flushed first.
+        let closing = matches!(self.tx, Some((_, 0, _)));
+        if !closing {
+            match self.poll_flush(cx) {
+                Poll::Pending => return Poll::Pending,
+                Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+                Poll::Ready(Ok(())) => {}
+            }
         }
         if self.tx.is_none() {
             let mut op = match OpBox::new(Kind::Device, 0) {

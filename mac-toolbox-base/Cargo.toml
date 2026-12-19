@@ -13,8 +13,9 @@ default = []
 # Enable UTF-8 interop (MacRoman conversion, Display trait, chars() iterator)
 # Disable to reduce binary size when working purely in MacRoman
 utf8 = []
-# Reserved, no effect yet (as in mac-toolbox-core): nothing here uses the
-# `alloc` crate.
+# Uses the `alloc` crate: with `aio`, `Box<[u8]>` and `Vec<u8>` become owned
+# buffers (`aio::io::IoBuf`/`IoBufMut`) for `read_owned`/`write_owned`.
+# Needs a global allocator in the program.
 alloc = []
 # For the standard library's own build: `core` and `alloc` are then the in-tree
 # shims (as in dlmalloc and hashbrown), and mac-toolbox-sys is built the same
