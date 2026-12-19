@@ -22,4 +22,14 @@ after Done: = 3
 click Start
 wait 120
 after Left: = 4
+wait 1000
+after Left: = 0
+after Runs: = 22
+click Quiet
+after Runs: = 23
+dimmed Quiet
+wait 400
+after Runs: = 25
+after Left: = 0
+enabled Quiet
 menu File/Quit

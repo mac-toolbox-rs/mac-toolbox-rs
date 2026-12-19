@@ -122,9 +122,11 @@ impl<F: Future> Joinable<F::Output> for Task<F> {
 struct Local {
     by_slot: Vec<Option<Rc<dyn Erased>>>,
     count: usize,
+    /// Tasks that have ended and been taken off the table (wrapping).
+    ended: u32,
 }
 
-static LOCAL: MainCell<Local> = MainCell::new(Local { by_slot: Vec::new(), count: 0 });
+static LOCAL: MainCell<Local> = MainCell::new(Local { by_slot: Vec::new(), count: 0, ended: 0 });
 
 fn task_at(id: usize) -> Option<Rc<dyn Erased>> {
     LOCAL.with(|l| l.by_slot.get(id).cloned().flatten())
@@ -293,6 +295,7 @@ fn tidy(ended: &[usize]) {
             if t.idle() {
                 gone.push(l.by_slot[id].take().unwrap());
                 l.count -= 1;
+                l.ended = l.ended.wrapping_add(1);
             } else {
                 later.push(t.header().slot);
             }
@@ -324,6 +327,13 @@ fn tidy(ended: &[usize]) {
 /// Tasks not yet ended.
 pub fn tasks() -> usize {
     LOCAL.with(|l| l.count)
+}
+
+/// How many tasks have ended (run to their end, or aborted) and been taken
+/// off the table so far, wrapping: a loop that compares it before and after
+/// a pass knows a task ended in it (mac-toolbox-gui runs `ui` then).
+pub fn tasks_ended() -> u32 {
+    LOCAL.with(|l| l.ended)
 }
 
 /// Drops every task (at the program's end).

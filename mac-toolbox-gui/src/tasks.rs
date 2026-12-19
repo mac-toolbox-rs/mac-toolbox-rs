@@ -80,14 +80,12 @@ impl<T> Drop for Task<T> {
 }
 
 /// Starts `future` as a task of the window's event loop. Its end runs `ui`
-/// (it may show the result).
+/// (it may show the result): `pass` sees the executor's count of ended
+/// tasks move (no wrapper future per task: that cost 100 to 800 bytes of
+/// 68k code per spawned future type).
 pub(crate) fn spawn<F: Future + 'static>(future: F) -> Task<F::Output> {
     STARTED.with(|s| s.set(true));
-    Task { handle: Some(spawn_local(async move {
-        let out = future.await;
-        changed();
-        out
-    })) }
+    Task { handle: Some(spawn_local(future)) }
 }
 
 /// A value a window shows and its tasks change: `Rc<RefCell<T>>` under
@@ -187,7 +185,11 @@ pub(crate) fn pass() -> (bool, bool) {
     if !started() {
         return (false, false);
     }
+    let ended = mac_toolbox_async::tasks_ended();
     let polled = mac_toolbox_async::runtime::poll();
+    if mac_toolbox_async::tasks_ended() != ended {
+        changed();
+    }
     (polled, OWED.with(|o| o.get()))
 }
 /// `ui` starts: it shows what the tasks changed; what it changes itself
@@ -231,9 +233,8 @@ pub(crate) mod modal {
         if what == 0 || (what == 6 && message as usize != dialog as usize) {
             #[cfg(feature = "std")]
             mac_toolbox_core::events::yield_to_threads();
-            let _ = mac_toolbox_async::runtime::poll();
-            // `ui` is owed a run: a task changed what it shows.
-            let ran = super::OWED.with(|o| o.get());
+            // `ui` is owed a run: a task changed what it shows, or ended.
+            let ran = super::pass().1;
             #[cfg(feature = "std")]
             let ran = mac_toolbox_core::main_thread::take_wake() || ran;
             if ran && ITEM0.load(Relaxed) {

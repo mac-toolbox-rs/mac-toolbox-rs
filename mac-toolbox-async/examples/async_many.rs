@@ -339,14 +339,29 @@ fn run(r: &mut Report) {
             // while the main thread computed is there at once.
             let mut at_once = Vec::new();
             let mut backs = Vec::new();
+            let st_r = runtime::stats();
             let t1 = now();
+            // Each read timed apart, with the passes and idle waits between
+            // (where a slow first read spent its time).
+            let mut each = Vec::new();
             for s in streams.iter_mut() {
                 let mut back = vec![0u8; 4096];
+                let tr = now();
                 let n = s.read(&mut back).await?;
+                each.push(now().wrapping_sub(tr));
                 at_once.push(n);
                 backs.push(back);
             }
             let first_reads = now().wrapping_sub(t1);
+            let st_r1 = runtime::stats();
+            let trace = alloc::format!(
+                "first reads took {:?} ms: {} passes, {} idle waits, {} polls; longest oversleep so far {}t",
+                each,
+                st_r1.passes - st_r.passes,
+                st_r1.waits - st_r.waits,
+                st_r1.polls - st_r.polls,
+                st_r1.max_oversleep
+            );
             for ((s, back), n) in streams.iter_mut().zip(backs.iter_mut()).zip(at_once.iter()) {
                 if *n < 4096 {
                     read_exactly(s, &mut back[*n..]).await?;
@@ -359,13 +374,13 @@ fn run(r: &mut Report) {
                 Some(r) => r?,
                 None => write.await?,
             }
-            (computed, x, at_once, first_reads, in_flight, during)
+            (computed, x, at_once, first_reads, in_flight, during, trace)
         };
         f.close().await?;
         Ok::<_, io::Error>(got)
     });
     match progress {
-        Ok((computed, x, at_once, first_reads, in_flight, during)) => {
+        Ok((computed, x, at_once, first_reads, in_flight, during, trace)) => {
             // Every stream had echo waiting when the computing ended (how
             // much depends on TCP's pace on the host side), and the 8 reads
             // took no longer than a couple of ticks (nothing waited for).
@@ -375,6 +390,7 @@ fn run(r: &mut Report) {
             r.check(down || all, "progress-while-computing", format_args!(
                 "{} ms of computing (x {}): the first read of each stream after it {:?} in {} ms ({} of {} bytes; all 4096 on {} of {}); file write in flight {} at the start, completion routines during it {}",
                 computed, x & 1, at_once, first_reads, total, 4096 * at_once.len(), full, at_once.len(), in_flight, during));
+            r.line(format_args!("{}", trace));
         }
         Err(e) => r.check(false, "progress-while-computing", format_args!("{:?}", e)),
     }

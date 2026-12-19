@@ -91,7 +91,7 @@ pub use combinators::{join, join3, race, select, yield_now, Either, Join, Select
 pub use group::{join_all, select_all, JoinAll, SelectAll};
 pub use executor::{block_on, Executor, Full};
 #[cfg(feature = "alloc")]
-pub use local::{spawn_local, tasks, try_spawn_local, Cancelled, JoinHandle, SpawnError};
+pub use local::{spawn_local, tasks, tasks_ended, try_spawn_local, Cancelled, JoinHandle, SpawnError};
 #[cfg(feature = "std")]
 pub use blocking::spawn_blocking;
 

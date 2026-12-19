@@ -355,19 +355,46 @@ pub fn stack_peak() -> usize {
 }
 
 /// `#[mac_main]`'s start: the stack the program asked for (`stack = N`), or
-/// [`default_stack_size`] (0).
+/// [`default_stack_size`] (0). The same steps as [`set_stack_size`], written
+/// out once for start-up (every 68k program has this code: kept small).
 #[doc(hidden)]
 #[inline(never)]
 pub fn __start_stack(requested: usize) {
     #[cfg(all(target_arch = "m68k", not(target_os = "aux")))]
     {
         use core::sync::atomic::Ordering::Relaxed;
-        // The entry's frame is a few bytes below the base.
-        stack::TOP.store(((stack::sp() + 255) & !255) as u32, Relaxed);
-        let want = if requested > 0 { requested } else { default_stack_size() };
-        if want != stack_size() {
-            let _ = set_stack_size(want);
+        // The entry's frame is a few bytes below the base: the base is taken
+        // as the stack pointer rounded up to 256 (`CurStackBase` is not set
+        // on every System); off by less than 256 bytes at most.
+        let sp = stack::sp();
+        let base = (sp + 255) & !255;
+        stack::TOP.store(base as u32, Relaxed);
+        // SAFETY: low memory, readable on every 68k Mac: MemTop, ApplLimit,
+        // HeapEnd (24-bit systems may keep flags in the top byte).
+        let (memtop, limit, heap_end) = unsafe {
+            let rd = |a: usize| core::ptr::read_volatile(a as *const u32) as usize;
+            (rd(0x108), rd(0x130), rd(0x114))
+        };
+        let mask = if memtop <= 0x0100_0000 { 0x00FF_FFFF } else { usize::MAX };
+        let (limit, heap_end) = (limit & mask, heap_end & mask);
+        let want = if requested > 0 {
+            (requested + 3) & !3
+        } else if memtop <= 0x2_0000 {
+            STACK_SMALL
+        } else {
+            STACK_DEFAULT
+        };
+        let have = base.saturating_sub(limit);
+        if want == have || (requested == 0 && have > want) || want < STACK_MIN || want > base {
+            return;
         }
+        let new = base - want;
+        if new + 512 > sp || new < heap_end + 64 {
+            return;
+        }
+        // SAFETY: main thread, before `main`; the new limit is above the
+        // heap's end and below the stack in use (as in `set_stack_size`).
+        unsafe { mac_toolbox_sys::SetApplLimit(new as mac_toolbox_sys::Ptr) };
     }
     #[cfg(not(all(target_arch = "m68k", not(target_os = "aux"))))]
     let _ = requested;
