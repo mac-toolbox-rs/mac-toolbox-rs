@@ -41,6 +41,7 @@ struct Sim {
     quiet: bool,
     fresh_step: bool,
     /// `wait N`: milliseconds of the tasks' clock still to pass.
+    #[cfg(feature = "async")]
     wait_left: u32,
 }
 thread_local! { static SIM: RefCell<Sim> = RefCell::new(Sim::default()); }
