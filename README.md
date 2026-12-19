@@ -497,7 +497,7 @@ fn main() {
 }
 ```
 
-With an allocator (or std) there are `spawn_local` and `JoinHandle`, channels, `join_all`; with std also `spawn_blocking`. `select`, `join`, `timeout`, `sleep` and `interval` work everywhere. A future dropped while its call is in flight never leaves the system writing into freed memory: the call's block (and an owned buffer) is freed after the call completes. With std, `std::fs` and `std::net` stay the blocking APIs and `aio::fs`/`aio::net` are the asynchronous ones beside them. `CLAUDE.md` ("Async (aio)") has the design, what dropping does per source, and what has been run on which Mac.
+With an allocator (or std) there are `spawn_local` and `JoinHandle`, channels, `Notify`, `io::BufReader`, `join_all`; with std also `spawn_blocking`. Crates written for any executor work too: futures-util's `join!`, `select_biased!`, `FuturesUnordered` and `buffer_unordered`, and async-lock's `Mutex` and `Semaphore` have run on a Macintosh Plus. `select`, `join`, `timeout`, `sleep` and `interval` work everywhere. A future dropped while its call is in flight never leaves the system writing into freed memory: the call's block (and an owned buffer) is freed after the call completes. With std, `std::fs` and `std::net` stay the blocking APIs and `aio::fs`/`aio::net` are the asynchronous ones beside them. `CLAUDE.md` ("Async (aio)") has the design, what dropping does per source, and what has been run on which Mac.
 
 In a window (`mac-toolbox` with the features `gui` and `async`), `ui.spawn` starts a task in the window's own event loop and gives a `Task` that ends it when dropped; the task changes `Shared` values and the window shows them:
 
