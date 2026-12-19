@@ -147,11 +147,18 @@
 #![cfg_attr(all(feature = "std", not(target_os = "aux")), feature(linkage))]
 // With std: the modal dialogs' filter while threads run (`main_thread`).
 #![cfg_attr(all(feature = "std", not(target_os = "aux")), feature(abi_pascal))]
+// `aio`: the Open Transport notifier is an `extern "pascal"` function.
+#![cfg_attr(all(feature = "aio", not(all(feature = "std", not(target_os = "aux")))), feature(abi_pascal))]
 
 // With the feature `std` the program also uses Rust's standard library (see
 // `console` and `processes::exit_to_shell`).
 #[cfg(feature = "std")]
 extern crate std;
+
+#[cfg(all(feature = "aio", feature = "alloc", not(feature = "std")))]
+extern crate alloc;
+#[cfg(all(feature = "aio", feature = "std"))]
+extern crate alloc;
 
 pub extern crate mac_toolbox_sys;
 
@@ -306,6 +313,11 @@ pub mod panic_alert;
 
 // The serial ports (the Serial Driver), with and without std
 pub mod serial;
+
+// Futures over the Mac's own asynchronous calls: the interrupt-level half of
+// mac-toolbox-async and its I/O sources (feature `aio`; with and without std).
+#[cfg(feature = "aio")]
+pub mod aio;
 
 /// The part of a panic's source path that the panic alert shows: what
 /// follows the last `src/` (`handle/raw.rs` for a file of this crate, whose

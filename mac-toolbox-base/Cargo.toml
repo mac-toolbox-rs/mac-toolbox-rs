@@ -27,6 +27,11 @@ rustc-dep-of-std = ["dep:core", "dep:alloc", "mac-toolbox-sys/rustc-dep-of-std"]
 # `os::get_date_time`, `os::tick_count`, `os::delay`, `files`, `net`). Turns on
 # `utf8`: std's text is UTF-8, and the Toolbox interop (`strings`) converts it exactly.
 std = ["mac-toolbox-sys/std", "utf8"]
+# `aio`: futures over the Mac's own asynchronous calls (the interrupt-level
+# half and the I/O sources of mac-toolbox-async): completion routines, the
+# Time Manager task, the reactor, and files, MacTCP / Open Transport TCP and
+# the Serial Driver. With and without std; no allocator needed.
+aio = []
 
 [dependencies]
 mac-toolbox-sys = { path = "../mac-toolbox-sys" }
