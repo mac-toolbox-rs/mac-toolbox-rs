@@ -31,6 +31,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "37909eebbb50d72f9059c3b6d82c0463f2ff062c9e95845c43a6c9c0355411be"
 
 [[package]]
+name = "futures-io"
+version = "0.3.34"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "53c0fa8157de1303bfffdaa1cc2a673bfffb60102f76b0ef4441659124373fed"
+
+[[package]]
 name = "getrandom"
 version = "0.3.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -81,6 +87,17 @@ dependencies = [
  "mac-toolbox-core",
  "mac-toolbox-macros",
  "mac-toolbox-rsrc",
+ "mac-toolbox-sys",
+]
+
+[[package]]
+name = "mac-toolbox-async"
+version = "0.1.0"
+dependencies = [
+ "futures-io",
+ "mac-toolbox-base",
+ "mac-toolbox-core",
+ "mac-toolbox-macros",
  "mac-toolbox-sys",
 ]
 

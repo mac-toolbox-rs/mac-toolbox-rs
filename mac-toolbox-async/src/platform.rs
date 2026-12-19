@@ -1,0 +1,285 @@
+//! What the executor needs from the system. On a Mac: mac-toolbox-base's
+//! `aio` layer (the reactor, the clock, the Time Manager task, the idle
+//! wait). On the host (tests): a fake clock that idle waits move on.
+
+#[cfg(any(target_arch = "m68k", target_arch = "powerpc"))]
+mod mac {
+    use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
+    use mac_toolbox_base::aio;
+    use mac_toolbox_sys as sys;
+
+    pub(crate) use aio::irq::IrqFlag as Flag;
+    pub(crate) use aio::MainCell;
+
+    pub(crate) fn init() {
+        aio::init();
+    }
+
+    #[inline]
+    pub(crate) fn pending() -> &'static Flag {
+        &aio::irq::PENDING
+    }
+
+    /// The reactor's turn: completions and Open Transport events.
+    #[inline]
+    pub(crate) fn turn_io() {
+        aio::turn();
+    }
+
+    #[inline]
+    pub(crate) fn now_ms() -> u32 {
+        aio::clock::now_ms()
+    }
+
+    pub(crate) fn timer_available() -> bool {
+        aio::tm::available()
+    }
+
+    pub(crate) fn timer_installed() -> bool {
+        aio::tm::installed()
+    }
+
+    pub(crate) fn timer_arm(ms: u32) {
+        aio::tm::arm(ms)
+    }
+
+    pub(crate) fn timer_disarm() {
+        aio::tm::disarm()
+    }
+
+    pub(crate) fn timer_take_fired() -> bool {
+        aio::tm::take_fired()
+    }
+
+    pub(crate) fn io_sleep_cap(max: u32) -> u32 {
+        aio::sleep_cap(max)
+    }
+
+    #[inline]
+    pub(crate) fn coop_reset() {
+        aio::coop::reset()
+    }
+
+    /// True on the main thread (always without std).
+    #[inline]
+    pub(crate) fn is_main() -> bool {
+        #[cfg(feature = "std")]
+        return mac_toolbox_base::main_thread::is_current();
+        #[cfg(not(feature = "std"))]
+        true
+    }
+
+    /// Ends the main thread's idle wait from another thread (a mark only:
+    /// safe from an MP task).
+    #[inline]
+    pub(crate) fn wake_main() {
+        #[cfg(feature = "std")]
+        mac_toolbox_base::main_thread::wake();
+    }
+
+    pub(crate) fn shutdown_io() {
+        aio::shutdown();
+    }
+
+    static HAVE_WNE: AtomicU32 = AtomicU32::new(0);
+    pub(crate) static WAITS: AtomicU32 = AtomicU32::new(0);
+    pub(crate) static MAX_OVERSLEEP: AtomicU32 = AtomicU32::new(0);
+    pub(crate) static MAX_OVERSLEEP_ASKED: AtomicU32 = AtomicU32::new(0);
+    pub(crate) static LONG_OVERSLEEPS: AtomicU32 = AtomicU32::new(0);
+
+    fn has_wne() -> bool {
+        match HAVE_WNE.load(Relaxed) {
+            0 => {
+                let w = mac_toolbox_base::compat::has_wait_next_event();
+                HAVE_WNE.store(if w { 1 } else { 2 }, Relaxed);
+                w
+            }
+            v => v == 1,
+        }
+    }
+
+    /// Whether the idle wait sleeps in `WaitNextEvent` (else `SystemTask`).
+    pub(crate) fn sleeps_in_wne() -> bool {
+        has_wne()
+    }
+
+    /// Waits up to `ticks`: `WaitNextEvent` with no event wanted (events
+    /// stay in the queue for the program), which a completion's or the Time
+    /// Manager task's `WakeUpProcess` ends early; without it (64K ROM, System
+    /// 3 to 6 without MultiFinder) one `SystemTask`, and the caller loops.
+    pub(crate) fn idle_wait(ticks: u32) {
+        // With std: the C library's cooperative threads run only while the
+        // main thread yields, and while one runs the sleep is at most a tick.
+        #[cfg(feature = "std")]
+        let ticks = {
+            mac_toolbox_base::events::yield_to_threads();
+            let mut t = mac_toolbox_base::main_thread::loop_sleep_ticks(ticks);
+            if mac_toolbox_base::main_thread::take_wake() {
+                t = 0;
+            }
+            if mac_toolbox_base::main_thread::threads_running().is_none() {
+                t = t.min(mac_toolbox_base::main_thread::THREAD_SLEEP_TICKS);
+            }
+            t
+        };
+        if ticks == 0 || pending().get() {
+            return;
+        }
+        WAITS.store(WAITS.load(Relaxed).wrapping_add(1), Relaxed);
+        if has_wne() {
+            let mut event = sys::EventRecord::default();
+            // SAFETY: main thread; `event` is a valid record; mask 0 takes no
+            // event from the queue. TickCount has no arguments.
+            let start = unsafe { sys::TickCount() };
+            unsafe { sys::WaitNextEvent(0, &mut event, ticks.min(0x7FFF_FFFF) as i32, core::ptr::null_mut()) };
+            // SAFETY: as above.
+            let took = unsafe { sys::TickCount() }.wrapping_sub(start);
+            if took > ticks {
+                let over = took - ticks;
+                if over >= 10 {
+                    LONG_OVERSLEEPS.store(LONG_OVERSLEEPS.load(Relaxed).wrapping_add(1), Relaxed);
+                }
+                if over > MAX_OVERSLEEP.load(Relaxed) {
+                    MAX_OVERSLEEP.store(over, Relaxed);
+                    MAX_OVERSLEEP_ASKED.store(ticks, Relaxed);
+                }
+            }
+        } else {
+            // SAFETY: main thread; SystemTask has no arguments.
+            unsafe { sys::SystemTask() };
+        }
+    }
+}
+
+#[cfg(any(target_arch = "m68k", target_arch = "powerpc"))]
+pub(crate) use mac::*;
+
+#[cfg(not(any(target_arch = "m68k", target_arch = "powerpc")))]
+mod host {
+    //! The host's stand-in: one thread at a time (tests hold a lock), a
+    //! clock in milliseconds that only idle waits and tests move.
+    use core::cell::{Cell, UnsafeCell};
+    use core::sync::atomic::{AtomicBool, AtomicU32, Ordering::SeqCst};
+
+    pub(crate) struct Flag(AtomicBool);
+    impl Flag {
+        pub const fn new() -> Self {
+            Flag(AtomicBool::new(false))
+        }
+        pub fn set(&self) {
+            self.0.store(true, SeqCst)
+        }
+        pub fn clear(&self) {
+            self.0.store(false, SeqCst)
+        }
+        pub fn get(&self) -> bool {
+            self.0.load(SeqCst)
+        }
+        pub fn take(&self) -> bool {
+            self.0.swap(false, SeqCst)
+        }
+    }
+
+    pub(crate) struct MainCell<T> {
+        value: UnsafeCell<T>,
+        busy: Cell<bool>,
+    }
+    // SAFETY: the host tests run one at a time (they hold a lock), so one
+    // thread uses these at a time; re-entry is refused below.
+    unsafe impl<T> Sync for MainCell<T> {}
+    impl<T> MainCell<T> {
+        pub const fn new(value: T) -> Self {
+            MainCell { value: UnsafeCell::new(value), busy: Cell::new(false) }
+        }
+        #[track_caller]
+        pub fn with<R>(&self, f: impl FnOnce(&mut T) -> R) -> R {
+            assert!(!self.busy.replace(true), "re-entered");
+            struct Release<'a>(&'a Cell<bool>);
+            impl Drop for Release<'_> {
+                fn drop(&mut self) {
+                    self.0.set(false);
+                }
+            }
+            let _r = Release(&self.busy);
+            // SAFETY: one user at a time (above), not re-entered.
+            f(unsafe { &mut *self.value.get() })
+        }
+    }
+
+    static PENDING: Flag = Flag::new();
+    pub(crate) static NOW: AtomicU32 = AtomicU32::new(1000);
+    pub(crate) static WAITS: AtomicU32 = AtomicU32::new(0);
+    pub(crate) static MAX_OVERSLEEP: AtomicU32 = AtomicU32::new(0);
+    pub(crate) static MAX_OVERSLEEP_ASKED: AtomicU32 = AtomicU32::new(0);
+    pub(crate) static LONG_OVERSLEEPS: AtomicU32 = AtomicU32::new(0);
+    /// The armed "Time Manager" deadline (0: none), for tests.
+    pub(crate) static ARMED: AtomicU32 = AtomicU32::new(0);
+    pub(crate) static USE_TIMER: AtomicBool = AtomicBool::new(true);
+
+    pub(crate) fn init() {}
+    pub(crate) fn pending() -> &'static Flag {
+        &PENDING
+    }
+    pub(crate) fn turn_io() {}
+    pub(crate) fn now_ms() -> u32 {
+        NOW.load(SeqCst)
+    }
+    pub(crate) fn timer_available() -> bool {
+        USE_TIMER.load(SeqCst)
+    }
+    pub(crate) fn timer_installed() -> bool {
+        ARMED.load(SeqCst) != 0
+    }
+    pub(crate) fn timer_arm(ms: u32) {
+        ARMED.store(now_ms().wrapping_add(ms).max(1), SeqCst)
+    }
+    pub(crate) fn timer_disarm() {
+        ARMED.store(0, SeqCst)
+    }
+    pub(crate) fn timer_take_fired() -> bool {
+        let a = ARMED.load(SeqCst);
+        if a != 0 && (now_ms().wrapping_sub(a) as i32) >= 0 {
+            ARMED.store(0, SeqCst);
+            true
+        } else {
+            false
+        }
+    }
+    pub(crate) fn io_sleep_cap(max: u32) -> u32 {
+        if PENDING.get() {
+            0
+        } else {
+            max
+        }
+    }
+    pub(crate) fn coop_reset() {}
+    pub(crate) fn is_main() -> bool {
+        true
+    }
+    pub(crate) fn wake_main() {}
+    pub(crate) fn shutdown_io() {}
+    pub(crate) fn sleeps_in_wne() -> bool {
+        true
+    }
+    /// Moves the fake clock on by the sleep (a tick is 50/3 ms).
+    pub(crate) fn idle_wait(ticks: u32) {
+        if ticks == 0 || PENDING.get() {
+            return;
+        }
+        WAITS.fetch_add(1, SeqCst);
+        NOW.fetch_add((ticks * 50).div_ceil(3), SeqCst);
+        if timer_take_fired() {
+            PENDING.set();
+        }
+    }
+}
+
+#[cfg(not(any(target_arch = "m68k", target_arch = "powerpc")))]
+pub(crate) use host::*;
+
+/// Milliseconds to whole ticks, rounded up.
+#[inline]
+pub(crate) fn ms_to_ticks(ms: u32) -> u32 {
+    let ms = ms.min(0x0100_0000);
+    (ms * 3).div_ceil(50)
+}
