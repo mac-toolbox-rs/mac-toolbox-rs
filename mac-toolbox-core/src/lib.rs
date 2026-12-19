@@ -224,12 +224,15 @@ pub mod panic;
 
 /// Called by `#[mac_main]`'s entry point before the program's `main`: with
 /// the feature `panic_alert`, sets aside the memory the panic alert needs
-/// ([`panic::reserve_memory`]); without it, nothing (no code).
+/// ([`panic::reserve_memory`]); then, on 68k, the memory reserve that the
+/// Toolbox gets when the heap is full (`mem::reserve_intact`; nothing with
+/// std, on A/UX or on PowerPC).
 #[doc(hidden)]
 #[inline(always)]
 pub fn __at_start() {
     #[cfg(feature = "panic_alert")]
     panic::reserve_memory();
+    mac_toolbox_base::mem::__install_reserve();
 }
 
 // The serial ports (mac-toolbox-base's)

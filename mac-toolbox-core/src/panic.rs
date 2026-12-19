@@ -45,9 +45,13 @@ pub fn reserve_memory() {
     }
 }
 
-/// Gives the reserve back to the heap, and what can be purged with it.
+/// Gives the reserve back to the heap, and what can be purged with it. The
+/// memory reserve (`mem::reserve_intact`) stays for the grow-zone function to
+/// give the alert's Toolbox calls, also when the panic came from inside one
+/// of the program's own allocations.
 #[inline]
 fn release_reserve() {
+    mac_toolbox_base::mem::__unguard();
     // Safety: the main thread; the handle is ours and used nowhere else.
     unsafe {
         let reserve = *core::ptr::addr_of!(RESERVE);
@@ -181,6 +185,7 @@ pub fn show_panic_alert_with_location(
     col: u32,
 ) -> ! {
     crate::main_thread::assert_main("panic::show_panic_alert_with_location");
+    release_reserve();
     static mut PSTR_BUF: [u8; 256] = [0; 256];
     static EMPTY: [u8; 1] = [0];
 

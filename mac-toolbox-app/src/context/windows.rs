@@ -82,6 +82,7 @@ impl<'a> Windows<'a> {
     /// Close a window, consuming the handle.
     #[inline]
     pub fn close(&mut self, handle: WindowHandle) {
+        mac_toolbox_core::mem::__before_dispose();
         unsafe { sys::DisposeWindow(handle.as_ptr()) }
     }
 
@@ -251,6 +252,7 @@ impl<'a> Windows<'a> {
     /// Dispose a control explicitly.
     #[inline]
     pub fn dispose_control(&mut self, handle: ControlHandle) {
+        mac_toolbox_core::mem::__before_dispose();
         unsafe { sys::DisposeControl(handle.as_raw()) }
     }
 

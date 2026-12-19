@@ -311,8 +311,10 @@ pub fn modal_dialog(dialog_id: ResourceId<DialogMarker>) -> i16 {
         // With std: the console window's text has been seen.
         #[cfg(all(feature = "std", not(target_os = "aux")))]
         crate::console::mark_seen();
+        crate::mem::restore_reserve();
         ModalDialog(modal_filter(), &mut item_hit);
 
+        crate::mem::__before_dispose();
         DisposeDialog(dialog);
         item_hit
     }
@@ -391,6 +393,7 @@ impl DialogBox {
         // With std: the console window's text has been seen.
         #[cfg(all(feature = "std", not(target_os = "aux")))]
         crate::console::mark_seen();
+        crate::mem::restore_reserve();
         unsafe { ModalDialog(modal_filter(), &mut item_hit) };
         item_hit
     }
@@ -404,6 +407,7 @@ impl DialogBox {
 
 impl Drop for DialogBox {
     fn drop(&mut self) {
+        crate::mem::__before_dispose();
         unsafe { DisposeDialog(self.0) };
     }
 }

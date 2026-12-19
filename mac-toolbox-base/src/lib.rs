@@ -146,7 +146,8 @@
 // library's count of threads, when it has one).
 #![cfg_attr(all(feature = "std", not(target_os = "aux")), feature(linkage))]
 // With std: the modal dialogs' filter while threads run (`main_thread`).
-#![cfg_attr(all(feature = "std", not(target_os = "aux")), feature(abi_pascal))]
+// 68k without std: the grow-zone function of the memory reserve (`mem`).
+#![cfg_attr(any(all(feature = "std", not(target_os = "aux")), target_arch = "m68k"), feature(abi_pascal))]
 
 // With the feature `std` the program also uses Rust's standard library (see
 // `console` and `processes::exit_to_shell`).

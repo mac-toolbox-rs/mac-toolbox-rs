@@ -1439,7 +1439,7 @@ mod interop_impls {
             let rec = *te;
             if !rec.is_null() {
                 let have = sys::GetHandleSize((*rec).hText as sys::Handle).max(0) as usize;
-                let probe = sys::NewHandle((have + bytes.len() + 512) as sys::Size);
+                let probe = crate::mem::guarded(|| sys::NewHandle((have + bytes.len() + 512) as sys::Size));
                 if probe.is_null() {
                     return false;
                 }

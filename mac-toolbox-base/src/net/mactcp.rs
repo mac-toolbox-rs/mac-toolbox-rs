@@ -70,7 +70,7 @@ fn give_time() {
 /// A block that does not move, zeroed. The driver keeps the address of a
 /// parameter block and of a stream's buffer while it works.
 fn new_block(size: usize) -> MacTcpResult<*mut u8> {
-    let p = unsafe { sys::NewPtrClear(size as sys::Size) } as *mut u8;
+    let p = crate::mem::guarded(|| unsafe { sys::NewPtrClear(size as sys::Size) }) as *mut u8;
     if p.is_null() {
         Err(MEM_FULL_ERR)
     } else {

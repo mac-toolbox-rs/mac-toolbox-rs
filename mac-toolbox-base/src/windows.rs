@@ -492,6 +492,7 @@ impl OwnedBWWindow {
 
 impl Drop for OwnedBWWindow {
     fn drop(&mut self) {
+        crate::mem::__before_dispose();
         unsafe { sys::DisposeWindow(self.0) }
     }
 }
@@ -1058,5 +1059,6 @@ pub fn new_color_window(bounds: &Rect, title: &pstr, go_away: bool) -> Option<Wi
 /// ```
 pub fn close_window(handle: WindowHandle) {
     crate::main_thread::assert_main("windows::close_window");
+    crate::mem::__before_dispose();
     unsafe { sys::DisposeWindow(handle.as_ptr()) }
 }

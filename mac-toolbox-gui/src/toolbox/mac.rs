@@ -47,6 +47,7 @@ pub fn get_new_dialog(id: i16) -> Dialog { // 0 when the heap has no room for it
 }
 #[inline]
 pub fn dispose_dialog(dialog: Dialog) {
+    mac_toolbox_core::mem::__before_dispose();
     unsafe { sys::DisposeDialog(ptr(dialog)) }
 }
 
@@ -270,6 +271,7 @@ pub fn modal_hit() -> i16 {
     let filter = mac_toolbox_core::main_thread::modal_filter(true);
     #[cfg(not(all(feature = "std", not(target_os = "aux"))))]
     let filter = null_mut();
+    mac_toolbox_core::mem::restore_reserve();
     unsafe { sys::ModalDialog(filter, item.as_mut_ptr()); item.assume_init() }
 }
 
@@ -501,6 +503,8 @@ pub fn next_event(sleep: i16) -> Event {
             // With std: std's threads run while this one waits.
             #[cfg(feature = "std")]
             mac_toolbox_core::events::yield_to_threads();
+            // The memory reserve back, when the heap has the room (mem).
+            mac_toolbox_core::mem::restore_reserve();
             if has_wait_next_event() {
                 // Up to a quarter of a second for other programs, less if the timer is sooner.
                 let rest = if sleep != 0 { (wake.wrapping_sub(sys::TickCount()) as i32).clamp(0, 15) } else { 15 };

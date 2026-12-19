@@ -341,21 +341,22 @@ impl RawHandle {
             return Err(HandleError::OutOfMemory);
         }
 
-        let handle = unsafe {
+        // The program's own block: never the Toolbox's memory reserve.
+        let handle = crate::mem::guarded(|| unsafe {
             match strategy {
                 AllocStrategy::Application => {
-                    if clear {
+                    Ok(if clear {
                         sys::NewHandleClear(size as sys::Size)
                     } else {
                         sys::NewHandle(size as sys::Size)
-                    }
+                    })
                 }
                 AllocStrategy::System => {
-                    if clear {
+                    Ok(if clear {
                         sys::NewHandleSysClear(size as sys::Size)
                     } else {
                         sys::NewHandleSys(size as sys::Size)
-                    }
+                    })
                 }
                 AllocStrategy::Temporary => {
                     // _OSDispatch (A88F): MultiFinder or System 7. Without it
@@ -374,10 +375,10 @@ impl RawHandle {
                             other => HandleError::Unknown(other),
                         });
                     }
-                    h
+                    Ok(h)
                 }
             }
-        };
+        })?;
 
         match NonNull::new(handle as *mut *mut u8) {
             Some(h) => Ok(RawHandle { handle: h }),
@@ -431,9 +432,9 @@ impl RawHandle {
             return Err(HandleError::OutOfMemory);
         }
 
-        unsafe {
+        crate::mem::guarded(|| unsafe {
             sys::SetHandleSize(self.as_raw(), new_size as sys::Size);
-        }
+        });
 
         HandleError::check()
     }
