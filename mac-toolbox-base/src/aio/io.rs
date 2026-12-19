@@ -41,6 +41,11 @@ impl Error {
         Error { kind, code: 0 }
     }
 
+    /// An error of this kind with the system's number that caused it.
+    pub(crate) fn from_kind_os(kind: ErrorKind, code: i32) -> Error {
+        Error { kind, code }
+    }
+
     /// The error a system result code stands for.
     pub fn from_os(code: i32) -> Error {
         Error { kind: kind_of(code), code }

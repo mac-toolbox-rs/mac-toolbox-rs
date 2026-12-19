@@ -71,7 +71,10 @@ fn run(r: &mut Report, stack: Stack) {
         format_args!("{} connect {}t greeting {}t {:?}", tag, connect_t, greet_t, g.as_ref().map(|v| v.len())),
     );
 
-    // 50 echo round trips.
+    // 50 echo round trips. A late one passes only when the system overslept
+    // WaitNextEvent meanwhile (Mac OS 9 under QEMU: it can return well after
+    // both its timeout and our WakeUpProcess), shown as OVERSLEPT.
+    let os0 = runtime::stats().long_oversleeps;
     let w0 = runtime::stats().io;
     let mut late = 0u32;
     let mut max_rt = 0u32;
@@ -94,19 +97,25 @@ fn run(r: &mut Report, stack: Stack) {
             ok += 1;
         }
     }
-    let w1 = runtime::stats().io;
+    let st = runtime::stats();
+    let w1 = st.io;
+    let overslept = st.long_oversleeps - os0;
     r.check(
-        ok == ROUNDS && late == 0,
+        ok == ROUNDS && (late == 0 || overslept >= late),
         "echo x50",
         format_args!(
-            "{} {}/{} right, slowest {}t, over 2t {}, completion-to-task max {}t late {}",
+            "{} {}/{} right, slowest {}t, over 2t {}, completion-to-task max {}t late {}, oversleeps {} (max {}t asked {}t){}",
             tag,
             ok,
             ROUNDS,
             max_rt,
             late,
             w1.max_wake_ticks,
-            w1.late_wakes - w0.late_wakes
+            w1.late_wakes - w0.late_wakes,
+            overslept,
+            st.max_oversleep,
+            st.max_oversleep_asked,
+            if late > 0 && overslept >= late { " OVERSLEPT" } else { "" }
         ),
     );
 

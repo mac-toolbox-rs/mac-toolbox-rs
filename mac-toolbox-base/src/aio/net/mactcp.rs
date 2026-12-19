@@ -17,6 +17,7 @@ use core::ptr::null_mut;
 use core::task::{Context, Poll};
 
 use super::super::cell::MainCell;
+use super::super::io::ErrorKind;
 use super::super::coop;
 use super::super::io::{Error, Result};
 use super::super::op::{Convention, Kind, OpBox};
@@ -31,6 +32,8 @@ const TCP_CLOSE: i16 = 38;
 const TCP_RELEASE: i16 = 42;
 const CONNECTION_CLOSING: i16 = -23005;
 const CONNECTION_TERMINATED: i16 = -23012;
+const CONNECTION_DOESNT_EXIST: i16 = -23008;
+const OPEN_FAILED: i16 = -23015;
 const TIMEOUT_VALID: u8 = 0xC0;
 const TIMEOUT_ABORT: u8 = 1;
 /// The stream's own receive buffer (MacTCP wants at least 4 KB).
@@ -236,8 +239,13 @@ impl Stream {
         }
         // Dropped here: `op` (in flight) becomes an orphan and `s`'s drop
         // releases the stream, which ends the open.
-        Error::check(control(&mut op, refnum, s.stream, TCP_ACTIVE_OPEN).await)?;
-        Ok(s)
+        match control(&mut op, refnum, s.stream, TCP_ACTIVE_OPEN).await {
+            0 => Ok(s),
+            // The other side answered the SYN with a reset (a closed port):
+            // MacTCP ends the open with connectionTerminated.
+            e @ (CONNECTION_TERMINATED | OPEN_FAILED) => Err(Error::from_kind_os(ErrorKind::ConnectionRefused, e as i32)),
+            e => Err(Error::from_os(e as i32)),
+        }
     }
 
     fn take_left(&mut self, buf: &mut [u8]) -> usize {
@@ -299,6 +307,12 @@ impl Stream {
                 Poll::Ready(Ok(self.take_left(buf)))
             }
             CONNECTION_CLOSING => {
+                self.rx = None;
+                Poll::Ready(Ok(0))
+            }
+            // After our close, once the other side has closed too, MacTCP
+            // drops the connection: the end of the stream.
+            CONNECTION_DOESNT_EXIST if self.closed => {
                 self.rx = None;
                 Poll::Ready(Ok(0))
             }
@@ -436,7 +450,7 @@ impl Stream {
         self.tx = None;
         self.closed = true;
         Poll::Ready(match r {
-            0 | CONNECTION_CLOSING | CONNECTION_TERMINATED => Ok(()),
+            0 | CONNECTION_CLOSING | CONNECTION_TERMINATED | CONNECTION_DOESNT_EXIST => Ok(()),
             e => Err(Error::from_os(e as i32)),
         })
     }
