@@ -16,8 +16,10 @@ use crate::timer;
 
 /// One pass: the reactor, the timers, and (with `alloc`) each woken task of
 /// [`spawn_local`](crate::spawn_local) once. Gives true if a task was
-/// polled. Main thread. Not re-entrant: called while a task is being polled,
-/// it only turns the reactor and the timers.
+/// polled. Main thread. Called while a task is being polled (a modal
+/// dialog's filter, `block_on` in a task), it polls the other woken tasks;
+/// the one whose poll is under way waits for a later pass. Nested 4 deep at
+/// most (deeper, it only turns the reactor and the timers).
 pub fn poll() -> bool {
     executor::turn();
     #[cfg(feature = "alloc")]

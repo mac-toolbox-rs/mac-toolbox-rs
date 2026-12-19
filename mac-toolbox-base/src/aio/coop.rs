@@ -44,3 +44,20 @@ pub fn consume() -> bool {
         }
     })
 }
+
+/// For calls that cost little, such as an Open Transport read of data that
+/// is already there (one byte per call for `read_until`): only the tick
+/// limit applies. Counting units there made a byte-by-byte reader yield
+/// every 8 bytes (2000 lines took 4.1 s on Mac OS 9 instead of 0.7 s).
+pub fn consume_cheap() -> bool {
+    BUDGET.with(|b| {
+        let now = irq::ticks_now();
+        if now.wrapping_sub(b.since) >= 1 {
+            b.left = UNITS;
+            b.since = now;
+            false
+        } else {
+            true
+        }
+    })
+}

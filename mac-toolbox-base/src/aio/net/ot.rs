@@ -245,11 +245,12 @@ impl Stream {
     }
 
     /// Tries `attempt`; `None` means "not yet": wait for the next event.
-    /// A call that succeeds takes a unit of the cooperative budget; with
-    /// the budget spent, this yields once (before the attempt, so nothing
-    /// taken from the endpoint is held back).
+    /// Each attempt is held to the cooperative budget's tick limit (Open
+    /// Transport's calls are cheap, so units are not counted); past it, this
+    /// yields once (before the attempt, so nothing taken from the endpoint
+    /// is held back).
     fn poll_ready<T>(&mut self, cx: &mut Context<'_>, mut attempt: impl FnMut(&mut Self) -> Option<T>) -> Poll<T> {
-        if !coop::consume() {
+        if !coop::consume_cheap() {
             cx.waker().wake_by_ref();
             return Poll::Pending;
         }
