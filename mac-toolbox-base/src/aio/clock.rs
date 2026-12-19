@@ -71,17 +71,16 @@ fn micros() -> (u32, u32) {
 
 #[cfg(not(feature = "std"))]
 struct Last {
-    /// The last reading given.
-    v: (u32, u32),
-    /// The last reading that was not held back, and `Ticks` then.
-    anchor: (u32, u32),
-    anchor_ticks: u32,
-    /// `Ticks` when readings began to be held back (they run ahead).
-    held_since: Option<u32>,
+    /// The last raw reading (after the re-reading check).
+    raw: (u32, u32),
+    /// The last value given.
+    out: (u32, u32),
+    /// `Ticks` at the last reading.
+    ticks: u32,
 }
 
 #[cfg(not(feature = "std"))]
-static LAST: MainCell<Last> = MainCell::new(Last { v: (0, 0), anchor: (0, 0), anchor_ticks: 0, held_since: None });
+static LAST: MainCell<Last> = MainCell::new(Last { raw: (0, 0), out: (0, 0), ticks: 0 });
 
 #[cfg(not(feature = "std"))]
 fn read_raw() -> (u32, u32) {
@@ -109,23 +108,28 @@ fn add(a: (u32, u32), d: u32) -> (u32, u32) {
     (a.0.wrapping_add(carry as u32), lo)
 }
 
-/// Microseconds that never go back (the C library's `checked_microseconds`)
-/// and do not run ahead of `Ticks`: a reading more than two ticks past the
-/// last good one (plus the ticks since) is held back, for up to a second
-/// (a jump that lasts for more than one reading passes the re-reading
-/// alone; seen as interval ticks 57 and 62 ms "late" on the Quadra 800 in
-/// QEMU, with nothing late in the program). Ahead for longer, the reading
-/// is taken: then it is `Ticks` that lost time.
+/// Microseconds that never go back and never step further than `Ticks`
+/// allows. A reading far from the last is read again until two agree (the
+/// C library's `checked_microseconds`: on the Quadra 800 in QEMU about one
+/// reading in 100,000 is 83 ms ahead and the next right again). A jump that
+/// lasts for more than one reading passes that check, so each step is also
+/// cut to the ticks since the last reading plus one (seen before the cut:
+/// `aio_tasks`'s interval looked 57 and 62 ms late in 2 of 6 q800 runs, with
+/// nothing late in the program). The steps are counted, not the readings,
+/// so a reading that later comes back costs at most a tick.
 #[cfg(not(feature = "std"))]
 fn micros() -> (u32, u32) {
     const SANE_STEP: u32 = 20_000;
     const AGREE: u32 = 2_000;
     const TICK_US: u32 = 16_667;
-    const HOLD_TICKS: u32 = 60;
     let mut v = read_raw();
     let now_ticks = super::irq::ticks_now();
     LAST.with(|l| {
-        let ok = matches!(diff(v, l.v), Some(d) if d < SANE_STEP);
+        if l.raw == (0, 0) {
+            *l = Last { raw: v, out: v, ticks: now_ticks };
+            return v;
+        }
+        let ok = matches!(diff(v, l.raw), Some(d) if d < SANE_STEP);
         if !ok {
             for _ in 0..8 {
                 let b = read_raw();
@@ -136,30 +140,14 @@ fn micros() -> (u32, u32) {
                 v = b;
             }
         }
-        let mut held = false;
-        if l.anchor != (0, 0) {
-            let ticks = now_ticks.wrapping_sub(l.anchor_ticks).min(200_000);
-            let bound = add(l.anchor, (ticks + 2) * TICK_US);
-            if diff(v, bound).is_some_and(|d| d > 0) {
-                let since = *l.held_since.get_or_insert(now_ticks);
-                if now_ticks.wrapping_sub(since) < HOLD_TICKS {
-                    v = bound;
-                    held = true;
-                }
-            }
-        }
-        if !held {
-            l.held_since = None;
-        }
-        if diff(v, l.v).is_none() {
-            v = l.v;
-        }
-        if !held {
-            l.anchor = v;
-            l.anchor_ticks = now_ticks;
-        }
-        l.v = v;
-        v
+        // Backwards: no step (the next readings step from this one).
+        let step = diff(v, l.raw).unwrap_or(0);
+        let ticks = now_ticks.wrapping_sub(l.ticks).min(200_000);
+        let step = step.min((ticks + 1) * TICK_US);
+        l.raw = v;
+        l.out = add(l.out, step);
+        l.ticks = now_ticks;
+        l.out
     })
 }
 
