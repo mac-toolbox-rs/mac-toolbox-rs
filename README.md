@@ -210,7 +210,9 @@ Calls the oldest ROM lacks fall back at run time. A 128K leaves about 75 KB for 
 code and its heap together; keep `core::fmt` (`{:?}` above all) out of small programs. When the
 heap is full, the framework's windows, controls, TextEdit records and dialogs come back `None`
 (the ROM itself would crash), and with `panic_alert` a panic still shows its alert (3 KB is set
-aside for it at start).
+aside for it at start). `#[mac_main]` makes the stack 12 KB on a 128K and 16 KB on the other Macs
+whose System gives 8 KB (before the heap grows, from the heap); `#[mac_main(stack = 20480)]`
+asks for another size, `mem::stack_left()` and `mem::stack_peak()` measure it.
 `mac-toolbox-core/examples/early_*.rs` test all of this; `tools/run-early.py` runs a program
 in Snow on these machines and reads its result file back (CLAUDE.md, "Old 68k systems").
 
@@ -497,9 +499,9 @@ fn main() {
 }
 ```
 
-With an allocator (or std) there are `spawn_local` and `JoinHandle`, channels, `Notify`, `io::BufReader`, `join_all`; with std also `spawn_blocking`. Crates written for any executor work too: futures-util's `join!`, `select_biased!`, `FuturesUnordered` and `buffer_unordered`, and async-lock's `Mutex` and `Semaphore` have run on a Macintosh Plus. `select`, `join`, `timeout`, `sleep` and `interval` work everywhere. A future dropped while its call is in flight never leaves the system writing into freed memory: the call's block (and an owned buffer) is freed after the call completes. With std, `std::fs` and `std::net` stay the blocking APIs and `aio::fs`/`aio::net` are the asynchronous ones beside them. `CLAUDE.md` ("Async (aio)") has the design, what dropping does per source, and what has been run on which Mac.
+With an allocator (or std) there are `spawn_local` (and `try_spawn_local`, which gives the future back when memory is short) and `JoinHandle`, channels, `Notify`, `io::BufReader`, `join_all` and `select_all` (a wake polls only the child it is for); with std also `spawn_blocking`. A read or write future dropped in flight (by `select` or `timeout`) abandons its call, so a retry never gets the old call's result; `block_on` may be nested inside tasks as deep as the stack allows. Without an allocator the tasks live on the stack: about 400 bytes plus each future's own size while it runs (CLAUDE.md, "Stack (68k)"). Crates written for any executor work too: futures-util's `join!`, `select_biased!`, `FuturesUnordered` and `buffer_unordered`, and async-lock's `Mutex` and `Semaphore` have run on a Macintosh Plus. `select`, `join`, `timeout`, `sleep` and `interval` work everywhere. A future dropped while its call is in flight never leaves the system writing into freed memory: the call's block (and an owned buffer) is freed after the call completes. With std, `std::fs` and `std::net` stay the blocking APIs and `aio::fs`/`aio::net` are the asynchronous ones beside them. `CLAUDE.md` ("Async (aio)") has the design, what dropping does per source, and what has been run on which Mac.
 
-In a window (`mac-toolbox` with the features `gui` and `async`), `ui.spawn` starts a task in the window's own event loop and gives a `Task` that ends it when dropped; the task changes `Shared` values and the window shows them:
+In a window (`mac-toolbox` with the features `gui` and `async`), `ui.spawn` starts a task in the window's own event loop and gives a `Task` that ends it when dropped; the task changes `Shared` values and the window shows them (`ui` runs again only when a value it shows changed or a task ended):
 
 ```rust
 async fn fetch(view: View) -> io::Result<()> {

@@ -179,7 +179,17 @@ struct Block {
     notify: Notify,
     /// main: the endpoint; null once `shutdown` closed it.
     ep: sys::EndpointRef,
+    /// main: read-ahead for small reads (`Stream::rx_at..rx_len`).
+    rx: [u8; RX_AHEAD],
 }
+
+/// A read for fewer bytes than this takes up to this many from Open
+/// Transport into the stream's block and is served from there: an `OTRcv`
+/// per byte made a byte-at-a-time reader (`read_until` without a
+/// `BufReader`) 8 to 9 times slower than on MacTCP, whose stream keeps the
+/// rest of each receive (atk_net: 49,152 bytes one at a time, 447 ms on OT
+/// against 51 ms on MacTCP).
+const RX_AHEAD: usize = 256;
 
 /// `InetAddress` (AF_INET).
 #[repr(C)]
@@ -192,6 +202,9 @@ struct InetAddress {
 
 pub(crate) struct Stream {
     block: *mut Block,
+    /// What of the block's read-ahead is not read yet.
+    rx_at: u16,
+    rx_len: u16,
     /// `T_ORDREL` received: reads give 0.
     eof: bool,
     /// `T_DISCONNECT` received (a reset): reads and writes give
@@ -219,6 +232,7 @@ impl Stream {
             block.write(Block {
                 notify: Notify { events: AtomicU32::new(0), seen: 0, waker: None, next: null_mut() },
                 ep: null_mut(),
+                rx: [0; RX_AHEAD],
             });
             let config = sys::OTCreateConfiguration(b"tcp\0".as_ptr() as *const i8);
             let mut err: sys::OSStatus = 0;
@@ -240,7 +254,7 @@ impl Stream {
             });
             sys::OTInstallNotifier(ep, Some(mtb_aio_ot_notifier), block as *mut c_void);
             sys::OTSetNonBlocking(ep);
-            Ok(Stream { block, eof: false, reset: false, closed: false })
+            Ok(Stream { block, rx_at: 0, rx_len: 0, eof: false, reset: false, closed: false })
         }
     }
 
@@ -377,11 +391,30 @@ impl Stream {
         Ok(s)
     }
 
+    /// Copies what is left of the read-ahead into `buf`.
+    fn take_ahead(&mut self, buf: &mut [u8]) -> usize {
+        let (at, len) = (self.rx_at as usize, self.rx_len as usize);
+        let n = buf.len().min(len - at);
+        // SAFETY: our live block; `at + n <= len <= RX_AHEAD`.
+        let ahead = unsafe { &(*self.block).rx };
+        buf[..n].copy_from_slice(&ahead[at..at + n]);
+        self.rx_at = (at + n) as u16;
+        n
+    }
+
     pub(crate) fn poll_read(&mut self, cx: &mut Context<'_>, buf: &mut [u8]) -> Poll<Result<usize>> {
+        if buf.is_empty() {
+            return Poll::Ready(Ok(0));
+        }
+        // What a small read took ahead comes first (before an end or a reset
+        // that came after it).
+        if self.rx_at < self.rx_len {
+            return Poll::Ready(Ok(self.take_ahead(buf)));
+        }
         if self.reset {
             return Poll::Ready(Err(Error::new(ErrorKind::NotConnected)));
         }
-        if buf.is_empty() || self.eof {
+        if self.eof {
             return Poll::Ready(Ok(0));
         }
         self.poll_ready(cx, |s| {
@@ -389,10 +422,22 @@ impl Stream {
                 return Some(Err(e));
             }
             let mut flags: sys::OTFlags = 0;
-            // SAFETY: nonblocking: Open Transport copies into `buf` before
-            // returning, at most `buf.len()` bytes.
-            let r = unsafe { sys::OTRcv(s.ep(), buf.as_mut_ptr() as *mut c_void, buf.len() as sys::OTByteCount, &mut flags) };
-            if r >= 0 {
+            let ahead = buf.len() < RX_AHEAD;
+            let (to, room) = if ahead {
+                // SAFETY: our live block, not borrowed elsewhere now.
+                (unsafe { addr_of_mut!((*s.block).rx) } as *mut u8, RX_AHEAD)
+            } else {
+                (buf.as_mut_ptr(), buf.len())
+            };
+            // SAFETY: nonblocking: Open Transport copies into `to` before
+            // returning, at most `room` bytes (the caller's buffer or the
+            // block's read-ahead).
+            let r = unsafe { sys::OTRcv(s.ep(), to as *mut c_void, room as sys::OTByteCount, &mut flags) };
+            if r >= 0 && ahead {
+                s.rx_at = 0;
+                s.rx_len = r as u16;
+                Some(Ok(s.take_ahead(buf)))
+            } else if r >= 0 {
                 Some(Ok(r as usize))
             } else if r == NO_DATA {
                 None
