@@ -157,7 +157,7 @@ impl std::error::Error for Cancelled {}
 /// handler, the allocator's failure); [`try_spawn_local`] gives the future
 /// back instead.
 pub fn spawn_local<F: Future + 'static>(fut: F) -> JoinHandle<F::Output> {
-    match try_spawn_local(fut) {
+    match spawn(fut, false) {
         Ok(h) => h,
         Err(_) => no_room(),
     }
@@ -190,6 +190,14 @@ impl<F> core::fmt::Display for SpawnError<F> {
 /// instead of failing: a program that spawns per connection or per request
 /// can refuse the work and go on.
 pub fn try_spawn_local<F: Future + 'static>(fut: F) -> Result<JoinHandle<F::Output>, SpawnError<F>> {
+    spawn(fut, true)
+}
+
+/// `probe`: try the task's record with the allocator first (`try_spawn_local`;
+/// `spawn_local` does not: on the classic Memory Manager a `NewPtr` costs
+/// time in proportion to the heap's blocks, and the probe doubled the cost
+/// of spawning: 1000 tasks 8 to 17 ms on Mac OS 9).
+fn spawn<F: Future + 'static>(fut: F, probe: bool) -> Result<JoinHandle<F::Output>, SpawnError<F>> {
     platform::init();
     let Some(slot) = waker::take() else { return Err(SpawnError(fut)) };
     // Room for the table and the task: the table grown first (fallibly),
@@ -202,13 +210,13 @@ pub fn try_spawn_local<F: Future + 'static>(fut: F) -> Result<JoinHandle<F::Outp
     // SAFETY: a non-zero-sized layout (the counts); the block is freed at
     // once, unused.
     let rc_ok = table_ok
-        && unsafe {
+        && (!probe || unsafe {
             let p = alloc::alloc::alloc(layout);
             if !p.is_null() {
                 alloc::alloc::dealloc(p, layout);
             }
             !p.is_null()
-        };
+        });
     if !rc_ok {
         waker::give(slot);
         return Err(SpawnError(fut));

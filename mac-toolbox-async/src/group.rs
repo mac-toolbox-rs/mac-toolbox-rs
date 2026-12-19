@@ -100,9 +100,9 @@ impl Drop for Group {
     fn drop(&mut self) {
         if let Some((g, kids)) = self.slots.take() {
             for s in kids {
-                waker::give(s);
+                waker::give_grouped(s);
             }
-            waker::give(g);
+            waker::give_grouped(g);
         }
     }
 }
