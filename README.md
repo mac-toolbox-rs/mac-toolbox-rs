@@ -499,6 +499,30 @@ fn main() {
 
 With an allocator (or std) there are `spawn_local` and `JoinHandle`, channels, `join_all`; with std also `spawn_blocking`. `select`, `join`, `timeout`, `sleep` and `interval` work everywhere. A future dropped while its call is in flight never leaves the system writing into freed memory: the call's block (and an owned buffer) is freed after the call completes. With std, `std::fs` and `std::net` stay the blocking APIs and `aio::fs`/`aio::net` are the asynchronous ones beside them. `CLAUDE.md` ("Async (aio)") has the design, what dropping does per source, and what has been run on which Mac.
 
+In a window (`mac-toolbox` with the features `gui` and `async`), `ui.spawn` starts a task in the window's own event loop and gives a `Task` that ends it when dropped; the task changes `Shared` values and the window shows them:
+
+```rust
+async fn fetch(view: View) -> io::Result<()> {
+    let mut s = timeout(Duration::from_secs(5), TcpStream::connect("10.0.2.2:47652")).await??;
+    let greeting = timeout(Duration::from_secs(10), read_line(&mut s)).await??;
+    view.greeting.set(Str::from_str(&greeting));                   // shown by the next `ui`
+    fs::write("Feed", greeting.as_bytes()).await                    // the File Manager, asynchronously
+}
+
+#[window(id = 128, title = "Async Feed")]
+impl Feed {
+    fn ui(&mut self, ui: &mut Ui<Self>) {
+        ui.label(&self.view.greeting.get());
+        if ui.add_enabled(!self.job.running(), Button::new("Fetch")).clicked() {
+            self.job = ui.spawn(fetch(self.view.clone()));
+        }
+        if ui.add_enabled(self.job.running(), Button::new("Cancel")).clicked() { self.job.cancel(); }
+    }
+}
+```
+
+`ports/async_feed` is such an app written as a user would (its own crate, `mac-toolbox` its one dependency); `mac-toolbox/examples/async_plus` does timers, files and serial in a window on a Macintosh Plus without std, and `async_fetch` downloads into a file with progress on Mac OS 9.
+
 ## Editor
 
 `.vscode/settings.json` sets rust-analyzer up for this compiler, using the server that comes with the VS Code extension. It needs the proc-macro server built by the compiler command above. `CLAUDE.md` explains each setting.
