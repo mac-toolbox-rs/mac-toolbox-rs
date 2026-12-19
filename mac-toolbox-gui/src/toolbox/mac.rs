@@ -174,6 +174,28 @@ unsafe extern "pascal" fn draw_outline(dialog: sys::DialogPtr, item: i16) {
     sys::FrameRoundRect(bounds.as_ptr(), 16, 16);
     sys::PenSize(1, 1);
 }
+/// What a user item's handle is for the Dialog Manager: the procedure itself
+/// on 68k, a routine descriptor on PowerPC (the Dialog Manager is 68k code
+/// there and would run a bare PowerPC address as 68k instructions: "error
+/// type 7" when the window was first drawn, Mac OS 9.2.1, found by the async
+/// probe). Made once and kept.
+fn outline_proc() -> sys::Handle {
+    #[cfg(target_arch = "m68k")]
+    {
+        draw_outline as *const () as usize as sys::Handle
+    }
+    #[cfg(target_arch = "powerpc")]
+    {
+        static UPP: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+        use core::sync::atomic::Ordering::Relaxed;
+        if UPP.load(Relaxed) == 0 {
+            // SAFETY: the main thread (a window is being made); the descriptor
+            // is never disposed of, as it is used for as long as the program runs.
+            UPP.store(unsafe { sys::NewUserItemUPP(Some(draw_outline)) } as usize, Relaxed);
+        }
+        UPP.load(Relaxed) as sys::Handle
+    }
+}
 pub fn install_outline(dialog: Dialog, item: i16) {
     // Written out, not through `find_item`: every program with a default button
     // does this when it opens, and the values need not be copied about.
@@ -183,7 +205,7 @@ pub fn install_outline(dialog: Dialog, item: i16) {
     unsafe {
         let dialog = ptr(dialog);
         sys::GetDialogItem(dialog, item, kind.as_mut_ptr(), handle.as_mut_ptr(), bounds.as_mut_ptr());
-        sys::SetDialogItem(dialog, item, kind.assume_init(), draw_outline as *const () as usize as sys::Handle, bounds.as_ptr());
+        sys::SetDialogItem(dialog, item, kind.assume_init(), outline_proc(), bounds.as_ptr());
     }
 }
 
