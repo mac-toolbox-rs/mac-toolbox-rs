@@ -266,6 +266,12 @@ impl Stream {
             return Poll::Ready(Ok(0));
         }
         if self.rx_left.0 < self.rx_left.1 {
+            // The tick limit, as for Open Transport's reads (a byte-at-a-time
+            // reader served from what a receive left must still yield).
+            if !coop::consume_cheap() {
+                cx.waker().wake_by_ref();
+                return Poll::Pending;
+            }
             return Poll::Ready(Ok(self.take_left(buf)));
         }
         if self.rx.is_none() {

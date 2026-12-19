@@ -407,8 +407,15 @@ impl Stream {
             return Poll::Ready(Ok(0));
         }
         // What a small read took ahead comes first (before an end or a reset
-        // that came after it).
+        // that came after it), under the same tick limit as a read from the
+        // endpoint: without it a byte-at-a-time reader served from here
+        // never yielded (the porter's chat: 2000 lines read in one poll, its
+        // 17 ms pulse task 4 wakes in 316 ms).
         if self.rx_at < self.rx_len {
+            if !coop::consume_cheap() {
+                cx.waker().wake_by_ref();
+                return Poll::Pending;
+            }
             return Poll::Ready(Ok(self.take_ahead(buf)));
         }
         if self.reset {
