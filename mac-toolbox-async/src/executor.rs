@@ -53,8 +53,11 @@ fn ticks() -> u32 {
 pub(crate) fn turn() {
     platform::init();
     bump(&PASSES);
+    // Takes PENDING, then looks at the calls in flight. PENDING must not be
+    // cleared after that look: a completion between the two would be lost
+    // (its future never woken; seen on the Plus, where calls really are
+    // asynchronous).
     platform::turn_io();
-    platform::pending().clear();
     timer::turn();
 }
 

@@ -20,7 +20,8 @@ mod mac {
         &aio::irq::PENDING
     }
 
-    /// The reactor's turn: completions and Open Transport events.
+    /// The reactor's turn: takes PENDING, then wakes the futures whose calls
+    /// have ended and those of Open Transport endpoints with events.
     #[inline]
     pub(crate) fn turn_io() {
         aio::turn();
@@ -220,7 +221,9 @@ mod host {
     pub(crate) fn pending() -> &'static Flag {
         &PENDING
     }
-    pub(crate) fn turn_io() {}
+    pub(crate) fn turn_io() {
+        PENDING.clear();
+    }
     pub(crate) fn now_ms() -> u32 {
         NOW.load(SeqCst)
     }
