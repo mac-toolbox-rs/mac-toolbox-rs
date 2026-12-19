@@ -225,6 +225,7 @@ fn div1000(cur: u32) -> (u32, u32) {
     }
 }
 
+/// `a` is before `b` on the wrapping clock.
 #[inline]
 pub fn before(a: u32, b: u32) -> bool {
     (a.wrapping_sub(b) as i32) < 0
