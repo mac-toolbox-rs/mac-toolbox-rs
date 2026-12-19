@@ -513,7 +513,7 @@ All `#![forbid(unsafe_code)]`; each writes its result file (`std-result.txt`, on
 | async_plus (gui + async + allocator, with its self-test) | 57,044 | 187,904 | plus_blocking |
 | async_plus without the self-test (`--cfg async_plus_no_test`) | 46,316 | 172,672 | plus_blocking: +35.4 KB |
 | async_fetch (no_std) | 93,104 | 205,824 | |
-| async_fetch (std) | (does not link) | 504,704 | fetch_threads 443,648, net_window 450,560, threads_window 462,464 |
+| async_fetch (std) | (did not link then; 227,448 on the toolchain-fixes build, Round 2) | 504,704 | fetch_threads 443,648, net_window 450,560, threads_window 462,464 |
 | async_feed (std, `ports/`) | | 514,944 | |
 | async_many (no gui) | 84,500 | 205,696 | |
 
@@ -527,7 +527,7 @@ Three attack runs (safety, a porter writing modern apps, small Macs) found the p
 |---|---|---|
 | `File::read`/`write` cancelled in flight, then called again with the same buffer, position and length, took the old call's result (Ok with the old bytes on disk; Plus) | the `async fn` forms carry the abandon guard; a write is matched to a call in flight by its bytes, a read by its buffer | `aio_regress` checks 1 to 3 on the Plus (`cancelled 1`, the new bytes on disk); the attacker's `atk_files` 3/3 of those checks on the Plus, os9, q800 |
 | Open Transport `connect` blocked the program 75 to 108 s for a host that does not answer, ignored `timeout`, then said ConnectionRefused | connect with the endpoint asynchronous, completed through the notifier; the disconnect reason picks the error | `aio_net` "connect timeout" (Elapsed after 800 ms, the ticker's longest gap 2 ticks) os9 3/3, os9-68k 2/2; `atk_conn` OT: Elapsed after 1,102 ms, another task's gap 1 tick |
-| `block_on`/`Executor` inside a task deadlocked | nested passes (4 deep) poll the other woken tasks | `aio_regress` 4, 5; `atk_files` on all three machines |
+| `block_on`/`Executor` inside a task deadlocked | nested passes (4 deep then; no fixed limit since round 2) poll the other woken tasks | `aio_regress` 4, 5; `atk_files` on all three machines |
 | `sleep(ZERO)`/`interval(ZERO)` loops starved everything | a sleep due at its first poll takes a unit of the budget | `aio_regress` 6 (os9: 121,229 spins and the 50 ms ticker 9 times in 500 ms) |
 | A second `Serial::open` on an open port was accepted; dropping the first stranded the second's write | `ResourceBusy` (-97) | `aio_serial` check 8; `atk_serial` on the Plus 1 MB 2/2 (`Err(ResourceBusy)`, nothing in flight) |
 | Exit hooks: 4 user hooks crowded out `aio::shutdown` | a slot of its own, run first | `atk_exit` with 4 hooks and a check in the last: "tm removed 1 in flight 0" on os9 and q800 |
