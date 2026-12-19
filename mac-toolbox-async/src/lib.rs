@@ -93,7 +93,7 @@ pub use executor::{block_on, Executor, Full};
 #[cfg(feature = "alloc")]
 pub use local::{spawn_local, tasks, tasks_ended, try_spawn_local, Cancelled, JoinHandle, SpawnError};
 #[cfg(feature = "std")]
-pub use blocking::spawn_blocking;
+pub use blocking::{spawn_blocking, BLOCKING_THREADS};
 
 /// Files: the File Manager's calls, asynchronously (see
 /// `mac_toolbox_base::aio::fs`).
