@@ -307,17 +307,30 @@ fn mac_main_impl(attr: TokenStream, input: TokenStream, facade: Option<&proc_mac
 
             mod __mac_alloc {
                 // The Memory Manager's calls, as plain byte-pointer functions.
+                // The program's allocations: refused in the low-space state,
+                // never given the memory reserve (`mem::program_alloc`).
                 use ::mac_toolbox_core::sys;
+                use ::mac_toolbox_core::mem::program_alloc;
                 #[inline(always)]
-                unsafe fn NewPtr(size: i32) -> *mut u8 { sys::NewPtr(size) as *mut u8 }
+                unsafe fn NewPtr(size: i32) -> *mut u8 {
+                    program_alloc(core::ptr::null_mut(), || sys::NewPtr(size) as *mut u8)
+                }
                 #[inline(always)]
-                unsafe fn NewPtrClear(size: i32) -> *mut u8 { sys::NewPtrClear(size) as *mut u8 }
+                unsafe fn NewPtrClear(size: i32) -> *mut u8 {
+                    program_alloc(core::ptr::null_mut(), || sys::NewPtrClear(size) as *mut u8)
+                }
                 #[inline(always)]
                 unsafe fn DisposePtr(p: *mut u8) { sys::DisposePtr(p as sys::Ptr) }
+                /// `SetPtrSize`; true when it worked. Growing is the program's
+                /// allocation (see above); shrinking always runs.
                 #[inline(always)]
-                unsafe fn SetPtrSize(p: *mut u8, size: i32) { sys::SetPtrSize(p as sys::Ptr, size) }
-                #[inline(always)]
-                unsafe fn MemError() -> i16 { sys::MemError() }
+                unsafe fn SetPtrSize(p: *mut u8, size: i32, grow: bool) -> bool {
+                    let resize = || {
+                        sys::SetPtrSize(p as sys::Ptr, size);
+                        sys::MemError() == 0
+                    };
+                    if grow { program_alloc(false, resize) } else { resize() }
+                }
 
                 /// Global allocator using Mac OS Memory Manager.
                 ///
@@ -380,13 +393,8 @@ fn mac_main_impl(attr: TokenStream, input: TokenStream, facade: Option<&proc_mac
                         new_size: usize,
                     ) -> *mut u8 {
                         // For simple 4-byte aligned allocations, try in-place resize first
-                        if layout.align() <= 4 {
-                            // Clear MemError and try SetPtrSize
-                            let _ = MemError();  // Clear any previous error
-                            SetPtrSize(ptr, new_size as i32);
-                            if MemError() == 0 {
-                                return ptr;  // In-place resize succeeded!
-                            }
+                        if layout.align() <= 4 && SetPtrSize(ptr, new_size as i32, new_size > layout.size()) {
+                            return ptr;  // In-place resize succeeded!
                         }
 
                         // Fall back to alloc + copy + dealloc

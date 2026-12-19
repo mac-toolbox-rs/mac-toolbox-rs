@@ -307,7 +307,8 @@ pub unsafe fn move_hhi(h: sys::Handle) {
     if is_64k_rom() {
         return;
     }
-    sys::MoveHHi(h);
+    // Guarded: moving the block may need room, never the reserve's.
+    crate::mem::guarded(|| sys::MoveHHi(h));
 }
 
 /// `HLockHi` (`MoveHHi`, then `HLock`), with [`move_hhi`]'s fall-back.

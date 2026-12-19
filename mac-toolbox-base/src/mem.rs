@@ -18,7 +18,8 @@
 #[inline(always)]
 pub fn compact_mem(needed: usize) -> usize {
     crate::main_thread::assert_main("mem::compact_mem");
-    unsafe { mac_toolbox_sys::CompactMem(needed as mac_toolbox_sys::Size) as usize }
+    // Guarded: a compaction the program asks for never gives up the reserve.
+    guarded(|| unsafe { mac_toolbox_sys::CompactMem(needed as mac_toolbox_sys::Size) as usize })
 }
 
 /// Get the total amount of free memory in the application heap.
@@ -59,7 +60,7 @@ pub fn free_mem() -> usize {
 pub fn max_mem(grow: Option<&mut usize>) -> usize {
     crate::main_thread::assert_main("mem::max_mem");
     let mut grow_val: mac_toolbox_sys::Size = 0;
-    let result = unsafe { mac_toolbox_sys::MaxMem(&mut grow_val) };
+    let result = guarded(|| unsafe { mac_toolbox_sys::MaxMem(&mut grow_val) });
     if let Some(g) = grow {
         *g = grow_val as usize;
     }
@@ -105,7 +106,12 @@ pub fn has_room(bytes: usize) -> bool {
 pub fn purge_mem(needed: usize) {
     crate::main_thread::assert_main("mem::purge_mem");
     let needed = needed.min(mac_toolbox_sys::Size::MAX as usize) as mac_toolbox_sys::Size;
-    unsafe { mac_toolbox_sys::PurgeMem(needed) }
+    // Guarded: the Memory Manager calls the grow-zone function when the
+    // purge does not free `needed` bytes (seen on the Quadra 800 with
+    // 7.6.1: `purge_mem(usize::MAX)` gave the reserve up, and the next
+    // allocation took it back, 2 KB less free for the program than before);
+    // a purge the program asks for never gives up the reserve.
+    guarded(|| unsafe { mac_toolbox_sys::PurgeMem(needed) })
 }
 
 /// How far the application heap can still grow, in bytes: from its end
