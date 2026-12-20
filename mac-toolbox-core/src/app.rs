@@ -1249,6 +1249,10 @@ impl EventContext {
     /// window while the window remains open.
     #[inline]
     pub fn dispose_control(&mut self, handle: crate::controls::ControlHandle) {
+        // Its window's close disposed of it already: nothing to do.
+        if !handle.is_live() {
+            return;
+        }
         unsafe { sys::DisposeControl(handle.as_raw()) }
     }
 

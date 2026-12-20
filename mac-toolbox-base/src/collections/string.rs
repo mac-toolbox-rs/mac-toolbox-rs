@@ -83,7 +83,7 @@ impl StringHandle {
     /// for 255 characters.
     #[inline]
     pub fn try_with_capacity(capacity: usize) -> Result<Self, HandleError> {
-        let cap = capacity.min(256); // Max is 256 (1 len byte + 255 chars)
+        let cap = capacity.clamp(1, 256); // the length byte, then up to 255 characters
         let raw = RawHandle::try_new_clear(cap)?;
         // Length byte is already 0 from try_new_clear
         Ok(StringHandle { raw })

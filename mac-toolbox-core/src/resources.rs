@@ -115,6 +115,9 @@ pub struct Resource {
     epoch: u32,
     /// Its file's reference number when it was found (`HomeResFile`).
     file: i16,
+    /// Its type and ID when it was found (`GetResInfo`).
+    code: u32,
+    id: i16,
 }
 
 impl PartialEq for Resource {
@@ -187,6 +190,22 @@ pub(crate) fn defer_dispose(old: sys::Handle) -> bool {
     lent
 }
 
+/// The type and ID of a resource handle (`GetResInfo`); `(0, 0)` when it is
+/// not one. Reads the resource map only.
+#[inline]
+fn res_type_id(handle: sys::Handle) -> (u32, i16) {
+    let mut id = 0i16;
+    let mut code: sys::ResType = 0;
+    let mut name = Pstr255::new();
+    unsafe {
+        sys::GetResInfo(handle, &mut id, &mut code, name.as_mut_ptr());
+        if sys::ResError() != 0 {
+            return (0, 0);
+        }
+    }
+    (code, id)
+}
+
 /// One borrow of a resource's bytes by `with_data`; locks it, and when it
 /// ends puts its state back (or disposes of it, when `add` replaced it and
 /// no outer borrow has it), then, at the end of the outermost one, closes
@@ -222,7 +241,11 @@ impl Drop for Borrow {
             *core::ptr::addr_of_mut!(BORROWS) = count;
             let replaced = (*core::ptr::addr_of!(BORROWED))[count].1;
             if !replaced {
-                crate::compat::h_set_state(self.handle, self.state);
+                // Only the lock is put back: the Toolbox may have changed
+                // the other flags meanwhile, and they are its own (the Menu
+                // Manager's `HNoPurge` of a menu read in the closure must
+                // stay, or the menu could be purged under it).
+                crate::compat::h_restore_lock(self.handle, self.state);
             } else if !borrowed().iter().any(|slot| slot.0 == self.handle as usize) {
                 sys::DisposeHandle(self.handle);
             }
@@ -239,19 +262,28 @@ impl Resource {
         if handle.is_null() {
             None
         } else {
-            Some(Self { handle, epoch: closed_epoch(), file: unsafe { sys::HomeResFile(handle) } })
+            let (code, id) = res_type_id(handle);
+            Some(Self { handle, epoch: closed_epoch(), file: unsafe { sys::HomeResFile(handle) }, code, id })
         }
     }
 
-    /// True while the resource still exists: no resource was disposed of
-    /// since it was found, or its handle is still in its file's map and that
-    /// file was not closed (and another opened with its reference number)
-    /// since.
+    /// True while the resource still exists: its handle is still in its
+    /// file's map, as the same type and ID, and that file was not closed
+    /// (and another opened with its reference number) since. The Toolbox
+    /// itself releases resources (the 64K and 128K ROMs' `GetNewWindow`
+    /// releases the `WIND` it read; `DetachResource` takes one out of its
+    /// map), and the Memory Manager may then give the old master pointer to
+    /// another handle: so the map is asked every time, and no memory is read
+    /// through the handle before it answers.
     #[inline]
     fn live(&self) -> bool {
-        self.epoch == closed_epoch()
-            || (unsafe { sys::HomeResFile(self.handle) == self.file && sys::ResError() == 0 }
-                && res_file_impls::opened_since(self.file) <= self.epoch)
+        unsafe {
+            if sys::HomeResFile(self.handle) != self.file || sys::ResError() != 0 {
+                return false;
+            }
+        }
+        res_type_id(self.handle) == (self.code, self.id)
+            && (self.epoch == closed_epoch() || res_file_impls::opened_since(self.file) <= self.epoch)
     }
 
     /// A Resource Manager call that loads a resource for the program:

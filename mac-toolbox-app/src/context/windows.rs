@@ -254,6 +254,10 @@ impl<'a> Windows<'a> {
     /// Dispose a control explicitly.
     #[inline]
     pub fn dispose_control(&mut self, handle: ControlHandle) {
+        // Its window's close disposed of it already: nothing to do.
+        if !handle.is_live() {
+            return;
+        }
         mac_toolbox_core::mem::__before_dispose();
         unsafe { sys::DisposeControl(handle.as_raw()) }
     }

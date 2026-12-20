@@ -10,7 +10,12 @@
 #   just build-gui-example-68k NAME     # The same for 68k
 #   just build-facade-example NAME      # An example of the mac-toolbox facade crate, PowerPC
 #   just build-facade-example-68k NAME  # The same for 68k
-#   just test-gui                       # Run the mac-toolbox-gui examples on this computer
+#   just test-gui                       # The compile-fail suite (compile-fail/): misuses of handles, locks, ids and
+# threads that must not compile, and controls that must, on both CPUs
+compile-fail *names:
+    tools/compile-fail.sh {{names}}
+
+# Run the mac-toolbox-gui examples on this computer
 #   just build-std-example PKG NAME     # An example that uses std (std_demo, std_counter), PowerPC
 #   just build-std-example-68k PKG NAME # The same for 68k
 #   just release NAME                   # Build and deploy (PowerPC)

@@ -103,3 +103,23 @@ pub use self::lock::{Locked, LockedMut};
 pub(crate) use self::pinned::pin_elements;
 #[cfg(feature = "std")]
 pub use self::pinned::{reclaim_returned, Pinned};
+
+/// The alignment that the start of every Memory Manager block has, so the
+/// most a value kept in a handle ([`Handle`], [`Hrc`], `HVec`, `Pinned`) may
+/// need: 2 on the 68k (the 64K ROM's Memory Manager aligns blocks to words;
+/// every primitive type of the 68k targets needs at most 2), 8 on PowerPC
+/// (a `u64`'s alignment; Mac OS 9's Memory Manager was seen giving 16).
+/// A type that needs more, such as one with `#[repr(align(16))]`, is
+/// refused at compile time ("evaluation of constant value failed"): its
+/// values could be misaligned in a block, which Rust does not allow.
+pub const BLOCK_ALIGN: usize = if cfg!(target_arch = "m68k") { 2 } else { 8 };
+
+/// `CHECK` fails to compile for a `T` that needs more than [`BLOCK_ALIGN`].
+pub(crate) struct FitsBlock<T>(core::marker::PhantomData<T>);
+
+impl<T> FitsBlock<T> {
+    pub(crate) const CHECK: () = assert!(
+        core::mem::align_of::<T>() <= BLOCK_ALIGN,
+        "this type needs more alignment than a Memory Manager block has (handle::BLOCK_ALIGN)"
+    );
+}

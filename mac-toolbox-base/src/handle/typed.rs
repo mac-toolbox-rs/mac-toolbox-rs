@@ -56,6 +56,7 @@ impl<T> Handle<T> {
     /// Returns `Err` if memory allocation fails.
     #[inline]
     pub fn try_new(value: T) -> Result<Self, HandleError> {
+        let () = super::FitsBlock::<T>::CHECK;
         let size = mem::size_of::<T>();
         let raw = RawHandle::try_new(size)?;
 
@@ -94,6 +95,7 @@ impl<T> Handle<T> {
     where
         T: Copy,
     {
+        let () = super::FitsBlock::<T>::CHECK;
         let size = mem::size_of::<T>();
         let raw = RawHandle::try_new_clear(size)?;
 
@@ -112,6 +114,7 @@ impl<T> Handle<T> {
     /// - The handle's size matches `size_of::<T>()`
     #[inline]
     pub unsafe fn from_raw(raw: RawHandle) -> Self {
+        let () = super::FitsBlock::<T>::CHECK;
         Handle {
             raw,
             _marker: PhantomData,

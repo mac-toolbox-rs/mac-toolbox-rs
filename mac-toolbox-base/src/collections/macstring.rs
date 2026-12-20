@@ -414,7 +414,7 @@ impl MacString {
             return Ok(());
         }
 
-        let new_cap = required.max(self.capacity() * 2);
+        let new_cap = required.max(self.capacity().saturating_mul(2));
         self.raw.resize(new_cap)
     }
 

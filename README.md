@@ -434,6 +434,10 @@ handle (or collection), so while one lives the borrow checker refuses a second `
 `Hrc` is shared, so its guards count: the first locks, the last puts the state back, and a
 `lock_mut` beside another guard panics (`try_lock_mut` gives `None`), as `RefCell` does. The raw
 `unsafe fn lock_raw` / `unlock_raw` are for code that hands a master pointer to the Toolbox.
+A locked `HVec` is iterated through its guard, `for x in &v.lock()` or `for x in &mut
+v.lock_mut()`, so no item can outlive the lock. A value that needs more alignment than a block has
+(`handle::BLOCK_ALIGN`: 2 on the 68k, 8 on PowerPC; a `#[repr(align(16))]` type, say) cannot live
+in a handle: that is refused at compile time.
 (`lock` replaced an older `lock` API whose guards always unlocked on drop, and `lock_high` was
 called `lend` before 2026-12-19.)
 

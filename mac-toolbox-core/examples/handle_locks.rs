@@ -119,7 +119,7 @@ fn main() {
     }
     let total: u32 = v.with(|s| s.iter().sum());
     let mut it_sum = 0u32;
-    for x in v.lock() {
+    for x in &v.lock() {
         it_sum += *x;
     }
     report.check(v.len() == 600 && total == 599 * 600 / 2 && it_sum == total, "HVec guard grows",

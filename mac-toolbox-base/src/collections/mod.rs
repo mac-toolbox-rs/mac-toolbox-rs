@@ -45,7 +45,7 @@ pub use self::string::{StringHandle, StringHandleRef, StringHandleRefMut, MAX_LE
 pub use self::string::StringHandleChars;
 #[allow(deprecated)]
 pub use self::string::HString;
-pub use self::vec::{HVec, HVecBuilder, HVecIntoIter, HVecIter, HVecIterMut, HVecRef, HVecRefMut};
+pub use self::vec::{HVec, HVecBuilder, HVecIntoIter, HVecRef, HVecRefMut};
 
 // Re-export the hvec! macro so it can be used as `collections::hvec!`
 #[doc(inline)]

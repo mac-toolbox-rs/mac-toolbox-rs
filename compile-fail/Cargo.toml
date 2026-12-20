@@ -1,0 +1,14 @@
+# The compile-fail suite: programs that must not compile (each says the
+# error it expects), and controls that must. Not a workspace member (most of
+# it fails to build); run by tools/compile-fail.sh.
+[package]
+name = "mac-toolbox-compile-fail"
+version = "0.0.0"
+edition = "2021"
+publish = false
+autobins = true
+
+[dependencies]
+mac-toolbox = { path = "../mac-toolbox", features = ["std"] }
+
+[workspace]

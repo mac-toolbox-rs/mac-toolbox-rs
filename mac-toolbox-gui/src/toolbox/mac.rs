@@ -137,16 +137,19 @@ pub fn select_item_text(dialog: Dialog, item: i16) {
 }
 
 /// Call `with` on the text of a `STR ` resource. The resource can be purged
-/// and the Toolbox call can move memory, so it is locked for the call.
+/// and the Toolbox call can move memory, so it is locked for the call; then
+/// its lock is put back as it was (a `Resource::with_data` of the same `STR `
+/// may be lending its bytes around this call, locked).
 fn with_words(words: Words, with: impl FnOnce(*const u8)) {
     unsafe {
         // Loading the STR is the program's allocation: refused in the
         // low-space state, never the memory reserve.
         let handle = mac_toolbox_core::mem::program_alloc(null_mut(), || sys::GetString(words.id())) as sys::Handle;
-        if handle.is_null() { return with(NOTHING) }
+        if handle.is_null() || (*handle).is_null() { return with(NOTHING) }
+        let state = mac_toolbox_core::compat::h_get_state(handle);
         sys::HLock(handle);
         with(*handle as *const u8);
-        sys::HUnlock(handle);
+        mac_toolbox_core::compat::h_restore_lock(handle, state);
     }
 }
 /// Show the text of a `STR ` resource in a text item.

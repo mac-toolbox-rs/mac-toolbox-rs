@@ -7,3 +7,4 @@ playground/runs/
 playground/launcher/out/
 playground/template/src/main.rs
 playground/template/Cargo.lock
+compile-fail/target/

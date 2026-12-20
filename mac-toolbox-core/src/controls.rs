@@ -117,6 +117,11 @@ pub mod part_code {
 /// - Perform temporary operations on the control
 ///
 /// `ControlId` does NOT represent ownership.
+///
+/// **It can outlive its control** (closing a window disposes of its
+/// controls): each method first checks that the control is still in an open
+/// window's control list, and for one that is gone does nothing (a method
+/// that gives a value gives 0 or false). [`is_live`](Self::is_live) asks.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 #[repr(transparent)]
 pub struct ControlId(sys::ControlHandle);
@@ -142,60 +147,69 @@ impl ControlId {
     /// Get the control's current value.
     #[inline]
     pub fn value(&self) -> i16 {
-        unsafe { sys::GetControlValue(self.0) }
+        let Some(w) = self.live() else { return Default::default() };
+        unsafe { sys::GetControlValue(w) }
     }
 
     /// Set the control's value.
     #[inline]
     pub fn set_value(&self, value: i16) {
-        unsafe { sys::SetControlValue(self.0, value) }
+        let Some(w) = self.live() else { return };
+        unsafe { sys::SetControlValue(w, value) }
     }
 
     /// Get the control's minimum value.
     #[inline]
     pub fn min(&self) -> i16 {
-        unsafe { sys::GetControlMinimum(self.0) }
+        let Some(w) = self.live() else { return Default::default() };
+        unsafe { sys::GetControlMinimum(w) }
     }
 
     /// Set the control's minimum value.
     #[inline]
     pub fn set_min(&self, min: i16) {
-        unsafe { sys::SetControlMinimum(self.0, min) }
+        let Some(w) = self.live() else { return };
+        unsafe { sys::SetControlMinimum(w, min) }
     }
 
     /// Get the control's maximum value.
     #[inline]
     pub fn max(&self) -> i16 {
-        unsafe { sys::GetControlMaximum(self.0) }
+        let Some(w) = self.live() else { return Default::default() };
+        unsafe { sys::GetControlMaximum(w) }
     }
 
     /// Set the control's maximum value.
     #[inline]
     pub fn set_max(&self, max: i16) {
-        unsafe { sys::SetControlMaximum(self.0, max) }
+        let Some(w) = self.live() else { return };
+        unsafe { sys::SetControlMaximum(w, max) }
     }
 
     /// Show the control.
     #[inline]
     pub fn show(&self) {
-        unsafe { sys::ShowControl(self.0) }
+        let Some(w) = self.live() else { return };
+        unsafe { sys::ShowControl(w) }
     }
 
     /// Hide the control.
     #[inline]
     pub fn hide(&self) {
-        unsafe { sys::HideControl(self.0) }
+        let Some(w) = self.live() else { return };
+        unsafe { sys::HideControl(w) }
     }
 
     /// Draw this control.
     #[inline]
     pub fn draw(&self) {
+        let Some(w) = self.live() else { return };
         // The 64K ROM has no Draw1Control (A96D): all the window's controls.
         if crate::compat::is_64k_rom() {
-            unsafe { sys::DrawControls((**self.0).contrlOwner) };
+            unsafe { sys::DrawControls((**w).contrlOwner) };
             return;
         }
-        unsafe { sys::Draw1Control(self.0) }
+        unsafe { sys::Draw1Control(w) }
     }
 
     /// Highlight the control.
@@ -207,19 +221,22 @@ impl ControlId {
     /// - 255: Inactive (dimmed)
     #[inline]
     pub fn hilite(&self, part: i16) {
-        unsafe { sys::HiliteControl(self.0, part) }
+        let Some(w) = self.live() else { return };
+        unsafe { sys::HiliteControl(w, part) }
     }
 
     /// Enable the control (remove highlight).
     #[inline]
     pub fn enable(&self) {
-        unsafe { sys::HiliteControl(self.0, 0) }
+        let Some(w) = self.live() else { return };
+        unsafe { sys::HiliteControl(w, 0) }
     }
 
     /// Disable the control (dim it).
     #[inline]
     pub fn disable(&self) {
-        unsafe { sys::HiliteControl(self.0, 255) }
+        let Some(w) = self.live() else { return };
+        unsafe { sys::HiliteControl(w, 255) }
     }
 
     /// Track a click in the control.
@@ -232,9 +249,10 @@ impl ControlId {
     /// action procedure. This is required for popup menus and scroll bars.
     #[inline]
     pub fn track(&self, start: Point) -> i16 {
+        let Some(w) = self.live() else { return Default::default() };
         // Pass -1 as actionProc to use the control's built-in action procedure.
         // This is required for popup menus and other controls that handle their own tracking.
-        unsafe { sys::TrackControl(self.0, start.to_sys(), -1isize as *mut _) }
+        unsafe { sys::TrackControl(w, start.to_sys(), -1isize as *mut _) }
     }
 
     /// Track a click in the control, calling `action` again and again while
@@ -259,37 +277,43 @@ impl ControlId {
     /// ```
     #[inline]
     pub fn track_with(&self, start: Point, mut action: impl FnMut(ControlId, i16)) -> i16 {
-        action::track(self.0, start, &mut action)
+        let Some(w) = self.live() else { return Default::default() };
+        action::track(w, start, &mut action)
     }
 
     /// Test which part of the control contains a point.
     #[inline]
     pub fn test(&self, point: Point) -> i16 {
-        unsafe { sys::TestControl(self.0, point.to_sys()) }
+        let Some(w) = self.live() else { return Default::default() };
+        unsafe { sys::TestControl(w, point.to_sys()) }
     }
 
     /// Move the control to a new location.
     #[inline]
     pub fn move_to(&self, h: i16, v: i16) {
-        unsafe { sys::MoveControl(self.0, h, v) }
+        let Some(w) = self.live() else { return };
+        unsafe { sys::MoveControl(w, h, v) }
     }
 
     /// Resize the control.
     #[inline]
     pub fn resize(&self, width: i16, height: i16) {
-        unsafe { sys::SizeControl(self.0, width, height) }
+        let Some(w) = self.live() else { return };
+        unsafe { sys::SizeControl(w, width, height) }
     }
 
     /// Set the control's reference constant (user data).
     #[inline]
     pub fn set_ref_con(&self, data: i32) {
-        unsafe { sys::SetControlReference(self.0, data) }
+        let Some(w) = self.live() else { return };
+        unsafe { sys::SetControlReference(w, data) }
     }
 
     /// Get the control's reference constant (user data).
     #[inline]
     pub fn get_ref_con(&self) -> i32 {
-        unsafe { sys::GetControlReference(self.0) }
+        let Some(w) = self.live() else { return Default::default() };
+        unsafe { sys::GetControlReference(w) }
     }
 
     /// Toggle a checkbox or radio button.
@@ -321,7 +345,10 @@ impl ControlId {
 ///
 /// Controls are automatically disposed when their owning window closes.
 /// You do NOT need to manually dispose controls in most cases. When the
-/// window closes, set your stored `Option<ControlHandle>` to `None`.
+/// window closes, set your stored `Option<ControlHandle>` to `None`. A
+/// handle kept after that is harmless: its methods check that the control
+/// still exists ([`is_live`](Self::is_live)) and do nothing (or give 0)
+/// once it is gone, as [`ControlId`]'s do.
 ///
 /// # Example
 ///
@@ -619,8 +646,9 @@ impl ControlHit {
         let control = self.control;
         if self.is_thumb() {
             // The Control Manager drags the thumb itself and sets the value.
+            let Some(raw) = control.live() else { return 0 };
             let before = control.value();
-            let part = action::track_plain(control.as_raw(), start);
+            let part = action::track_plain(raw, start);
             let after = control.value();
             if after != before {
                 on_change(after);
@@ -771,6 +799,40 @@ mod create_impls {
             } else {
                 Some(ControlHandle(handle))
             }
+        }
+    }
+}
+
+// ============================================================================
+// Is a control still there? (At the end: see the crate's note on panic
+// locations.)
+// ============================================================================
+
+mod live_impls {
+    use super::*;
+
+    impl ControlId {
+        /// True while the control exists: it is in the control list of an
+        /// open window (see `windows::is_live_control`). Closing a window
+        /// disposes of its controls.
+        #[inline]
+        pub fn is_live(&self) -> bool {
+            crate::windows::is_live_control(self.0)
+        }
+
+        /// The control, while it exists.
+        #[inline]
+        pub(super) fn live(&self) -> Option<sys::ControlHandle> {
+            if self.is_live() { Some(self.0) } else { None }
+        }
+    }
+
+    impl ControlHandle {
+        /// True while the control exists (see [`ControlId::is_live`]): its
+        /// window has not been closed, and it has not been disposed of.
+        #[inline]
+        pub fn is_live(&self) -> bool {
+            crate::windows::is_live_control(self.0)
         }
     }
 }

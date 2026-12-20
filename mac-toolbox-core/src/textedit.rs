@@ -409,11 +409,14 @@ impl TextStyle {
 ///
 /// `TextEditId` does NOT represent ownership and will not dispose the
 /// TextEdit record when dropped.
+///
+/// It borrows the [`TextEditHandle`] it came from (`'a`): the handle's drop
+/// disposes of the record (`TEDispose`), so an id cannot outlive it.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 #[repr(transparent)]
-pub struct TextEditId(sys::TEHandle);
+pub struct TextEditId<'a>(sys::TEHandle, core::marker::PhantomData<&'a TextEditHandle>);
 
-impl TextEditId {
+impl TextEditId<'_> {
     /// Create a TextEditId from a raw handle.
     ///
     /// # Safety
@@ -423,7 +426,7 @@ impl TextEditId {
     #[allow(dead_code)]
     pub unsafe fn from_raw(handle: sys::TEHandle) -> Self {
         crate::main_thread::assert_main("textedit::TextEditId::from_raw");
-        Self(handle)
+        Self(handle, core::marker::PhantomData)
     }
 
     /// Get the raw TEHandle.
@@ -1049,8 +1052,8 @@ impl TextEditHandle {
 
     /// Get a TextEditId for this handle (for comparison purposes).
     #[inline]
-    pub fn id(&self) -> TextEditId {
-        TextEditId(self.0)
+    pub fn id(&self) -> TextEditId<'_> {
+        TextEditId(self.0, core::marker::PhantomData)
     }
 
     // Delegate all operations to TextEditId methods
@@ -1367,20 +1370,20 @@ impl Drop for TextEditHandle {
 }
 
 // PartialEq implementations for TextEditHandle <-> TextEditId comparison
-impl PartialEq<TextEditId> for TextEditHandle {
-    fn eq(&self, other: &TextEditId) -> bool {
+impl PartialEq<TextEditId<'_>> for TextEditHandle {
+    fn eq(&self, other: &TextEditId<'_>) -> bool {
         self.0 == other.0
     }
 }
 
-impl PartialEq<TextEditHandle> for TextEditId {
+impl PartialEq<TextEditHandle> for TextEditId<'_> {
     fn eq(&self, other: &TextEditHandle) -> bool {
         self.0 == other.0
     }
 }
 
-impl PartialEq<TextEditId> for Option<TextEditHandle> {
-    fn eq(&self, other: &TextEditId) -> bool {
+impl PartialEq<TextEditId<'_>> for Option<TextEditHandle> {
+    fn eq(&self, other: &TextEditId<'_>) -> bool {
         match self {
             Some(handle) => handle.0 == other.0,
             None => false,
@@ -1388,7 +1391,7 @@ impl PartialEq<TextEditId> for Option<TextEditHandle> {
     }
 }
 
-impl PartialEq<Option<TextEditHandle>> for TextEditId {
+impl PartialEq<Option<TextEditHandle>> for TextEditId<'_> {
     fn eq(&self, other: &Option<TextEditHandle>) -> bool {
         match other {
             Some(handle) => self.0 == handle.0,
@@ -1413,7 +1416,7 @@ impl TextEdit for TextEditHandle {
     }
 }
 
-impl TextEdit for TextEditId {
+impl TextEdit for TextEditId<'_> {
     fn as_raw(&self) -> sys::TEHandle {
         self.0
     }
@@ -1425,7 +1428,7 @@ impl TextEdit for &TextEditHandle {
     }
 }
 
-impl TextEdit for &TextEditId {
+impl TextEdit for &TextEditId<'_> {
     fn as_raw(&self) -> sys::TEHandle {
         self.0
     }
@@ -1474,7 +1477,7 @@ mod interop_impls {
         te_len(te) == len + bytes.len()
     }
 
-    impl TextEditId {
+    impl TextEditId<'_> {
         /// Inserts `text` (Mac OS Roman) at the insertion point, replacing
         /// nothing; `false`, and nothing inserted, when the record would then
         /// hold more than [`MAX_TEXT_LEN`] bytes. Text from Rust becomes Mac OS

@@ -70,6 +70,7 @@ impl<T> HVec<T> {
     /// Try to create a new empty HVec with the given initial capacity.
     #[inline]
     pub fn try_with_capacity(capacity: usize) -> Result<Self, HandleError> {
+        let () = crate::handle::FitsBlock::<T>::CHECK;
         let size = capacity
             .checked_mul(mem::size_of::<T>())
             .unwrap_or(usize::MAX);
@@ -317,7 +318,7 @@ impl<T> HVec<T> {
             return Ok(());
         }
 
-        let new_cap = required.max(self.capacity() * 2);
+        let new_cap = required.max(self.capacity().saturating_mul(2));
         self.resize_capacity(new_cap)
     }
 
@@ -940,144 +941,54 @@ impl<T> IntoIterator for HVec<T> {
     }
 }
 
-/// A borrowing iterator over a locked `HVec`'s elements.
-///
-/// This struct is created by calling `into_iter` on an `HVecRef` (`for x in
-/// v.lock()`); the guard, and with it the lock, lives as long as the
-/// iterator. (`&HVec` is not iterable: a lock takes `&mut`; iterate
-/// `v.lock()`, or use `v.with(|s| ...)`.)
-pub struct HVecIter<'a, T> {
-    guard: HVecRef<'a, T>,
-    index: usize,
-}
+// Iterating a locked `HVec`: by reference to its guard, so that no item can
+// outlive the guard (and with it the lock). A guard taken by value would have
+// to give items that live as long as the vector's borrow, which the guard's
+// drop (which unlocks the block) ends first.
 
-impl<'a, T> Iterator for HVecIter<'a, T> {
-    type Item = &'a T;
+impl<'g, T> IntoIterator for &'g HVecRef<'_, T> {
+    type Item = &'g T;
+    type IntoIter = core::slice::Iter<'g, T>;
 
-    #[inline]
-    fn next(&mut self) -> Option<Self::Item> {
-        let len = self.guard.vec.len.get();
-        if self.index >= len {
-            return None;
-        }
-        let value = unsafe { &*self.guard.ptr.add(self.index) };
-        self.index += 1;
-        Some(value)
-    }
-
-    #[inline]
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        let remaining = self.guard.vec.len.get() - self.index;
-        (remaining, Some(remaining))
-    }
-}
-
-impl<T> ExactSizeIterator for HVecIter<'_, T> {}
-
-/// A mutable borrowing iterator that locks the `HVec` for the duration of iteration.
-///
-/// This struct is created by calling `into_iter` on `&mut HVec<T>` or on an
-/// `HVecRefMut`.
-pub struct HVecIterMut<'a, T> {
-    guard: HVecRefMut<'a, T>,
-    index: usize,
-}
-
-impl<'a, T> Iterator for HVecIterMut<'a, T> {
-    type Item = &'a mut T;
-
-    #[inline]
-    fn next(&mut self) -> Option<Self::Item> {
-        let len = self.guard.vec.len.get();
-        if self.index >= len {
-            return None;
-        }
-        // Safety: we have exclusive access via HVecRefMut, and each index is only
-        // returned once, so we can safely create a mutable reference with 'a lifetime
-        let value = unsafe { &mut *self.guard.ptr.add(self.index) };
-        self.index += 1;
-        Some(value)
-    }
-
-    #[inline]
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        let remaining = self.guard.vec.len.get() - self.index;
-        (remaining, Some(remaining))
-    }
-}
-
-impl<T> ExactSizeIterator for HVecIterMut<'_, T> {}
-
-// IntoIterator for the guard types (allows `for x in hv.lock()`)
-
-impl<'a, T> IntoIterator for HVecRef<'a, T> {
-    type Item = &'a T;
-    type IntoIter = HVecIter<'a, T>;
-
-    /// Converts an `HVecRef` into an iterator.
-    ///
-    /// # Example
+    /// Iterates the elements while the guard lives.
     ///
     /// ```rust,ignore
     /// let mut v = hvec![1, 2, 3];
-    /// for val in v.lock() {
-    ///     // val is &i32
+    /// for val in &v.lock() {
+    ///     // val is &i32, valid while the guard (a temporary of the loop) lives
     /// }
     /// ```
     #[inline]
     fn into_iter(self) -> Self::IntoIter {
-        HVecIter {
-            guard: self,
-            index: 0,
-        }
+        self.as_slice().iter()
     }
 }
 
-impl<'a, T> IntoIterator for HVecRefMut<'a, T> {
-    type Item = &'a mut T;
-    type IntoIter = HVecIterMut<'a, T>;
+impl<'g, T> IntoIterator for &'g HVecRefMut<'_, T> {
+    type Item = &'g T;
+    type IntoIter = core::slice::Iter<'g, T>;
 
-    /// Converts an `HVecRefMut` into an iterator.
-    ///
-    /// # Example
+    #[inline]
+    fn into_iter(self) -> Self::IntoIter {
+        self.as_slice().iter()
+    }
+}
+
+impl<'g, T> IntoIterator for &'g mut HVecRefMut<'_, T> {
+    type Item = &'g mut T;
+    type IntoIter = core::slice::IterMut<'g, T>;
+
+    /// Iterates the elements mutably while the guard lives.
     ///
     /// ```rust,ignore
     /// let mut v = hvec![1, 2, 3];
-    /// for val in v.lock_mut() {
+    /// for val in &mut v.lock_mut() {
     ///     *val *= 2;
     /// }
     /// ```
     #[inline]
     fn into_iter(self) -> Self::IntoIter {
-        HVecIterMut {
-            guard: self,
-            index: 0,
-        }
-    }
-}
-
-impl<'a, T> IntoIterator for &'a mut HVec<T> {
-    type Item = &'a mut T;
-    type IntoIter = HVecIterMut<'a, T>;
-
-    /// Creates an iterator that locks the `HVec` and yields mutable references to elements.
-    ///
-    /// The handle is locked when the iterator is created and unlocked when dropped.
-    ///
-    /// # Example
-    ///
-    /// ```rust,ignore
-    /// let mut v = hvec![1, 2, 3];
-    /// for val in &mut v {
-    ///     *val *= 2;
-    /// }
-    /// ```
-    #[inline]
-    fn into_iter(self) -> Self::IntoIter {
-        HVecIterMut {
-            guard: self.lock_mut(),
-            index: 0,
-        }
+        self.as_mut_slice().iter_mut()
     }
 }
 

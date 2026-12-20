@@ -329,3 +329,18 @@ pub unsafe fn h_lock_hi(h: sys::Handle) {
 pub fn has_styled_text() -> bool {
     !is_64k_rom() && trap_available(0xA83D)
 }
+
+/// Puts back only the lock of a handle's `state` (from [`h_get_state`]):
+/// unlocks it if it was unlocked then, and leaves every other flag as it is
+/// now. For a lock on a handle that the Toolbox shares (a resource's), whose
+/// purgeable and resource flags the Toolbox may change while it is locked.
+///
+/// # Safety
+///
+/// `h` must be a valid handle.
+#[inline]
+pub unsafe fn h_restore_lock(h: sys::Handle, state: i8) {
+    if state as u8 & 0x80 == 0 {
+        sys::HUnlock(h);
+    }
+}

@@ -112,8 +112,11 @@ where
     /// The capacity will be rounded up to the next power of two.
     /// Returns `Err` if memory allocation fails.
     pub fn try_with_capacity(capacity: usize) -> Result<Self, HandleError> {
-        let capacity = capacity.max(4).next_power_of_two();
-        let size = capacity * mem::size_of::<Bucket<K, V>>();
+        let () = crate::handle::FitsBlock::<Bucket<K, V>>::CHECK;
+        // Checked: a wrapped size would allocate too small a block for the
+        // `capacity` buckets written below.
+        let capacity = capacity.max(4).checked_next_power_of_two().ok_or(HandleError::OutOfMemory)?;
+        let size = capacity.checked_mul(mem::size_of::<Bucket<K, V>>()).ok_or(HandleError::OutOfMemory)?;
         let raw = RawHandle::try_new(size)?;
 
         // Initialize all buckets to Empty (the loop calls nothing, so the

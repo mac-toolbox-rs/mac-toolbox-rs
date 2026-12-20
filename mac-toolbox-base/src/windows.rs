@@ -132,6 +132,10 @@ pub mod proc_id {
 ///
 /// For most Mac OS 8/9 applications, use [`WindowRef`] instead, which
 /// supports Color QuickDraw.
+///
+/// It can outlive its window (it is `Copy`, and [`OwnedBWWindow`] disposes of
+/// the window when dropped): as with [`WindowId`], each method does nothing
+/// once the window is closed, and [`BWWindow::as_ptr`] panics.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BWWindowRef(sys::WindowRef);
 
@@ -156,31 +160,36 @@ impl BWWindowRef {
     /// Show the window.
     #[inline]
     pub fn show(&self) {
-        unsafe { sys::ShowWindow(self.0) }
+        let Some(w) = self.open() else { return };
+        unsafe { sys::ShowWindow(w) }
     }
 
     /// Hide the window.
     #[inline]
     pub fn hide(&self) {
-        unsafe { sys::HideWindow(self.0) }
+        let Some(w) = self.open() else { return };
+        unsafe { sys::HideWindow(w) }
     }
 
     /// Select this window (bring to front and activate).
     #[inline]
     pub fn select(&self) {
-        unsafe { sys::SelectWindow(self.0) }
+        let Some(w) = self.open() else { return };
+        unsafe { sys::SelectWindow(w) }
     }
 
     /// Bring window to front without activating.
     #[inline]
     pub fn bring_to_front(&self) {
-        unsafe { sys::BringToFront(self.0) }
+        let Some(w) = self.open() else { return };
+        unsafe { sys::BringToFront(w) }
     }
 
     /// Set this window as the current graphics port.
     #[inline]
     pub fn set_port_internal(&self) {
-        unsafe { sys::SetPort(self.0) }
+        let Some(w) = self.open() else { return };
+        unsafe { sys::SetPort(w) }
     }
 
     /// Set the window's title. `false`, and the title unchanged, when the
@@ -188,49 +197,57 @@ impl BWWindowRef {
     /// low-space state (`mem::low_space`).
     #[inline]
     pub fn set_title(&self, title: &pstr) -> bool {
-        set_window_title(self.0, title)
+        let Some(w) = self.open() else { return Default::default() };
+        set_window_title(w, title)
     }
 
     /// Set the window's reference constant (user data).
     #[inline]
     pub fn set_ref_con(&self, data: i32) {
-        unsafe { sys::SetWRefCon(self.0, data) }
+        let Some(w) = self.open() else { return };
+        unsafe { sys::SetWRefCon(w, data) }
     }
 
     /// Get the window's reference constant (user data).
     #[inline]
     pub fn get_ref_con(&self) -> i32 {
-        unsafe { sys::GetWRefCon(self.0) }
+        let Some(w) = self.open() else { return Default::default() };
+        unsafe { sys::GetWRefCon(w) }
     }
 
     /// Begin an update operation.
     #[inline]
     pub fn begin_update(&self) {
-        unsafe { sys::BeginUpdate(self.0) }
+        let Some(w) = self.open() else { return };
+        unsafe { sys::BeginUpdate(w) }
     }
 
     /// End an update operation.
     #[inline]
     pub fn end_update(&self) {
-        unsafe { sys::EndUpdate(self.0) }
+        let Some(w) = self.open() else { return };
+        unsafe { sys::EndUpdate(w) }
     }
 
     /// Draw the grow icon in the lower-right corner.
     #[inline]
     pub fn draw_grow_icon(&self) {
-        unsafe { sys::DrawGrowIcon(self.0) }
+        let Some(w) = self.open() else { return };
+        unsafe { sys::DrawGrowIcon(w) }
     }
 
     /// Drag the window, following the mouse until released.
     #[inline]
     pub fn drag(&self, start: crate::quickdraw::Point, bounds: &Rect) {
-        unsafe { sys::DragWindow(self.0, start.to_sys(), &bounds.0) }
+        let Some(w) = self.open() else { return };
+        unsafe { sys::DragWindow(w, start.to_sys(), &bounds.0) }
     }
 
     /// Track a click in the grow box and return the new size.
     #[inline]
     pub fn grow(&self, start: crate::quickdraw::Point, size_limits: &Rect) -> (i16, i16) {
-        let result = unsafe { sys::GrowWindow(self.0, start.to_sys(), &size_limits.0) };
+        let Some(w) = self.open() else { return Default::default() };
+        let result = unsafe { sys::GrowWindow(w, start.to_sys(), &size_limits.0) };
         let width = (result & 0xFFFF) as i16;
         let height = ((result >> 16) & 0xFFFF) as i16;
         (width, height)
@@ -239,22 +256,27 @@ impl BWWindowRef {
     /// Resize the window to the specified dimensions.
     #[inline]
     pub fn size(&self, width: i16, height: i16, update: bool) {
-        unsafe { sys::SizeWindow(self.0, width, height, if update { 1 } else { 0 }) }
+        let Some(w) = self.open() else { return };
+        unsafe { sys::SizeWindow(w, width, height, if update { 1 } else { 0 }) }
     }
 
     /// Zoom the window in or out.
     #[inline]
     pub fn zoom(&self, part_code: i16, front: bool) {
+        let Some(w) = self.open() else { return };
         // The 64K ROM has no zoom box (ZoomWindow, A83A): nothing to do.
         if crate::compat::is_64k_rom() {
             return;
         }
-        unsafe { sys::ZoomWindow(self.0, part_code, if front { 1 } else { 0 }) }
+        unsafe { sys::ZoomWindow(w, part_code, if front { 1 } else { 0 }) }
     }
 
     /// Invalidate a rectangle in the window, adding it to the update region.
     #[inline]
     pub fn inval_rect(&self, rect: &Rect) {
+        if self.open().is_none() {
+            return;
+        }
         self.set_port_internal();
         unsafe { sys::InvalRect(&rect.0) }
     }
@@ -262,7 +284,8 @@ impl BWWindowRef {
     /// Track a click in the close box until the mouse is released.
     #[inline]
     pub fn track_go_away(&self, start: crate::quickdraw::Point) -> bool {
-        unsafe { sys::TrackGoAway(self.0, start.to_sys()) != 0 }
+        let Some(w) = self.open() else { return Default::default() };
+        unsafe { sys::TrackGoAway(w, start.to_sys()) != 0 }
     }
 
     /// Track a click in the zoom box until the mouse is released.
@@ -271,11 +294,12 @@ impl BWWindowRef {
     /// The `part_code` should be the part code from FindWindow (inZoomIn or inZoomOut).
     #[inline]
     pub fn track_box(&self, start: crate::quickdraw::Point, part_code: i16) -> bool {
+        let Some(w) = self.open() else { return Default::default() };
         // The 64K ROM has no zoom box (TrackBox, A83B).
         if crate::compat::is_64k_rom() {
             return false;
         }
-        unsafe { sys::TrackBox(self.0, start.to_sys(), part_code) != 0 }
+        unsafe { sys::TrackBox(w, start.to_sys(), part_code) != 0 }
     }
 }
 
@@ -285,9 +309,11 @@ impl BWWindow for BWWindowRef {
         *self
     }
 
+    /// The window; panics when it has been closed (see [`BWWindowRef`]).
+    #[track_caller]
     #[inline]
     fn as_ptr(&self) -> sys::WindowRef {
-        self.0
+        self.open().expect("BWWindowRef: the window is closed")
     }
 }
 
@@ -298,8 +324,9 @@ impl BWWindow for &BWWindowRef {
     }
 
     #[inline]
+    #[track_caller]
     fn as_ptr(&self) -> sys::WindowRef {
-        self.0
+        BWWindow::as_ptr(*self)
     }
 }
 
@@ -549,6 +576,13 @@ impl BWWindow for &OwnedBWWindow {
 /// `WindowId` does NOT represent ownership - you cannot close a window with just an ID.
 /// To close a window, you need the owning `WindowHandle`.
 ///
+/// **An id can outlive its window** (it is `Copy`): each method first checks
+/// that the window is still open (in the Window Manager's window list), and
+/// for a closed one does nothing (a method that gives a value gives 0, false
+/// or `(0, 0)`); [`Window::as_ptr`], through which every call that takes a
+/// `Window` reaches it, panics. [`is_open`](Self::is_open) asks. A window
+/// opened later may have the same address, and then the old id names it.
+///
 /// # Example
 ///
 /// ```rust,ignore
@@ -589,31 +623,36 @@ impl WindowId {
     /// Show the window.
     #[inline]
     pub fn show(&self) {
-        unsafe { sys::ShowWindow(self.0) }
+        let Some(w) = self.open() else { return };
+        unsafe { sys::ShowWindow(w) }
     }
 
     /// Hide the window.
     #[inline]
     pub fn hide(&self) {
-        unsafe { sys::HideWindow(self.0) }
+        let Some(w) = self.open() else { return };
+        unsafe { sys::HideWindow(w) }
     }
 
     /// Select this window (bring to front and activate).
     #[inline]
     pub fn select(&self) {
-        unsafe { sys::SelectWindow(self.0) }
+        let Some(w) = self.open() else { return };
+        unsafe { sys::SelectWindow(w) }
     }
 
     /// Bring window to front without activating.
     #[inline]
     pub fn bring_to_front(&self) {
-        unsafe { sys::BringToFront(self.0) }
+        let Some(w) = self.open() else { return };
+        unsafe { sys::BringToFront(w) }
     }
 
     /// Set this window as the current graphics port.
     #[inline]
     pub fn set_port_internal(&self) {
-        unsafe { sys::SetPort(self.0) }
+        let Some(w) = self.open() else { return };
+        unsafe { sys::SetPort(w) }
     }
 
     /// Set the window's title. `false`, and the title unchanged, when the
@@ -621,49 +660,57 @@ impl WindowId {
     /// low-space state (`mem::low_space`).
     #[inline]
     pub fn set_title(&self, title: &pstr) -> bool {
-        set_window_title(self.0, title)
+        let Some(w) = self.open() else { return Default::default() };
+        set_window_title(w, title)
     }
 
     /// Set the window's reference constant (user data).
     #[inline]
     pub fn set_ref_con(&self, data: i32) {
-        unsafe { sys::SetWRefCon(self.0, data) }
+        let Some(w) = self.open() else { return };
+        unsafe { sys::SetWRefCon(w, data) }
     }
 
     /// Get the window's reference constant (user data).
     #[inline]
     pub fn get_ref_con(&self) -> i32 {
-        unsafe { sys::GetWRefCon(self.0) }
+        let Some(w) = self.open() else { return Default::default() };
+        unsafe { sys::GetWRefCon(w) }
     }
 
     /// Begin an update operation.
     #[inline]
     pub fn begin_update(&self) {
-        unsafe { sys::BeginUpdate(self.0) }
+        let Some(w) = self.open() else { return };
+        unsafe { sys::BeginUpdate(w) }
     }
 
     /// End an update operation.
     #[inline]
     pub fn end_update(&self) {
-        unsafe { sys::EndUpdate(self.0) }
+        let Some(w) = self.open() else { return };
+        unsafe { sys::EndUpdate(w) }
     }
 
     /// Draw the grow icon in the lower-right corner.
     #[inline]
     pub fn draw_grow_icon(&self) {
-        unsafe { sys::DrawGrowIcon(self.0) }
+        let Some(w) = self.open() else { return };
+        unsafe { sys::DrawGrowIcon(w) }
     }
 
     /// Drag the window, following the mouse until released.
     #[inline]
     pub fn drag(&self, start: crate::quickdraw::Point, bounds: &Rect) {
-        unsafe { sys::DragWindow(self.0, start.to_sys(), &bounds.0) }
+        let Some(w) = self.open() else { return };
+        unsafe { sys::DragWindow(w, start.to_sys(), &bounds.0) }
     }
 
     /// Track a click in the grow box and return the new size.
     #[inline]
     pub fn grow(&self, start: crate::quickdraw::Point, size_limits: &Rect) -> (i16, i16) {
-        let result = unsafe { sys::GrowWindow(self.0, start.to_sys(), &size_limits.0) };
+        let Some(w) = self.open() else { return Default::default() };
+        let result = unsafe { sys::GrowWindow(w, start.to_sys(), &size_limits.0) };
         let width = (result & 0xFFFF) as i16;
         let height = ((result >> 16) & 0xFFFF) as i16;
         (width, height)
@@ -672,22 +719,27 @@ impl WindowId {
     /// Resize the window to the specified dimensions.
     #[inline]
     pub fn size(&self, width: i16, height: i16, update: bool) {
-        unsafe { sys::SizeWindow(self.0, width, height, if update { 1 } else { 0 }) }
+        let Some(w) = self.open() else { return };
+        unsafe { sys::SizeWindow(w, width, height, if update { 1 } else { 0 }) }
     }
 
     /// Zoom the window in or out.
     #[inline]
     pub fn zoom(&self, part_code: i16, front: bool) {
+        let Some(w) = self.open() else { return };
         // The 64K ROM has no zoom box (ZoomWindow, A83A): nothing to do.
         if crate::compat::is_64k_rom() {
             return;
         }
-        unsafe { sys::ZoomWindow(self.0, part_code, if front { 1 } else { 0 }) }
+        unsafe { sys::ZoomWindow(w, part_code, if front { 1 } else { 0 }) }
     }
 
     /// Invalidate a rectangle in the window, adding it to the update region.
     #[inline]
     pub fn inval_rect(&self, rect: &Rect) {
+        if self.open().is_none() {
+            return;
+        }
         self.set_port_internal();
         unsafe { sys::InvalRect(&rect.0) }
     }
@@ -695,7 +747,8 @@ impl WindowId {
     /// Track a click in the close box until the mouse is released.
     #[inline]
     pub fn track_go_away(&self, start: crate::quickdraw::Point) -> bool {
-        unsafe { sys::TrackGoAway(self.0, start.to_sys()) != 0 }
+        let Some(w) = self.open() else { return Default::default() };
+        unsafe { sys::TrackGoAway(w, start.to_sys()) != 0 }
     }
 
     /// Track a click in the zoom box until the mouse is released.
@@ -704,31 +757,37 @@ impl WindowId {
     /// The `part_code` should be the part code from FindWindow (inZoomIn or inZoomOut).
     #[inline]
     pub fn track_box(&self, start: crate::quickdraw::Point, part_code: i16) -> bool {
+        let Some(w) = self.open() else { return Default::default() };
         // The 64K ROM has no zoom box (TrackBox, A83B).
         if crate::compat::is_64k_rom() {
             return false;
         }
-        unsafe { sys::TrackBox(self.0, start.to_sys(), part_code) != 0 }
+        unsafe { sys::TrackBox(w, start.to_sys(), part_code) != 0 }
     }
 
     /// Draw all controls in this window.
     #[inline]
     pub fn draw_controls(&self) {
-        unsafe { sys::DrawControls(self.0) }
+        let Some(w) = self.open() else { return };
+        unsafe { sys::DrawControls(w) }
     }
 }
 
 impl Window for WindowId {
+    /// The window; panics when it has been closed (see [`WindowId`]), as
+    /// everything that takes a `Window` uses the pointer.
+    #[track_caller]
     #[inline]
     fn as_ptr(&self) -> sys::WindowRef {
-        self.0
+        self.open().expect("WindowId: the window is closed")
     }
 }
 
 impl Window for &WindowId {
+    #[track_caller]
     #[inline]
     fn as_ptr(&self) -> sys::WindowRef {
-        self.0
+        Window::as_ptr(*self)
     }
 }
 
@@ -1091,4 +1150,91 @@ fn set_window_title(window: sys::WindowRef, title: &pstr) -> bool {
     }
     unsafe { sys::SetWTitle(window, title.as_ptr()) };
     true
+}
+
+// ============================================================================
+// Is a window still open? (At the end: see the crate's note on panic
+// locations.)
+// ============================================================================
+
+/// True while `window` is one of the program's open windows: in the Window
+/// Manager's window list (`WindowList`, hidden windows and dialogs included).
+/// A window id is `Copy` and can outlive its window; this is how its methods
+/// know. Reads nothing through `window`.
+#[inline]
+pub fn is_open(window: sys::WindowRef) -> bool {
+    crate::main_thread::assert_main("windows::is_open");
+    if window.is_null() {
+        return false;
+    }
+    // Safety: the list's records are the Window Manager's live windows.
+    let mut each = unsafe { sys::LMGetWindowList() };
+    while !each.is_null() {
+        if each as sys::WindowRef == window {
+            return true;
+        }
+        each = unsafe { (*each).nextWindow };
+    }
+    false
+}
+
+/// True while `control` is a control of one of the program's open windows:
+/// in the control list of a window in the window list. Closing a window
+/// disposes of its controls, and a control handle (`Copy` ids and the
+/// handles in `mac_toolbox_core::controls`) can outlive it; this is how their
+/// methods know. Reads nothing through `control`.
+#[inline]
+pub fn is_live_control(control: sys::ControlHandle) -> bool {
+    crate::main_thread::assert_main("windows::is_live_control");
+    if control.is_null() {
+        return false;
+    }
+    // Safety: the window list and each window's control list are the
+    // Toolbox's live records; nothing here moves memory.
+    unsafe {
+        let mut window = sys::LMGetWindowList();
+        while !window.is_null() {
+            let mut each = (*window).controlList;
+            while !each.is_null() {
+                if each == control {
+                    return true;
+                }
+                each = (**each).nextControl;
+            }
+            window = (*window).nextWindow;
+        }
+    }
+    false
+}
+
+mod open_impls {
+    use super::*;
+
+    impl WindowId {
+        /// True while the window is open (see [`is_open`]).
+        #[inline]
+        pub fn is_open(&self) -> bool {
+            is_open(self.0)
+        }
+
+        /// The window, while it is open.
+        #[inline]
+        pub(super) fn open(&self) -> Option<sys::WindowRef> {
+            if is_open(self.0) { Some(self.0) } else { None }
+        }
+    }
+
+    impl BWWindowRef {
+        /// True while the window is open (see [`is_open`]).
+        #[inline]
+        pub fn is_open(&self) -> bool {
+            is_open(self.0)
+        }
+
+        /// The window, while it is open.
+        #[inline]
+        pub(super) fn open(&self) -> Option<sys::WindowRef> {
+            if is_open(self.0) { Some(self.0) } else { None }
+        }
+    }
 }

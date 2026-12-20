@@ -81,7 +81,10 @@ pub struct Hrc<T> {
     /// `Hrc` instances to share the same handle. The handle is only disposed
     /// when the reference count reaches zero.
     handle: sys::Handle,
-    _marker: PhantomData<T>,
+    /// Owns a `T`, and is invariant in it: `lock_mut(&self)` writes a `T`
+    /// through a shared reference (as `RefCell`), so a covariant `Hrc` would
+    /// let `&Hrc<&'static str>` store a shorter-lived `&str`.
+    _marker: PhantomData<Cell<T>>,
 }
 
 impl<T> Hrc<T> {
@@ -98,6 +101,7 @@ impl<T> Hrc<T> {
     ///
     /// Returns `Err` if memory allocation fails.
     pub fn try_new(value: T) -> Result<Self, HandleError> {
+        let () = super::FitsBlock::<HrcInner<T>>::CHECK;
         let size = mem::size_of::<HrcInner<T>>();
 
         // Use RawHandle for allocation (proper error handling)
@@ -328,6 +332,12 @@ impl<T> Clone for Hrc<T> {
         unsafe {
             let inner = self.inner();
             let count = (*inner).count.get();
+            // As `Rc`: clones forgotten (`mem::forget`) could wrap the count
+            // and dispose of the block under the live ones.
+            // The count is left as it was: a panic here is sound.
+            if count == usize::MAX {
+                panic!("Hrc::clone: reference count overflow");
+            }
             (*inner).count.set(count + 1);
         }
 
