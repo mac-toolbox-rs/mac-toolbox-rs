@@ -1,5 +1,8 @@
 # mac-toolbox-rs
 
+[![built with clang-retro](https://clang-retro.github.io/assets/brand/badges/built-with.svg)](https://clang-retro.github.io/)
+[![target: Mac OS](https://clang-retro.github.io/assets/brand/badges/macos.svg)](https://clang-retro.github.io/mac-sdk/)
+
 Safe Rust bindings and an application framework for the classic Macintosh Toolbox. One source builds for three targets:
 
 | Target | Runs on | Output |

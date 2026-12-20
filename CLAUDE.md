@@ -276,7 +276,7 @@ run_app!(Counter);                               // or run_dialog!(Sample { .. }
   | Quit | 16 · 1 | 61 · 1 | 182 · 2 |
 
   `CODE 1` is 912, 968 and 3,348 bytes. The m68k back end's output changes a good deal with small changes to the source, so measure again after touching `runtime.rs` or what the macro writes.
-- **What has been run:** all three examples on the Plus (System 3.0), with every part of `salt_road`: screens, menus by mouse and by Command key, a desk accessory, Cut and Paste in a field, both alerts, the timer, painting, Save As and Open. PowerPC and A/UX builds link and their resources pass `check-resources`, but have not been run.
+- **What has been run:** all three examples on the Plus (System 3.0), with every part of `salt_road`: screens, menus by mouse and by Command key, a desk accessory, Cut and Paste in a field, both alerts, the timer, painting, Save As and Open. `counter` for PowerPC on a Power Macintosh 9500 with System 7.5.3 in Infinite Mac (the docs site's playground, `playground/README.md`), which found that the default button's outline needs a routine descriptor there (`outline_proc` in `toolbox/mac.rs`). The other PowerPC builds and the A/UX builds link and their resources pass `check-resources`, but have not been run.
 - **Not done yet:** `Image`/`Picture` items have not been run on a Mac (nothing in the repo makes a `PICT`); a slider's arrows and page areas do nothing, since the Dialog Manager only tracks the thumb; an application has one window (itself) and its modal dialogs; a window larger than the screen is not reported (the Plus has 512 by 342); there are no Apple events, so the Finder of System 7 cannot ask the program to quit.
 
 ## No `unsafe` in application code

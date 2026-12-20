@@ -1,0 +1,32 @@
+# The crate the compile server builds: the reader's program is written to
+# src/main.rs before each build. It has its own workspace and target folder
+# (../target), so the framework's crates stay compiled between builds and a
+# build compiles only the program (about a second, fat LTO included).
+[package]
+name = "playground"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "playground"
+path = "src/main.rs"
+
+[dependencies]
+mac-toolbox-core = { path = "../../mac-toolbox-core" }
+mac-toolbox-app = { path = "../../mac-toolbox-app" }
+mac-toolbox-gui = { path = "../../mac-toolbox-gui" }
+mac-toolbox-macros = { path = "../../mac-toolbox-macros" }
+
+[features]
+default = ["panic_alert"]
+panic_alert = ["mac-toolbox-gui/panic_alert", "mac-toolbox-app/panic_alert"]
+
+[profile.release]
+strip = "none"
+opt-level = "z"
+lto = false              # the 68k build turns it on (CARGO_PROFILE_RELEASE_LTO=fat)
+codegen-units = 1
+panic = "abort"
+
+[workspace]

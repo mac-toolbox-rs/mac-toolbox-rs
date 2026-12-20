@@ -245,3 +245,11 @@ examples:
     @echo "=== GUI Examples (mac-toolbox-gui) ==="
     @echo ""
     @ls -1 mac-toolbox-gui/examples/*.rs | xargs -I {} basename {} .rs
+
+# Build the documentation site into site/ (MkDocs; `pip install -r .docs/requirements.txt` first, or a venv in .venv)
+docs:
+    @if [ -x .venv/bin/mkdocs ]; then .venv/bin/mkdocs build --strict; else mkdocs build --strict; fi
+
+# Serve the documentation site at http://127.0.0.1:8000, rebuilding on changes
+docs-serve:
+    @if [ -x .venv/bin/mkdocs ]; then .venv/bin/mkdocs serve; else mkdocs serve; fi

@@ -2,3 +2,10 @@ target/
 .cargo
 __pycache__/
 .DS_Store
+site/
+.venv/
+playground/target/
+playground/runs/
+playground/launcher/out/
+playground/template/src/main.rs
+playground/template/Cargo.lock
