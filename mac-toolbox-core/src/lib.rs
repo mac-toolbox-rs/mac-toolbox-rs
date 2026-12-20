@@ -227,13 +227,16 @@ pub mod panic;
 /// 68k sets the stack's size (`stack`: `#[mac_main(stack = BYTES)]`, 0 for
 /// [`mem::default_stack_size`]; see [`mem::set_stack_size`]), then with
 /// the feature `panic_alert` sets aside the memory the panic alert needs
-/// ([`panic::reserve_memory`]).
+/// ([`panic::reserve_memory`]); then, on 68k, the memory reserve that the
+/// Toolbox gets when the heap is full (`mem::reserve_intact`; nothing with
+/// std, on A/UX or on PowerPC).
 #[doc(hidden)]
 #[inline(always)]
 pub fn __at_start(stack: usize) {
     mac_toolbox_base::mem::__start_stack(stack);
     #[cfg(feature = "panic_alert")]
     panic::reserve_memory();
+    mac_toolbox_base::mem::__install_reserve();
 }
 
 // The serial ports (mac-toolbox-base's)

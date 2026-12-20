@@ -299,6 +299,7 @@ impl SerialPort {
         }
         #[cfg(not(all(target_arch = "m68k", not(target_os = "aux"))))]
         {
+            let _ = on;
             Err(OsError(-4)) // unimpErr: only on a 68k Mac's SCC
         }
     }

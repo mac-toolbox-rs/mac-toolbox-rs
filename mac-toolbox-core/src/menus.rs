@@ -47,7 +47,10 @@ pub struct Menu {
 impl Menu {
     /// Load a menu from a type-safe resource ID.
     ///
-    /// Returns `None` if the resource could not be found.
+    /// Returns `None` if the resource could not be found, or the heap has no
+    /// room for the menu and its `MDEF` (the Menu Manager does not check:
+    /// `GetMenu` measures the menu with the `MDEF`), or in the low-space
+    /// state (`mem::low_space`).
     ///
     /// # Example
     ///
@@ -58,7 +61,7 @@ impl Menu {
     #[inline]
     pub fn from_resource(id: ResourceId<MenuMarker>) -> Option<Self> {
         crate::main_thread::assert_main("menus::Menu::from_resource");
-        let handle = unsafe { sys::GetMenu(id.get()) };
+        let handle = load_menu(id.get());
         if handle.is_null() {
             None
         } else {
@@ -98,9 +101,12 @@ impl Menu {
     /// file_menu.insert(0);
     /// edit_menu.insert(0);
     /// ```
+    ///
+    /// `false`, and nothing inserted, when the heap has no room for the
+    /// menu list to grow (or in the low-space state).
     #[inline]
-    pub fn insert(&self, before_id: i16) {
-        unsafe { sys::InsertMenu(self.handle, before_id) };
+    pub fn insert(&self, before_id: i16) -> bool {
+        insert_menu(self.handle, before_id)
     }
 
     /// Add this menu to the menu list without putting it in the menu bar, as
@@ -112,9 +118,11 @@ impl Menu {
     ///     colors.insert_as_popup();
     /// }
     /// ```
+    ///
+    /// `false`, and nothing inserted, when the heap has no room for it.
     #[inline]
-    pub fn insert_as_popup(&self) {
-        unsafe { sys::InsertMenu(self.handle, -1) };
+    pub fn insert_as_popup(&self) -> bool {
+        insert_menu(self.handle, -1)
     }
 
     /// The number of items in the menu.
@@ -196,12 +204,12 @@ impl MenuBar {
     /// Append a menu to the end of the menu bar.
     ///
     /// Returns the loaded Menu if successful, or `None` if the resource
-    /// could not be found.
+    /// could not be found or there is no room for it (see
+    /// [`Menu::from_resource`]).
     #[inline]
     pub fn append(&self, menu_id: ResourceId<MenuMarker>) -> Option<Menu> {
         let menu = Menu::from_resource(menu_id)?;
-        unsafe { sys::InsertMenu(menu.handle, 0) };
-        Some(menu)
+        insert_menu(menu.handle, 0).then_some(menu)
     }
 
     /// Insert a menu before another menu.
@@ -214,8 +222,7 @@ impl MenuBar {
         before: ResourceId<MenuMarker>,
     ) -> Option<Menu> {
         let menu = Menu::from_resource(menu_id)?;
-        unsafe { sys::InsertMenu(menu.handle, before.get()) };
-        Some(menu)
+        insert_menu(menu.handle, before.get()).then_some(menu)
     }
 
     /// Draw the menu bar to reflect any changes.
@@ -443,7 +450,9 @@ mod interop_impls {
         #[inline]
         pub fn menu(&self, menu_id: ResourceId<MenuMarker>) -> Option<Menu> {
             let handle = unsafe { sys::GetMenuHandle(menu_id.get()) };
-            if handle.is_null() {
+            // A purged one (a purgeable `MENU` the program's file put in the
+            // menu bar) is not given out.
+            if handle.is_null() || unsafe { (*handle).is_null() } {
                 None
             } else {
                 Some(Menu { handle })
@@ -457,12 +466,18 @@ mod interop_impls {
         /// The text is taken as it is (`(`, `;` and the other characters that
         /// `AppendMenu` reads as an item's properties are plain text here). An
         /// empty text is set as one space: the Menu Manager's items must not
-        /// have an empty text.
+        /// have an empty text. `false`, and the text unchanged, when the heap
+        /// has no room for it (the menu grows and is measured again with its
+        /// `MDEF`), or in the low-space state.
         #[inline]
-        pub fn set_item_text(&self, item: i16, text: &crate::strings::pstr) {
+        pub fn set_item_text(&self, item: i16, text: &crate::strings::pstr) -> bool {
             const SPACE: [u8; 2] = [1, b' '];
+            if !menu_room(text.len() + 64) {
+                return false;
+            }
             let text = if text.is_empty() { SPACE.as_ptr() } else { text.as_ptr() };
             unsafe { sys::SetMenuItemText(self.handle, item, text) };
+            true
         }
 
         /// The text of item `item` (1 is the first); for Rust's side,
@@ -499,9 +514,67 @@ pub fn menu_key(key: u8) -> Option<MenuSelection> {
 
 impl Menu {
     /// Adds the names of every resource of a type as items (`AddResMenu`):
-    /// `*b"DRVR"` for the desk accessories of the Apple menu.
+    /// `*b"DRVR"` for the desk accessories of the Apple menu. `false`, and
+    /// nothing added, when the heap has no room for the names (32 bytes and
+    /// the item's 5 for each resource of the type), or in the low-space
+    /// state.
     #[inline]
-    pub fn add_resource_names(&self, res_type: [u8; 4]) {
+    pub fn add_resource_names(&self, res_type: [u8; 4]) -> bool {
+        let count = unsafe { sys::CountResources(u32::from_be_bytes(res_type)) }.max(0) as usize;
+        if !menu_room(count * 37 + 64) {
+            return false;
+        }
         unsafe { sys::AppendResMenu(self.handle, u32::from_be_bytes(res_type)) };
+        true
     }
+}
+
+/// Whether the Menu Manager can grow a menu by `bytes` and measure it again:
+/// the bytes and the standard `MDEF` 0 (loaded when it is not in memory),
+/// with the memory reserve in place (`mem::has_room_for`).
+#[inline]
+fn menu_room(bytes: usize) -> bool {
+    crate::mem::has_room_for(bytes, 1, &[(u32::from_be_bytes(*b"MDEF"), 0)])
+}
+
+/// `GetMenu` after a room check: the `MENU` resource, its handle, and the
+/// `MDEF` that measures it (`GetMenu` does not check its allocations).
+/// Null when there is no room or no such menu.
+///
+/// The menu's handle is the `MENU` resource's, which the Resource Manager
+/// may purge (a purgeable `MENU`) or dispose of (its file closed), while a
+/// `Menu` is `Copy` and the Menu Manager keeps the handle in the menu list:
+/// seen in Snow (2026-12-19), a purged one read through and drawn gave
+/// system error 84, one of a closed document was read and drawn from freed
+/// memory. So it is made unpurgeable, and one from a file other than the
+/// program's own and the System (a `ResFile`, which can be closed) is
+/// detached from its file (`DetachResource`): it is then the program's, as
+/// a menu from `NewMenu`, and stays until the program ends.
+#[inline]
+pub(crate) fn load_menu(id: i16) -> sys::MenuRef {
+    if !crate::mem::has_room_for(256, 2, &[(u32::from_be_bytes(*b"MENU"), id), (u32::from_be_bytes(*b"MDEF"), 0)]) {
+        return core::ptr::null_mut();
+    }
+    let menu = crate::mem::program_alloc(core::ptr::null_mut(), || unsafe { sys::GetMenu(id) });
+    if !menu.is_null() {
+        unsafe {
+            let handle = menu as sys::Handle;
+            sys::HNoPurge(handle);
+            let file = sys::HomeResFile(handle);
+            if file > 0 && file != sys::LMGetSysMap() && file != sys::LMGetCurApRefNum() {
+                sys::DetachResource(handle);
+            }
+        }
+    }
+    menu
+}
+
+/// `InsertMenu` after a room check (the menu list grows by 6 bytes).
+#[inline]
+pub(crate) fn insert_menu(menu: sys::MenuRef, before: i16) -> bool {
+    if !crate::mem::has_room(64) {
+        return false;
+    }
+    unsafe { sys::InsertMenu(menu, before) };
+    true
 }

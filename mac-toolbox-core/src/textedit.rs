@@ -415,9 +415,13 @@ pub struct TextEditId(sys::TEHandle);
 
 impl TextEditId {
     /// Create a TextEditId from a raw handle.
+    ///
+    /// # Safety
+    /// The handle must be a TextEdit record from the Toolbox that stays
+    /// while the id is used: every method reads and changes it.
     #[inline]
     #[allow(dead_code)]
-    pub fn from_raw(handle: sys::TEHandle) -> Self {
+    pub unsafe fn from_raw(handle: sys::TEHandle) -> Self {
         crate::main_thread::assert_main("textedit::TextEditId::from_raw");
         Self(handle)
     }
@@ -433,7 +437,9 @@ impl TextEditId {
     /// Call this when the text field has focus and receives a key event.
     /// A key that would make the record hold more than
     /// [`MAX_TEXT_LEN`] bytes is ignored (TextEdit itself does not check,
-    /// and past that its 16-bit length goes wrong).
+    /// and past that its 16-bit length goes wrong), and so is one that adds
+    /// text when the heap has no room for it or in the low-space state
+    /// (`mem::low_space`).
     #[inline]
     pub fn key(&self, char_code: u8) {
         if key_fits(self.0, char_code) {
@@ -495,20 +501,28 @@ impl TextEditId {
         unsafe { sys::TEUpdate(&rect.0, self.0) }
     }
 
-    /// Cut the selected text to the clipboard.
+    /// Cut the selected text to the clipboard (TextEdit's scrap). Nothing
+    /// happens when the scrap has no room for it (see [`copy`](Self::copy)).
     #[inline]
     pub fn cut(&self) {
-        unsafe { sys::TECut(self.0) }
+        if te_room(selection_len(self.0)) {
+            unsafe { sys::TECut(self.0) }
+        }
     }
 
-    /// Copy the selected text to the clipboard.
+    /// Copy the selected text to the clipboard (TextEdit's scrap). Nothing
+    /// happens when there is no room for it in the heap, or in the
+    /// low-space state (`mem::low_space`).
     #[inline]
     pub fn copy(&self) {
-        unsafe { sys::TECopy(self.0) }
+        if te_room(selection_len(self.0)) {
+            unsafe { sys::TECopy(self.0) }
+        }
     }
 
     /// Paste text from the clipboard (TextEdit's scrap): nothing happens when
-    /// the record would then hold more than [`MAX_TEXT_LEN`] bytes.
+    /// the record would then hold more than [`MAX_TEXT_LEN`] bytes, or the
+    /// heap has no room for the text (or in the low-space state).
     #[inline]
     pub fn paste(&self) {
         let scrap = unsafe { sys::LMGetTEScrpLength() } as u16 as usize;
@@ -535,11 +549,16 @@ impl TextEditId {
     /// ```
     ///
     /// Only the first [`MAX_TEXT_LEN`] bytes are used: a TextEdit record
-    /// holds no more.
+    /// holds no more. Nothing changes when the heap has no room for the
+    /// text, or in the low-space state (`mem::low_space`): TextEdit does not
+    /// check, and on the 128K it then loses text.
     #[inline]
     pub fn set_text(&self, text: &mstr) {
         let bytes = text.as_bytes();
         let bytes = &bytes[..bytes.len().min(MAX_TEXT_LEN)];
+        if !te_room(bytes.len()) {
+            return;
+        }
         unsafe {
             sys::TESetText(
                 bytes.as_ptr() as sys::Ptr,
@@ -1008,9 +1027,15 @@ impl TextEditId {
 pub struct TextEditHandle(sys::TEHandle);
 
 impl TextEditHandle {
-    /// Create a TextEditHandle from a raw pointer.
+    /// Create a TextEditHandle from a raw pointer: the handle owns the
+    /// record and disposes of it when dropped.
+    ///
+    /// # Safety
+    /// The handle must be a TextEdit record just made by the Toolbox
+    /// (`TENew`, `TEStyleNew`) that nothing else owns: every method reads
+    /// and changes it, and it is disposed of when the handle is dropped.
     #[inline]
-    pub fn new(handle: sys::TEHandle) -> Self {
+    pub unsafe fn new(handle: sys::TEHandle) -> Self {
         crate::main_thread::assert_main("textedit::TextEditHandle::new");
         Self(handle)
     }
@@ -1439,11 +1464,9 @@ mod interop_impls {
             let rec = *te;
             if !rec.is_null() {
                 let have = sys::GetHandleSize((*rec).hText as sys::Handle).max(0) as usize;
-                let probe = sys::NewHandle((have + bytes.len() + 512) as sys::Size);
-                if probe.is_null() {
+                if !te_room(have + bytes.len()) {
                     return false;
                 }
-                sys::DisposeHandle(probe);
             }
             sys::TEInsert(bytes.as_ptr() as sys::Ptr, bytes.len() as i32, te);
         }
@@ -1533,7 +1556,35 @@ fn text_fits(te: sys::TEHandle, adding: usize) -> bool {
             ((*rec).selEnd as u16).saturating_sub((*rec).selStart as u16) as usize
         }
     };
-    te_len(te) - selected.min(te_len(te)) + adding <= MAX_TEXT_LEN
+    let after = te_len(te) - selected.min(te_len(te)) + adding;
+    after <= MAX_TEXT_LEN && (adding == 0 || te_room(after))
+}
+
+/// Whether TextEdit can have a block for `bytes` of text now (its text
+/// handle grows to that; 512 more for its line starts): a trial block of the
+/// program's (`mem::program_alloc`: refused in the low-space state, never
+/// the memory reserve), given back at once. TextEdit does not check its own
+/// allocations, and on the 128K it loses text when one fails.
+#[inline]
+fn te_room(bytes: usize) -> bool {
+    crate::mem::program_alloc(false, || unsafe {
+        let probe = sys::NewHandle((bytes + 512) as sys::Size);
+        if probe.is_null() {
+            false
+        } else {
+            sys::DisposeHandle(probe);
+            true
+        }
+    })
+}
+
+/// The selection's length in bytes.
+#[inline]
+fn selection_len(te: sys::TEHandle) -> usize {
+    unsafe {
+        let rec = *te;
+        if rec.is_null() { 0 } else { ((*rec).selEnd as u16).saturating_sub((*rec).selStart as u16) as usize }
+    }
 }
 
 /// Whether `TEKey` with this character keeps the record within

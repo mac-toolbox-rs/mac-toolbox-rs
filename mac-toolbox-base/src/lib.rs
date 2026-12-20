@@ -146,9 +146,13 @@
 // library's count of threads, when it has one).
 #![cfg_attr(all(feature = "std", not(target_os = "aux")), feature(linkage))]
 // With std: the modal dialogs' filter while threads run (`main_thread`).
-#![cfg_attr(all(feature = "std", not(target_os = "aux")), feature(abi_pascal))]
 // `aio`: the Open Transport notifier is an `extern "pascal"` function.
-#![cfg_attr(all(feature = "aio", not(all(feature = "std", not(target_os = "aux")))), feature(abi_pascal))]
+// 68k without std: the grow-zone function of the memory reserve (`mem`).
+// (One attribute: a feature named twice does not compile.)
+#![cfg_attr(
+    any(all(feature = "std", not(target_os = "aux")), feature = "aio", target_arch = "m68k"),
+    feature(abi_pascal)
+)]
 
 // With the feature `std` the program also uses Rust's standard library (see
 // `console` and `processes::exit_to_shell`).

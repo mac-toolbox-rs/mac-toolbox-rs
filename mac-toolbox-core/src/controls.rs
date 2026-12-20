@@ -123,8 +123,12 @@ pub struct ControlId(sys::ControlHandle);
 
 impl ControlId {
     /// Create a ControlId from a raw handle.
+    ///
+    /// # Safety
+    /// The handle must be a control of an open window, from the Toolbox:
+    /// every method reads or changes the control through it.
     #[inline]
-    pub fn from_raw(handle: sys::ControlHandle) -> Self {
+    pub unsafe fn from_raw(handle: sys::ControlHandle) -> Self {
         crate::main_thread::assert_main("controls::ControlId::from_raw");
         Self(handle)
     }
@@ -342,9 +346,15 @@ impl ControlId {
 pub struct ControlHandle(sys::ControlHandle);
 
 impl ControlHandle {
-    /// Create a ControlHandle from a raw pointer.
+    /// Create a ControlHandle from a raw pointer: the handle owns the
+    /// control and disposes of it when dropped.
+    ///
+    /// # Safety
+    /// The handle must be a control just made by the Toolbox, of an open
+    /// window, that nothing else owns: every method reads through it, and it
+    /// is disposed of when the `ControlHandle` is dropped.
     #[inline]
-    pub fn new(handle: sys::ControlHandle) -> Self {
+    pub unsafe fn new(handle: sys::ControlHandle) -> Self {
         crate::main_thread::assert_main("controls::ControlHandle::new");
         Self(handle)
     }

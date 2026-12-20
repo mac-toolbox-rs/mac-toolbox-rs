@@ -206,7 +206,8 @@ impl CursorHandle {
 #[inline]
 pub fn get_cursor(id: i16) -> Option<CursorHandle> {
     crate::main_thread::assert_main("quickdraw::get_cursor");
-    let handle = unsafe { sys::GetCursor(id) };
+    // Loads the CURS resource: the program's allocation (`mem::program_alloc`).
+    let handle = crate::mem::program_alloc(core::ptr::null_mut(), || unsafe { sys::GetCursor(id) });
     if handle.is_null() {
         None
     } else {
