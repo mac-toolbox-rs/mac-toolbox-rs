@@ -174,7 +174,10 @@ fn main() {
     });
     let (res, ticked, took) = block_on(nested).expect("nested");
     stop.set(true);
-    r.check(matches!(res, Ok(Ok(7))) && ticked >= 2, "nested block_on", format_args!("{:?} ticker {} in {} ms", res, ticked, took));
+    // The other task's 7 is the check (with a deadlock the timeout gives Err); the ticker must have
+    // run at least once too. Not twice: under a loaded host QEMU runs few passes in those 200 ms of
+    // the host's clock, and a run saw 1 tick (q800).
+    r.check(matches!(res, Ok(Ok(7))) && ticked >= 1, "nested block_on", format_args!("{:?} ticker {} in {} ms", res, ticked, took));
 
     // 5. An Executor inside a task.
     let done = Rc::new(Cell::new(false));

@@ -414,7 +414,7 @@ macro_rules! __mac_toolbox_panic_handler {
     () => {
         #[panic_handler]
         fn _panic(_: &::core::panic::PanicInfo) -> ! {
-            $crate::__private::core::processes::exit_to_shell()
+            $crate::__private::core::processes::__panic_exit()
         }
     };
 }

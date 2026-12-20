@@ -21,7 +21,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Pins
-        run: cat smoke/toolchain.env >> "$GITHUB_ENV"
+        # Only the NAME=value lines: the runner rejects any other line of $GITHUB_ENV (the comments).
+        run: |
+          grep -E '^[A-Z_][A-Z0-9_]*=' smoke/toolchain.env >> "$GITHUB_ENV"
+          # The runner's commit is written three times: here, in the uses: line and in runner-ref.
+          refs=$(grep -oE '(smoke-run\.yml@|runner-ref: )[0-9a-f]{40}' .github/workflows/smoke.yml | grep -oE '[0-9a-f]{40}' | sort -u)
+          RUNNER_REF=$(sed -n 's/^RUNNER_REF=//p' smoke/toolchain.env)
+          if [ "$refs" != "$RUNNER_REF" ]; then
+            echo "::error::smoke/toolchain.env's RUNNER_REF ($RUNNER_REF) and .github/workflows/smoke.yml ($refs) name different runner commits"
+            exit 1
+          fi
       - uses: actions/checkout@v4
         with:
           repository: mac-toolbox-rs/toolchain
@@ -39,15 +48,21 @@ jobs:
         with:
           name: examples-programs
           path: smoke-programs/*.bin
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: examples-build-logs
+          path: smoke-programs/build-logs
+          if-no-files-found: ignore
 
   run:
     needs: build
-    uses: mac-toolbox-rs/toolchain/.github/workflows/smoke-run.yml@03becf53d695d371a8a7e8ea56a696137231b491
+    uses: mac-toolbox-rs/toolchain/.github/workflows/smoke-run.yml@8b6f25242c0c584b19abf6a4651d152ec7d49856
     with:
       manifest: smoke/examples.toml
       programs-artifact: examples-programs
       machines: q800,os9-ppc,os9-68k
       shards: 3
-      runner-ref: 03becf53d695d371a8a7e8ea56a696137231b491
+      runner-ref: 8b6f25242c0c584b19abf6a4651d152ec7d49856
       os9: ${{ vars.SMOKE_OS9 }}
       name: examples

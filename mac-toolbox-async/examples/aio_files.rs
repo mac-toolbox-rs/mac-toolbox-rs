@@ -284,22 +284,31 @@ fn main() {
         let mut f = File::open(c).await?;
         let r = select(f.write_owned(0, vec![2u8; 8192]), sleep(ms(1))).await;
         let was_pending = matches!(r, Either::Right(()));
+        // Just after the drop: an operation still in flight is orphaned now; one that is not
+        // finished between the timer's wake-up and the drop (QEMU's disks finish at once).
+        let at_drop = runtime::stats().io;
+        let finished_first = at_drop.in_flight == 0 && at_drop.orphaned == o0.orphaned;
         let t = Instant::now();
         while runtime::stats().io.in_flight > 0 && t.elapsed() < Duration::from_secs(5) {
             sleep(ms(10)).await;
         }
         let reap = (t.elapsed().as_millis() as u32 * 3) / 50;
         f.close().await?;
-        Ok::<_, mac_toolbox_async::io::Error>((was_pending, reap))
+        Ok::<_, mac_toolbox_async::io::Error>((was_pending, reap, finished_first))
     });
     let o1 = runtime::stats().io;
     match dropped {
-        Ok((true, reap)) => r.check(
+        Ok((true, _, true)) => r.check(
+            o1.orphaned == o0.orphaned && o1.reaped == o1.orphaned && o1.in_flight == 0,
+            "drop owned write",
+            format_args!("finished before the drop: nothing to orphan (orphaned {} reaped {})", o1.orphaned, o1.reaped),
+        ),
+        Ok((true, reap, false)) => r.check(
             o1.orphaned > o0.orphaned && o1.reaped == o1.orphaned && o1.in_flight == 0,
             "drop owned write",
             format_args!("reaped {}t after the drop (orphaned {} reaped {})", reap, o1.orphaned, o1.reaped),
         ),
-        Ok((false, _)) => r.check(true, "drop owned write", format_args!("completed inside its trap: nothing in flight to drop")),
+        Ok((false, _, _)) => r.check(true, "drop owned write", format_args!("completed inside its trap: nothing in flight to drop")),
         Err(e) => r.check(false, "drop owned write", format_args!("{:?}", e)),
     }
 

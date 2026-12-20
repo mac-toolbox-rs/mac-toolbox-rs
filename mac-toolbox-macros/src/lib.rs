@@ -512,7 +512,7 @@ fn mac_main_impl(attr: TokenStream, input: TokenStream, facade: Option<&proc_mac
         #[cfg(not(feature = "panic_alert"))]
         #[panic_handler]
         fn _panic(_: &::core::panic::PanicInfo) -> ! {
-            ::mac_toolbox_core::processes::exit_to_shell()
+            ::mac_toolbox_core::processes::__panic_exit()
         }
     } };
 

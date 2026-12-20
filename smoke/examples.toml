@@ -10,18 +10,26 @@
 #
 # Judges:
 #   quit    the program (no std) appears, then the Finder comes back with no system error
-#           (CurApName and DSErrCode in low memory); `result_file` is then read back from the disk
+#           (CurApName and DSErrCode in low memory, and no "unexpectedly quit" alert in RAM), with
+#           every `input` sent while it still ran; `result_file` is then read back from the disk.
+#           Every program is built with MAC_TOOLBOX_SMOKE ([workspace] env), whose panic handler
+#           stores 32343 in DSErrCode: a panic fails the row (`expect_panic` rows want it)
 #   agent   std programs: exit status and output through the host agent (println! reaches it)
 #   marker  a text the program builds at run time, found in the guest's RAM
 #
 # Inputs (`input`): QMP key presses, typed text or a mouse click, `at` seconds after the program
 # starts, or after its output matched `after`; `every` repeats. meta_l+q is Command-Q.
 #
-# Tags: `net` rows need the runner's host servers (QEMU user networking; Mac OS 9 only, since Open
-# Transport on the q800's Run disk sends no frames yet); `local-only` rows are not run in CI.
+# Tags: `net` rows need the runner's host servers (QEMU user networking; Mac OS 9 only: on the
+# q800's Run disk Open Transport sends no frames, measured with a packet capture of QEMU's network,
+# and std::net's connect fails with ENOBUFS); `local-only` rows are not run in CI.
+#
+# allow_failure marks a row known to fail where it says why; a row with it that passes is reported
+# as "PASS (expected to fail)", so that a stale allow_failure is seen and removed.
 
 [workspace]
 root = ".."
+env = { MAC_TOOLBOX_SMOKE = "1" }
 
 [defaults]
 machines = ["q800", "os9-ppc", "os9-68k"]
@@ -50,7 +58,6 @@ name = "silly_balls"
 build = { package = "mac-toolbox-core", example = "silly_balls" }
 note = "draws until the mouse button is pressed"
 input = [{ at = 4, click = true, every = 3 }]
-allow_failure = true
 
 [[program]]
 name = "event_loop"
@@ -122,12 +129,11 @@ allow_failure = true
 [[program]]
 name = "early_serial"
 build = { package = "mac-toolbox-core", example = "early_serial" }
-note = "SCC loop-back: needs the modem port, so no agent; unverified under QEMU"
+note = "SCC loop-back: needs the modem port, so no agent"
 machines = ["q800"]
 result_file = "Serial Result"
 result_expect = ['RESULT (\d+)/\1 PASS']
 timeout = 90
-allow_failure = true
 
 [[program]]
 name = "handle_locks"
@@ -376,7 +382,6 @@ machines = ["q800"]
 result_file = "std-result.txt"
 result_expect = ['ASYNC-PLUS (\d+)/\1 PASS']
 input = [{ at = 25, keys = "meta_l+q", every = 5 }]
-allow_failure = true
 
 [[program]]
 name = "plus_blocking"
@@ -443,10 +448,6 @@ name = "aio_files"
 build = { package = "mac-toolbox-async", example = "aio_files", features = ["alloc"] }
 result_file = "std-result.txt"
 result_expect = ['AIO-FILES (\d+)/\1 PASS']
-# Measured once on the q800 (release-layout build): "drop owned write" saw the 8 KB write pending
-# at the drop, but it completed before it could be orphaned (orphaned 0). A race with the 1 ms
-# timer on a fast emulated disk: retried once.
-flaky = true
 
 [[program]]
 name = "aio_noinit"
@@ -465,16 +466,6 @@ name = "aio_tiny"
 build = { package = "mac-toolbox-async", example = "aio_tiny" }
 result_file = "std-result.txt"
 result_expect = ['AIO-TINY (\d+)/\1 PASS']
-[program.on.os9-ppc]
-# It writes its file to the default volume (built for the 128K, it does not look for std-test),
-# which is the read-only CD locally.
-allow_failure = true
-[program.on.os9-68k]
-allow_failure = true
-[program.on.q800]
-# Measured: on the q800's emulated SCSI disk the 4 KB write completes at once (no pass of the event
-# loop), and the check "write 4K" wants it to take at least one; it was written for slow floppies.
-allow_failure = true
 
 [[program]]
 name = "aio_exit"
@@ -486,8 +477,10 @@ result_expect = ['AIO-EXIT (\d+)/\1 PASS']
 [[program]]
 name = "aio_exit"
 variant = "panic"
+note = "the task panics instead of exiting: the exit hooks still run, and the row expects the panic"
 build = { package = "mac-toolbox-async", example = "aio_exit", env = { AIO_EXIT_PANIC = "1" } }
 machines = ["os9-ppc"]
+expect_panic = true
 result_file = "std-result.txt"
 result_expect = ['AIO-EXIT (\d+)/\1 PASS']
 tags = ["local-only"]
@@ -513,11 +506,10 @@ tags = ["net", "local-only"]
 [[program]]
 name = "aio_serial"
 build = { package = "mac-toolbox-async", example = "aio_serial" }
-note = "Serial Driver loop-back: needs the modem port, so no agent; unverified under QEMU"
+note = "Serial Driver loop-back: needs the modem port, so no agent"
 machines = ["q800"]
 result_file = "std-result.txt"
 result_expect = ['AIO-SERIAL (\d+)/\1 PASS']
-allow_failure = true
 
 [[program]]
 name = "aio_net"

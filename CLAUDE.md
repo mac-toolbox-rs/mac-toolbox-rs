@@ -696,7 +696,11 @@ emulator site's hosted System 7.5.3 Run disk) and on Mac OS 9.2.1 (PowerPC and 6
 library's CD); `.github/workflows/smoke.yml` runs the q800 rows in CI with the release that
 `smoke/toolchain.env` pins. The `app` framework passes Command-key equivalents (`MenuKey`) to the
 menus since then: before, the menus' `cmd = 'Q'` did nothing in `menu_bar`, `custom_manager`,
-`rich_text` and `facade_demo`.
+`rich_text` and `facade_demo`. The smoke builds set `MAC_TOOLBOX_SMOKE` (the manifest's
+`[workspace] env`): then the panic handler of `#[mac_main]` without the alert (and the panic
+alert's exit) store 32343 in DSErrCode before `ExitToShell` (`processes::__panic_exit`), so that
+the runner tells a panic from a clean quit; the Process Manager then also shows "unexpectedly
+quit, because an error of type 32343". Ordinary builds are unchanged.
 
 For Mac OS 9 in QEMU, copy the `.bin` files to an HFS image with `hcopy -m` and attach it as a CD. The `mac-toolbox-gui` examples were run on the Plus with scripts of clicks and keys through `snow_harness` directly (see that section). What has been run this way: `toolbox_demo` and `resource_check` on Mac OS 9.2 (both CPUs), on the Plus and on A/UX, and `net_check` on Mac OS 9.2 (both CPUs; 68k code runs there in the system's 68k emulator). Screenshots are not kept in the repository. QEMU's `system_reset` does not revive a guest that has stopped: quit QEMU and start it again.
 

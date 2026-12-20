@@ -237,3 +237,30 @@ pub fn exit_to_shell() -> ! {
 pub fn __exit_to_shell() -> ! {
     exit_to_shell()
 }
+
+/// The value the panic handler of a smoke-test build stores in DSErrCode
+/// (0x7E57): see [`__panic_exit`].
+#[doc(hidden)]
+pub const SMOKE_PANIC_DSERRCODE: i16 = 0x7E57;
+
+/// The end of a program without std after a panic, when the panic shows no
+/// alert (the panic handler of `#[mac_main]` without the feature
+/// `panic_alert`): [`exit_to_shell`], which looks like a clean quit.
+///
+/// A program built with the environment variable `MAC_TOOLBOX_SMOKE` set (the
+/// smoke tests, `smoke/examples.toml`) first stores
+/// [`SMOKE_PANIC_DSERRCODE`] in the low-memory global DSErrCode, where the
+/// test runner sees that the program panicked; the Process Manager then also
+/// says the program "unexpectedly quit, because an error of type 32343
+/// occurred". Ordinary builds are not changed.
+#[doc(hidden)]
+#[allow(deprecated)]
+pub fn __panic_exit() -> ! {
+    #[cfg(not(target_os = "aux"))]
+    if option_env!("MAC_TOOLBOX_SMOKE").is_some() {
+        // SAFETY: DSErrCode is a word of low memory that every process may
+        // write (the System Error Handler's last error).
+        unsafe { mac_toolbox_sys::LMSetDSErrCode(SMOKE_PANIC_DSERRCODE) }
+    }
+    exit_to_shell()
+}

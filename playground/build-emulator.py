@@ -21,7 +21,10 @@ two Run machines need into the output folder, replacing what was there (except .
   wrap the 68k Run disk with to boot it in QEMU's Quadra 800 (they check it against their
   runner/assets.lock.json; without this copy they fetch it from Infinite Mac's git).
 
-Then commit and push the output folder. Infinite Mac's own server (a Cloudflare
+Then commit and push the output folder, as a new commit: never rewrite its history. The
+smoke tests fetch the ROM and the Run disk from the repository at the commit their
+assets.lock.json names (raw.githubusercontent.com), which must stay reachable; after a
+change to the 68k Run disk, `mac-run assets lock` there takes the new commit. Infinite Mac's own server (a Cloudflare
 Worker) is not needed: the chunks are static files, and disks from the website are
 read by the page itself (src/defs/cdroms.ts on the branch).
 """

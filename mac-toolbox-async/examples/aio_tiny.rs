@@ -5,9 +5,13 @@
 //!
 //! Checks: three 100 ms sleeps; a 200 ms `timeout` of a 1 s sleep; a 4 KB
 //! asynchronous write while a ticker task runs (the loop's passes while it
-//! was in flight are counted: more than 0 means it was asynchronous); a
-//! write dropped in flight (freed after its completion); the counters.
-//! Writes `std-result.txt` and the marker `AIO-TINY passed/checks PASS`.
+//! was in flight are counted: more than 0 means it was asynchronous; a disk
+//! that finishes the write inside its trap, as QEMU's do, counts it as
+//! inline instead); a write dropped in flight (freed after its completion);
+//! the counters. Writes `std-result.txt` and the marker
+//! `AIO-TINY passed/checks PASS`, on the test runner's volume `std-test`
+//! when there is one (Mac OS 9 in QEMU boots from a read-only CD), else on
+//! the default volume.
 
 #![no_std]
 #![no_main]
@@ -26,6 +30,7 @@ use mac_toolbox_core::{os, p};
 use mac_toolbox_macros::mac_main;
 
 const NAME: &str = "AIO Tiny";
+const NAME_ON_STD_TEST: &str = "std-test:AIO Tiny";
 
 struct Out {
     buf: [u8; 600],
@@ -85,6 +90,10 @@ fn main() {
     out.num(mac_toolbox_core::mem::free_mem() as u32);
     out.bytes(b"\r");
     let slack = if st.time_manager { 130 } else { 17 };
+    // The runner's volume: GetFInfo of a volume's root gives -35 (nsvErr) only when there is no
+    // such volume.
+    let std_test = files::file_info(p!("std-test:"), 0).map_or_else(|e| e.code() != -35, |_| true);
+    let file_name = if std_test { NAME_ON_STD_TEST } else { NAME };
 
     // Sleeps.
     let mut worst = 0u32;
@@ -116,8 +125,9 @@ fn main() {
         });
         let writer = pin!(async {
             let Some(buf) = IoBuffer::new(4096) else { return };
-            let Ok(mut f) = File::create(NAME).await else { return };
+            let Ok(mut f) = File::create(file_name).await else { return };
             let p0 = runtime::stats().passes;
+            let i0 = runtime::stats().io.inline;
             let t0 = os::tick_count();
             let (r, _buf) = f.write_owned(0, buf).await;
             let took = os::tick_count().wrapping_sub(t0);
@@ -127,7 +137,7 @@ fn main() {
                 Ok(n) if closed => n as u32,
                 _ => 0,
             };
-            result.set((n, passes, took, runtime::stats().io.inline));
+            result.set((n, passes, took, runtime::stats().io.inline.wrapping_sub(i0)));
         });
         let mut ex = Executor::<2>::new();
         let _ = ex.spawn(ticker);
@@ -135,13 +145,18 @@ fn main() {
         ex.run();
     }
     let (n, passes, took, inline) = result.get();
-    out.check(n == 4096 && passes > 0 && ticks_seen.get() == 6, b"write 4K (bytes passes ticks inline ticker)", &[n, passes, took, inline, ticks_seen.get()]);
+    // Asynchronous (passes of the loop while it was in flight), or finished inside its trap.
+    out.check(
+        n == 4096 && (passes > 0 || inline > 0) && ticks_seen.get() == 6,
+        b"write 4K (bytes passes ticks inline ticker)",
+        &[n, passes, took, inline, ticks_seen.get()],
+    );
 
     // A write dropped in flight.
     let o0 = runtime::stats().io;
     let dropped = block_on(async {
         let buf = IoBuffer::new(4096)?;
-        let mut f = File::open(NAME).await.ok()?;
+        let mut f = File::open(file_name).await.ok()?;
         let r = select(f.write_owned(0, buf), sleep(Duration::from_millis(1))).await;
         let pending = matches!(r, Either::Right(()));
         drop(r);
@@ -176,7 +191,7 @@ fn main() {
     out.bytes(b"/");
     out.num(c);
     out.bytes(if p_ == c { b" PASS\r" } else { b" FAIL\r" });
-    let name = p!("std-result.txt");
+    let name = if std_test { p!("std-test:std-result.txt") } else { p!("std-result.txt") };
     let _ = files::delete(name, 0);
     let _ = files::create(name, 0, *b"ttxt", *b"TEXT");
     if let Ok(mut f) = files::File::open(name, 0) {
