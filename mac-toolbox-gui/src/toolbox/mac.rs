@@ -192,7 +192,7 @@ unsafe extern "pascal" fn draw_outline(dialog: sys::DialogPtr, item: i16) {
 /// on 68k, a routine descriptor on PowerPC (the Dialog Manager is 68k code
 /// there and would run a bare PowerPC address as 68k instructions: "error
 /// type 7" when the window was first drawn, Mac OS 9.2.1, found by the async
-/// probe). Made once and kept.
+/// probe; and on a Power Macintosh 9500 in Infinite Mac). Made once and kept.
 fn outline_proc() -> sys::Handle {
     #[cfg(target_arch = "m68k")]
     {
@@ -221,26 +221,6 @@ pub fn install_outline(dialog: Dialog, item: i16) {
         sys::GetDialogItem(dialog, item, kind.as_mut_ptr(), handle.as_mut_ptr(), bounds.as_mut_ptr());
         sys::SetDialogItem(dialog, item, kind.assume_init(), outline_proc(), bounds.as_ptr());
     }
-}
-
-/// What a user item's handle holds: the procedure the Dialog Manager calls. On 68k
-/// that is the function itself. On PowerPC the Dialog Manager calls it through the
-/// Mixed Mode Manager, which runs anything but a routine descriptor as 68k code, so
-/// the function's address (a transition vector) would be run as 68k instructions and
-/// end at a wild address; the descriptor is made once and kept.
-#[cfg(target_arch = "m68k")]
-#[inline(always)]
-unsafe fn outline_proc() -> sys::Handle {
-    draw_outline as *const () as usize as sys::Handle
-}
-#[cfg(not(target_arch = "m68k"))]
-unsafe fn outline_proc() -> sys::Handle {
-    static mut OUTLINE: sys::UserItemUPP = null_mut();
-    let upp = core::ptr::addr_of_mut!(OUTLINE);
-    if (*upp).is_null() {
-        *upp = sys::NewUserItemUPP(Some(draw_outline));
-    }
-    *upp as sys::Handle
 }
 
 #[inline]
