@@ -21,7 +21,7 @@ The website's side is its `docs/assets/playground.js`: a page asks for a playgro
 </div>
 ````
 
-and gets the source, highlighted by Pygments like every other code block, a processor menu (68k on a Quadra 650 with System 7.5.3, or PowerPC on a Power Macintosh 9500 with System 7.5.3), a Run button and the Mac. `data-example` names the disks in `docs/run/`; `pymdownx.snippets` includes the website's copy of the source, so the page shows what was built. The website keeps copies because this repository is private and the site builds without it.
+and gets the source, highlighted by Pygments like every other code block, a processor menu (68k on a Quadra 650 with System 7.5.3, or PowerPC on a Power Macintosh 9500 with System 7.5.3), a Run button and the Mac. `data-example` names the disks in `docs/run/`; `pymdownx.snippets` includes the website's copy of the source, so the page shows what was built. The website keeps copies so that it builds without this repository.
 
 - **Read-only by default.** Run boots the example as `build-examples.py` built it. The site on GitHub Pages has no compile server, so nothing there can be edited.
 - **Edit** appears only when a compile server answers (`/api/health`). It turns the block into an editor (a text area over a highlighted copy, with the same Pygments classes, so the colors match); Run then builds the edited source and boots that. The button then reads **Reset**, which brings the original back.
