@@ -79,6 +79,10 @@ fn main() {
         run(Command::new(&clang)
             .args(["--target=m68k-apple-macos", "-Os", "-ffreestanding", "-fno-builtin"])
             .args(["-ffunction-sections", "-fdata-sections", "-mcmodel=large"])
+            // No .comment with clang's version: it names the repository clang
+            // was built from, so the prebuilt glue would differ between two
+            // builds of the same clang from different remotes (check-glue).
+            .arg("-fno-ident")
             // <stdlib.h> and <string.h> for the SDK's sources (no C library).
             .arg("-I")
             .arg(here.join("src/glue68k-include"))

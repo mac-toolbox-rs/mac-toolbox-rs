@@ -16,8 +16,10 @@ it, exactly as cargo would, once per variant:
     std    feature std on classic Mac OS: the wrappers only (the C library has
            the rest)
 
-The objects name their sources by file name only and llvm-ar writes no dates,
-so the archives do not depend on where the trees are: --check compares bytes.
+The objects name their sources by file name only, llvm-ar writes no dates, and
+build.rs passes -fno-ident (no .comment naming the repository clang was built
+from), so the archives depend neither on where the trees are nor on which
+remote clang came from: --check compares bytes.
 Run --write after a change to src/glue68k.c (regenerate-bindings), to build.rs,
 or to the SDK's sources and headers; `just check` runs --check.
 
