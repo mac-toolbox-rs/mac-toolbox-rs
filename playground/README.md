@@ -1,39 +1,39 @@
-# Playground: Run buttons for the docs site
+# Playground: Run buttons for the website
 
-The docs site's examples run on an emulated Mac, and on this computer they can be edited and rebuilt. Three pieces work together:
+The website (the repository [mac-toolbox-rs.github.io](https://github.com/mac-toolbox-rs/mac-toolbox-rs.github.io), checked out beside this one) runs its examples on an emulated Mac, and on this computer they can be edited and rebuilt. The tools are here because they build with this repository's crates and its `.cargo/config.toml`. The pieces:
 
 | Piece | Where | What it does |
 |---|---|---|
-| Built examples | `build-examples.py` | Builds each docs example for both processors into `docs/run/<name>-<cpu>.dsk`, which the site publishes |
+| Built examples | `build-examples.py` | Copies each example's source to the website's `examples/` and builds it for both processors into the website's `docs/run/<name>-<cpu>.dsk`, which the site publishes |
 | Compile server | `server.py` | Takes a program's source, builds it with this repository's toolchain, and serves the program on a small HFS disk named "Run" |
 | Run Launcher | `launcher/` | A 68k program (828 bytes of code) in the emulated Mac's Startup Items: it waits for the disk "Run" and starts the application on it |
 | Emulator | `../../infinite-mac` | Our own copy of Infinite Mac: the system disks with the Run Launcher, and the page the docs embed |
 
-The docs side is `docs/assets/playground.js`: a page asks for a playground with
+The website's side is its `docs/assets/playground.js`: a page asks for a playground with
 
 ````markdown
 <div class="mtb-playground" data-example="counter" data-title="Counter" data-cpu="m68k" markdown>
 
 ```rust
---8<-- "mac-toolbox-gui/examples/counter.rs"
+--8<-- "examples/counter.rs"
 ```
 
 </div>
 ````
 
-and gets the source, highlighted by Pygments like every other code block, a processor menu (68k on a Quadra 650 with System 7.5.3, or PowerPC on a Power Macintosh 9500 with System 7.5.3), a Run button and the Mac. `data-example` names the disks in `docs/run/`; `pymdownx.snippets` includes the source file from the repository, so the page shows what was built.
+and gets the source, highlighted by Pygments like every other code block, a processor menu (68k on a Quadra 650 with System 7.5.3, or PowerPC on a Power Macintosh 9500 with System 7.5.3), a Run button and the Mac. `data-example` names the disks in `docs/run/`; `pymdownx.snippets` includes the website's copy of the source, so the page shows what was built. The website keeps copies because this repository is private and the site builds without it.
 
 - **Read-only by default.** Run boots the example as `build-examples.py` built it. The site on GitHub Pages has no compile server, so nothing there can be edited.
 - **Edit** appears only when a compile server answers (`/api/health`). It turns the block into an editor (a text area over a highlighted copy, with the same Pygments classes, so the colors match); Run then builds the edited source and boots that. The button then reads **Reset**, which brings the original back.
 
-After a change to an example or to the framework, build the disks again: `python3 playground/build-examples.py` (or `build-examples.py counter`).
+After a change to an example or to the framework, build the disks again and commit the website: `python3 playground/build-examples.py` (or `build-examples.py counter`; `--site` names another checkout of the website). A rebuilt disk always differs from the last one in its HFS dates, so only commit disks whose program changed.
 
 ## Running it on this computer
 
 ```bash
 python3 playground/server.py                 # the compile server, http://127.0.0.1:8740
 sh playground/launcher/build.sh              # the Run Launcher (once)
-just docs-serve                              # the site, http://127.0.0.1:8000/mac-toolbox-rs/
+(cd ../mac-toolbox-rs.github.io && .venv/bin/mkdocs serve)   # the site, http://127.0.0.1:8000/
 ```
 
 and our Infinite Mac at http://127.0.0.1:3127 (see "The emulator" below). Other addresses: in the browser's console,
@@ -58,7 +58,7 @@ The disk is made with hfsutils (`brew install hfsutils`), with `HOME` set to a s
 
 What a hosted compile server needs:
 
-- **The toolchain without this computer's folders.** The downloadable toolchain (github.com/kirkbrauer/rust-classic-mac-toolchain) is that: rustc with the targets built in, the standard library, the linkers and the C library, for Linux x86_64 and aarch64. The image would hold it, this repository's crates, and a `target/` folder built in advance for both processors, so that a request compiles one crate.
+- **The toolchain without this computer's folders.** The downloadable toolchain (github.com/mac-toolbox-rs/toolchain) is that: rustc with the targets built in, the standard library, the linkers and the C library, for Linux x86_64 and aarch64. The image would hold it, this repository's crates, and a `target/` folder built in advance for both processors, so that a request compiles one crate.
 - **hfsutils, or a writer of its own.** An HFS volume with one file is a few hundred lines of Python; that would leave out a native dependency.
 - **A sandbox.** The source is untrusted, and the compiler runs proc macros and reads files (`include_str!`). The Rust Playground runs each build in a Docker container with no network and with memory and time limits; it notes that its sandbox does not limit disk space. The Go Playground runs its sandbox under gVisor. Both are models for this one: no network, a read-only image apart from a small scratch folder, a memory and time limit, one build per container.
 - **A cache of the framework's build**, so a request does not rebuild it: the `target/` folder in the image.
@@ -105,7 +105,7 @@ The program's disk is an 800K image, so Infinite Mac inserts it as a floppy, rea
 
 **Cross-origin isolation.** Infinite Mac needs `SharedArrayBuffer` for the screen and input. In a frame of a page that is not cross-origin isolated it has none, falls back to a service worker, and with the dev server that worker could not be registered: the frame stayed black (the Mac booted behind it). So:
 
-- `.docs/serve_cors.py`, a hook for `mkdocs serve` only, sends `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: credentialless` with every page (`credentialless` so the site's fonts and images from other sites still load), and `Access-Control-Allow-Origin: *` for the disks in `run/`.
+- The website's `.docs/serve_cors.py`, a hook for `mkdocs serve` only, sends `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: credentialless` with every page (`credentialless` so the site's fonts and images from other sites still load), and `Access-Control-Allow-Origin: *` for the disks in `run/`.
 - The frame has `allow="cross-origin-isolated"`.
 - Infinite Mac's `vite.config.ts` (on the branch) sends `Cross-Origin-Resource-Policy: cross-origin`, which a cross-origin isolated page needs of a frame from another origin.
 

@@ -3,7 +3,7 @@
 [![built with clang-retro](https://clang-retro.github.io/assets/brand/badges/built-with.svg)](https://clang-retro.github.io/)
 [![target: Mac OS](https://clang-retro.github.io/assets/brand/badges/macos.svg)](https://clang-retro.github.io/mac-sdk/)
 
-Safe Rust bindings and an application framework for the classic Macintosh Toolbox. One source builds for three targets:
+Safe Rust bindings and an application framework for the classic Macintosh Toolbox. Documentation: https://mac-toolbox-rs.github.io/ (source: [mac-toolbox-rs.github.io](https://github.com/mac-toolbox-rs/mac-toolbox-rs.github.io)). One source builds for three targets:
 
 | Target | Runs on | Output |
 |---|---|---|
@@ -39,7 +39,7 @@ the linkers, C library and start code inside it) needs none of the folders below
 ```bash
 rustup toolchain link classic-mac /path/to/the/toolchain
 cargo new myapp && cd myapp
-cargo add --git https://github.com/kirkbrauer/mac-toolbox-rs mac-toolbox-app mac-toolbox-core mac-toolbox-macros mac-toolbox-rsrc
+cargo add --git https://github.com/mac-toolbox-rs/mac-toolbox-rs mac-toolbox-app mac-toolbox-core mac-toolbox-macros mac-toolbox-rsrc
 cargo +classic-mac build --release --target powerpc-apple-macos9      # or m68k-apple-macos
 ```
 
@@ -49,8 +49,8 @@ also uses Rust's standard library (an ordinary `fn main`, `println!`, `std::fs`,
 the resource macros and `p!` name it:
 
 ```bash
-cargo add --git https://github.com/kirkbrauer/mac-toolbox-rs mac-toolbox-app --features std
-cargo add --git https://github.com/kirkbrauer/mac-toolbox-rs mac-toolbox-core mac-toolbox-rsrc
+cargo add --git https://github.com/mac-toolbox-rs/mac-toolbox-rs mac-toolbox-app --features std
+cargo add --git https://github.com/mac-toolbox-rs/mac-toolbox-rs mac-toolbox-core mac-toolbox-rsrc
 ```
 
 On 68k, `mac-toolbox-sys` then links `prebuilt/m68k/full/libmtbglue68k.a` (with `std`:
@@ -64,10 +64,10 @@ The compiler is upstream Rust with a small patch, built against clang-retro's LL
 
 | Folder | What it is |
 |---|---|
-| `rust-lang-rust` | github.com/kirkbrauer/rust-classic-mac, branch `main`: upstream Rust plus the three targets and `extern "pascal"` (the classic Mac OS std port is on the local branch `std-macosclassic`, not yet merged) |
+| `rust-lang-rust` | github.com/mac-toolbox-rs/rust, branch `main`: upstream Rust plus the three targets and `extern "pascal"` (the classic Mac OS std port is on the local branch `std-macosclassic`, not yet merged) |
 | `clang-retro-llvm` | github.com/clang-retro/llvm, built in `build/`. rustc is built against it; its clang assembles the 68k start code and compiles the 68k glue |
 | `clang-retro-mac-sdk` | github.com/clang-retro/mac-sdk: the API definitions and the PEF and 68k linkers |
-| `libc-classic-mac-aux` | github.com/kirkbrauer/libc-classic-mac-aux, branch `aux` (A/UX only) |
+| `libc-classic-mac-aux` | github.com/mac-toolbox-rs/libc, branch `aux` (A/UX only) |
 | `toolchain-classic-mac-aux` | github.com/kirkbrauer/toolchain-classic-mac-aux: the A/UX linker and sysroot (A/UX only) |
 
 Build the compiler in `rust-lang-rust` (all parts in one command, or the sysroot loses the ones left out):
