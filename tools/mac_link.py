@@ -47,13 +47,42 @@ Options, each given to rustc as `-C link-arg=...`:
     --mac-stack-paint    fill the stacks with a pattern at their start, so
                          that the C library's __mac_stack_peak measures them
 
+The C library's memory plan (its macmem.h; programs that use std only):
+
+    --mac-pool=KB          the pool that malloc (Rust's allocator) serves
+                           every thread from
+    --mac-pool-min=KB      the least pool the program runs with
+    --mac-toolbox=KB       the application heap kept for the Toolbox
+    --mac-threads=N        threads made at start-up
+    --mac-thread-stack=KB  their stacks
+    --mac-proxies=N        Thread Manager proxies made at start-up (PowerPC
+                           MP only)
+    --mac-overflow-max=KB  the most temporary memory taken past the pool
+    --mac-mem-flags=LIST   comma-separated: pool-fixed, no-overflow,
+                           strict-threads, no-alert, report
+
+Sizes are KiB, or MiB with an M suffix (--mac-pool=2M). Any of them, or a
+declaration in the program (mac_memory! of mac-toolbox-base), declares the
+program's memory: the linker resolves the plan, writes it into the program's
+__mac_memory_config and computes the SIZE resource from it (unless --mac-size
+is given), and the program shows an alert and quits when its partition is
+too small. They go to the linker as --pool, --pool-min, --toolbox,
+--threads, --thread-stack, --proxies, --overflow-max and --mem-flags (KiB and
+counts), the options of the SDK's peflink.py and codelink.py (macres.py
+resolves the plan) and of lld's pef and maccode flavours. A SIZE resource
+that the program defines itself replaces the linker's; for a program that
+uses std its sizes go to the linker too (--program-size PREF,MIN in KiB), so
+that the plan records them.
+
 Each of these can also come from the environment, for every program cargo
-links: MAC_SIZE, MAC_MIN_SIZE, MAC_STACK and MAC_STACK_PAINT=1. They apply
-to one build (every program it links); an option on the link line wins over
-the environment. MAC_STACK and MAC_STACK_PAINT are left out, with a warning,
-for programs they cannot apply to (A/UX programs; 68k programs without std;
-MAC_STACK_PAINT for PowerPC programs without std); the link-arg forms stop
-the link there instead. The SDK linker stops with a message when the values
+links: MAC_SIZE, MAC_MIN_SIZE, MAC_STACK and MAC_STACK_PAINT=1, and MAC_POOL,
+MAC_POOL_MIN, MAC_TOOLBOX, MAC_THREADS, MAC_THREAD_STACK, MAC_PROXIES,
+MAC_OVERFLOW_MAX and MAC_MEM_FLAGS. They apply to one build (every program it
+links); an option on the link line wins over the environment. MAC_STACK,
+MAC_STACK_PAINT and the memory plan's variables are left out, with a
+warning, for programs they cannot apply to (A/UX programs; programs without
+std, except MAC_STACK for PowerPC, whose cfrg makes the stack); the link-arg
+forms stop the link there instead. The SDK linker stops with a message when the values
 cannot work: a stack under 16 KiB, a minimum above the preferred size, or a
 minimum partition that cannot hold the program, the stack and 32 KiB of
 heap (on PowerPC only the data section counts as the program: the Process
@@ -223,7 +252,57 @@ def memory_options(opts, cpu):
     if cpu == "aux" and (opts.get("stack") or opts.get("stack-paint")):
         fail("--mac-stack and --mac-stack-paint are not for A/UX, whose "
              "stack is UNIX's")
+    return out + memory_plan_options(opts)
+
+
+# The C library's memory plan: --mac-KEY (and the variable) for the linker's
+# --KEY. The unit of the value: KiB, a count, or the list of flags.
+MEM_PLAN = [("pool", "MAC_POOL", "kib"), ("pool-min", "MAC_POOL_MIN", "kib"),
+            ("toolbox", "MAC_TOOLBOX", "kib"), ("threads", "MAC_THREADS", "count"),
+            ("thread-stack", "MAC_THREAD_STACK", "kib"),
+            ("proxies", "MAC_PROXIES", "count"),
+            ("overflow-max", "MAC_OVERFLOW_MAX", "kib"),
+            ("mem-flags", "MAC_MEM_FLAGS", "list")]
+MEM_KEYS = [k for k, _, _ in MEM_PLAN]
+
+
+def memory_plan_options(opts):
+    """The linker's memory-plan options (--pool 768, ...), from the
+    --mac-pool and other options, checked for form: sizes in KiB (an M
+    suffix counts MiB), counts, and the flags as a list without spaces. The
+    linker checks the values and the flags' names."""
+    out = []
+    for key, _var, unit in MEM_PLAN:
+        if key not in opts:
+            continue
+        given = opts[key]
+        if unit == "list":
+            names = [n.strip() for n in given.split(",") if n.strip()]
+            if names:
+                out += ["--" + key, ",".join(names)]
+            continue
+        v = given.strip().upper()
+        scale = 1
+        if unit == "kib" and v[-1:] in ("K", "M"):
+            scale = 1024 if v[-1] == "M" else 1
+            v = v[:-1]
+        if not v.isdigit():
+            fail(f"--mac-{key}={given}: give a whole number" +
+                 (" of KiB (or MiB with M)" if unit == "kib" else ""))
+        out += ["--" + key, str(int(v) * scale)]
     return out
+
+
+def program_size(found):
+    """The sizes of the SIZE resource that the program defines itself (ID -1,
+    else 0; the first on the link line), as the linker's --program-size
+    takes them: "PREFERRED,MINIMUM" in KiB. None when it defines none."""
+    for want in (-1, 0):
+        for rtype, rid, _attrs, _name, body in found:
+            if rtype == b"SIZE" and rid == want and len(body) >= 10:
+                _flags, pref, least = struct.unpack(">HII", body[:10])
+                return f"{pref // 1024},{least // 1024}"
+    return None
 
 
 def is_object(blob, cpu):
@@ -531,6 +610,10 @@ def main():
             opts[k] = v
         elif a == "--mac-stack-paint":
             opts["stack-paint"] = "1"
+        elif a.startswith("--mac-"):
+            # -C link-arg=--mac-pool -C link-arg=300 would otherwise leave
+            # the program without its option, silently.
+            fail(f"{a}: give the value after '=' ({a}=VALUE)")
         elif a == "-L" and i + 1 < len(args):
             search.append(args[i + 1])
             i += 1
@@ -556,7 +639,7 @@ def main():
     if not inputs:
         fail("no input files")
     unknown = set(opts) - {"name", "creator", "type", "size", "min-size",
-                           "stack", "stack-paint"}
+                           "stack", "stack-paint"} - set(MEM_KEYS)
     if unknown:
         fail("unknown option --mac-" + sorted(unknown)[0])
     # The target's support files in a toolchain: <the target's library
@@ -590,21 +673,33 @@ def main():
         re.match(r"libstd-[0-9a-f]+\.rlib$", os.path.basename(p)) or
         (p.endswith(".o") and STD_IN_OBJECT.search(open(p, "rb").read()))
         for p in inputs)
+    # The memory plan is the C library's: a program without it has none.
+    given = [k for k in MEM_KEYS if k in opts]
+    if given and cpu == "aux":
+        fail(f"--mac-{given[0]} and the other memory-plan options are not "
+             "for A/UX, whose C library is UNIX's")
+    if given and not uses_libc:
+        fail(f"--mac-{given[0]} and the other memory-plan options are for "
+             "programs that use std (over the C library), and "
+             f"{os.path.basename(output)} does not")
     for key, env in (("size", "MAC_SIZE"), ("min-size", "MAC_MIN_SIZE"),
-                     ("stack", "MAC_STACK"), ("stack-paint", "MAC_STACK_PAINT")):
+                     ("stack", "MAC_STACK"), ("stack-paint", "MAC_STACK_PAINT")) + \
+            tuple((k, v) for k, v, _ in MEM_PLAN):
         if key not in opts and os.environ.get(env):
-            # From the environment, a stack option that cannot apply to this
-            # program is left out with a warning, so that the variables can
-            # be set for a build of mixed programs: A/UX has UNIX's stack,
-            # and a 68k program without the C library has no start-up to
-            # make the stack (on PowerPC the cfrg makes it, but the paint is
-            # the C library's).
-            skip = key in ("stack", "stack-paint") and (
-                cpu == "aux" or (not uses_libc and (cpu == "68k" or key == "stack-paint")))
+            # From the environment, a stack or memory-plan option that cannot
+            # apply to this program is left out with a warning, so that the
+            # variables can be set for a build of mixed programs: A/UX has
+            # UNIX's stack and C library, and a 68k program without the C
+            # library has no start-up to make the stack (on PowerPC the cfrg
+            # makes it, but the paint and the plan are the C library's).
+            skip = (key in ("stack", "stack-paint") or key in MEM_KEYS) and (
+                cpu == "aux" or (not uses_libc and (cpu == "68k" or key != "stack")))
             if skip:
                 print(f"mac-link: warning: {env} left out for "
                       f"{os.path.basename(output or '?')}: "
-                      + ("A/UX programs have UNIX's stack" if cpu == "aux"
+                      + ("A/UX programs have UNIX's C library"
+                         if cpu == "aux" and key in MEM_KEYS else
+                         "A/UX programs have UNIX's stack" if cpu == "aux"
                          else "the program does not use the C library"),
                       file=sys.stderr)
                 continue
@@ -703,6 +798,11 @@ def main():
                "--creator", opts.get("creator", "????"),
                "--type", opts.get("type", "APPL")]
         cmd += memory
+        # A SIZE resource that the program defines itself replaces the
+        # linker's (below); the memory plan records its sizes.
+        own_size = program_size(found) if uses_libc else None
+        if own_size:
+            cmd += ["--program-size", own_size]
         if uses_libc and cpu == "ppc":
             cmd += ["--entry", "__crt_main"]
         cmd += files
