@@ -1335,7 +1335,10 @@ unsafe fn wait_next_event_raw(
 /// run only when the running thread waits, and `WaitNextEvent` does not let
 /// them. An event loop calls this before it asks for the next event, as the
 /// framework's do. Where there is no Thread Manager (before System 7, or a
-/// Macintosh Plus) it returns at once.
+/// Macintosh Plus) it returns at once, and so it does where std's threads
+/// are Multiprocessing Services tasks (PowerPC, MPLibrary): they run beside
+/// the main thread, and a yield would only wait out their time slices (it
+/// doubled the longest UI freeze of e2e_window).
 #[cfg(feature = "std")]
 #[inline]
 pub fn yield_to_threads() {
@@ -1343,6 +1346,12 @@ pub fn yield_to_threads() {
     // The program is about to ask for an event (see `console::mark_seen`).
     #[cfg(not(target_os = "aux"))]
     crate::console::mark_seen();
+    // Preemptive threads (Multiprocessing Services) run without it; the
+    // main thread's MPYield would only wait out their time slices.
+    #[cfg(not(target_os = "aux"))]
+    if crate::main_thread::__mac_thread_mode() == 2 {
+        return;
+    }
     std::thread::yield_now()
 }
 

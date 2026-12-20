@@ -310,6 +310,16 @@ pub extern "C" fn __mac_threads_running() -> i32 {
     -1
 }
 
+/// The C library's thread mode (thread.c): 2 for preemptive MP tasks. Weak
+/// default (-1) as for `__mac_threads_running`.
+#[cfg(all(feature = "std", not(target_os = "aux")))]
+#[doc(hidden)]
+#[no_mangle]
+#[linkage = "weak"]
+pub extern "C" fn __mac_thread_mode() -> i32 {
+    -1
+}
+
 #[cfg(all(feature = "std", not(target_os = "aux")))]
 mod waking {
     use core::sync::atomic::{AtomicBool, Ordering::SeqCst};
