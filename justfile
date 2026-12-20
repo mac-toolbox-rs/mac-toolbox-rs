@@ -10,14 +10,10 @@
 #   just build-gui-example-68k NAME     # The same for 68k
 #   just build-facade-example NAME      # An example of the mac-toolbox facade crate, PowerPC
 #   just build-facade-example-68k NAME  # The same for 68k
-#   just test-gui                       # The compile-fail suite (compile-fail/): misuses of handles, locks, ids and
-# threads that must not compile, and controls that must, on both CPUs
-compile-fail *names:
-    tools/compile-fail.sh {{names}}
-
-# Run the mac-toolbox-gui examples on this computer
+#   just test-gui                       # Run the mac-toolbox-gui examples on this computer
 #   just build-std-example PKG NAME     # An example that uses std (std_demo, std_counter), PowerPC
 #   just build-std-example-68k PKG NAME # The same for 68k
+#   just compile-fail                   # The compile-fail suite, both CPUs
 #   just release NAME                   # Build and deploy (PowerPC)
 #
 # A build writes two files to target/<target>/release/examples/:
@@ -165,9 +161,18 @@ test-async:
 check-irq:
     #!/usr/bin/env bash
     set -euo pipefail
-    rm -f target/{{m68k}}/release/examples/aio_net-*.o
+    # cargo's target folder (CARGO_TARGET_DIR or build.target-dir, else target/)
+    dir=$(cargo metadata --format-version 1 --no-deps | python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')
+    # Remove the object and the files cargo checks, or cargo finds the build
+    # fresh, writes no object and the check reads none.
+    rm -f "$dir"/{{m68k}}/release/examples/aio_net-*
     CARGO_PROFILE_RELEASE_LTO=fat cargo rustc -p mac-toolbox-async --example aio_net --features alloc --release --target {{m68k}} -- --emit=obj
-    LLVM_BIN="{{projects}}/clang-retro-llvm/build/bin" python3 tools/check-irq.py target/{{m68k}}/release/examples/aio_net-*.o
+    LLVM_BIN="{{projects}}/clang-retro-llvm/build/bin" python3 tools/check-irq.py "$dir"/{{m68k}}/release/examples/aio_net-*.o
+
+# The compile-fail suite (compile-fail/): misuses of handles, locks, ids and
+# threads that must not compile, and controls that must, on both CPUs
+compile-fail *names:
+    tools/compile-fail.sh {{names}}
 
 # Build all examples of the three crates that have them, for both CPUs
 build-examples:
