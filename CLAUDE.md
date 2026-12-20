@@ -157,6 +157,7 @@ Sibling folders under `/Users/kirk/repos/classic-mac/projects/`:
 - **LLVM:** `clang-retro-llvm/build` (clang-retro's fork). rustc is built against it; its `clang` assembles the 68k start code and compiles the 68k glue, two of the SDK's C sources included (`mac-toolbox-sys/build.rs`; `MAC_CLANG` and `MAC_SDK` override the paths).
 - **SDK:** `clang-retro-mac-sdk`: `defs/*.yaml` (the API definitions the bindings are generated from), `tools/link/` (the linkers and `imports.json`, the list of what each shared library exports), and the simulators `tools/simppc.py` and `tools/sim68k.py`.
 - **Targets:** `powerpc-apple-macos9`, `m68k-apple-macos` (the name is provisional) and `m68k-apple-aux`.
+- **The integrated toolchain (2026-12-19):** this branch merges toolchain-fixes, mac-toolbox-async (with mac-toolbox-meta), mac-toolbox-early and sret-workaround-removed. A std program needs the merged MP C library (clang-retro-mac-sdk `integration`, built as `clib/build.sh` builds it): std reads errno through `__mac_errno_location`, which an older C library lacks on PowerPC (`undefined symbol .__mac_errno_location`). Built with clang-retro-llvm `integration` (03dfa04) and rust-lang-rust `integration`: every example builds (no_std both CPUs, 68k fat LTO; std both CPUs), host tests pass, `check-irq` passes; nothing of the merge was run in an emulator.
 
 The earlier toolchain (`rust-classic-mac`, `llvm-classic-mac` with `ld.lld -flavor pef`, bindgen over Apple's headers) is no longer used by this project.
 
