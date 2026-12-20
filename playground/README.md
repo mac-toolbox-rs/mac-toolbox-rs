@@ -7,7 +7,7 @@ The website (the repository [mac-toolbox-rs.github.io](https://github.com/mac-to
 | Built examples | `build-examples.py` | Copies each example's source to the website's `examples/` and builds it for both processors into the website's `docs/run/<name>-<cpu>.dsk`, which the site publishes |
 | Compile server | `server.py` | Takes a program's source, builds it with this repository's toolchain, and serves the program on a small HFS disk named "Run" |
 | Run Launcher | `launcher/` | A 68k program (828 bytes of code) in the emulated Mac's Startup Items: it waits for the disk "Run" and starts the application on it |
-| Emulator | `../../infinite-mac` | Our own copy of Infinite Mac: the system disks with the Run Launcher, and the page the docs embed |
+| Emulator | `../../infinite-mac` | Our own copy of Infinite Mac: the system disks with the Run Launcher, and the page the docs embed. On the published site, its static build at `/emulator/` (`build-emulator.py`) |
 
 The website's side is its `docs/assets/playground.js`: a page asks for a playground with
 
@@ -78,11 +78,12 @@ Not decided yet: whether a hosted server keeps the disks (a run's link that work
 
 ## The emulator
 
-Our own Infinite Mac, the clone in `../../infinite-mac` (github.com/mihaip/infinite-mac, kept whole with its ROMs and system disks; see the library's AGENTS.md), on its local branch `mac-toolbox-rs`. The branch changes four files:
+Our own Infinite Mac, the clone in `../../infinite-mac` (github.com/mihaip/infinite-mac, kept whole with its ROMs and system disks; see the library's AGENTS.md), on the branch `mac-toolbox-rs`, which is also on our fork [mac-toolbox-rs/infinite-mac](https://github.com/mac-toolbox-rs/infinite-mac). The branch changes these files:
 
-- `src/defs/cdroms.ts`: a `disk_url` or `cdrom_url` on `http://127.0.0.1` or `http://localhost` is read directly, in pieces with byte ranges, as the compile server allows CORS. Infinite Mac otherwise sends such URLs to its CD-ROM proxy, which takes only https addresses of the sites it knows ("Unexpected CD-ROM src URL").
+- `src/defs/cdroms.ts`: a `disk_url` or `cdrom_url` on `http://127.0.0.1` or `http://localhost`, or on the emulator's own origin (the published site), is fetched whole and read from memory (a blob URL, in pieces with byte ranges). GitHub Pages compresses disk images and applies byte ranges to the compressed file, so the URL itself cannot be read in pieces there. Infinite Mac otherwise sends such URLs to its CD-ROM proxy, which takes only https addresses of the sites it knows ("Unexpected CD-ROM src URL").
 - `src/defs/disks.ts` and `scripts/disks.py`: two system disks, "System 7.5.3 - Run" (68k; the Quadra 650) and "System 7.5.3 - PowerPC Run" (the Power Macintosh 9500). They are the System 7.5.3 disks with the Run Launcher as the only item in Startup Items (Stickies, there in the originals, would start after the launcher and cover the program). They are not in the home page's list; the embed finds them by name.
-- `vite.config.ts`: the dev server also sends `Cross-Origin-Resource-Policy: cross-origin` (see "Cross-origin isolation" below).
+- `vite.config.ts`: the dev server also sends `Cross-Origin-Resource-Policy: cross-origin` (see "Cross-origin isolation" below), and `INFINITE_MAC_BASE` sets the build's base folder.
+- `src/defs/run-def.ts`, `src/emulator/ui/ui.ts` and `public/emulator-service-worker.js`: a build for a subfolder reads its paths as if the subfolder were the root, finds the disk chunks under it, and registers its service worker from the subfolder's top, with the subfolder as its scope (GitHub Pages cannot send `Service-Worker-Allowed`).
 
 The disks are made from Infinite Mac's own `Images/` by `make-run-disks.py`. Setting it up once:
 
@@ -111,7 +112,15 @@ The program's disk is an 800K image, so Infinite Mac inserts it as a floppy, rea
 
 GitHub Pages cannot send these headers. A published site needs a host that can, or the coi-serviceworker approach (a service worker of the site's own that adds them); not tried.
 
-**Infinite Mac's production build** (`npm run build`) is not usable locally as it is: its preview server is https with a self-signed certificate, and its worker reads the system disks' chunks from an R2 bucket ("Bucket not configured"). The dev server is what the playground uses.
+**Infinite Mac's production build** (`npm run build`) is not usable locally as it is: its preview server is https with a self-signed certificate, and its worker reads the system disks' chunks from an R2 bucket ("Bucket not configured"). The dev server is what the playground uses on this computer.
+
+## The emulator on the published site
+
+`build-emulator.py` builds the branch with `INFINITE_MAC_BASE=/emulator/` and writes a static site to `../../mac-toolbox-rs-emulator`, the clone of [mac-toolbox-rs/emulator](https://github.com/mac-toolbox-rs/emulator), which GitHub Pages serves at https://mac-toolbox-rs.github.io/emulator/ (from `main`, as it is). It keeps only what the two Run machines need: the app as `embed.html` (GitHub Pages serves `/emulator/embed` from it), the emulator cores, the ROMs of the Quadra 650 and the Power Macintosh 9500, and the chunks of the two Run disks in `Disk/` (about 70 MB of the 99). Infinite Mac's server is not needed: the chunks are static files, and the example disks are on the same origin. After a change to the branch or the Run disks: run it, then commit and push that folder.
+
+- **No cross-origin isolation there.** GitHub Pages sends no custom headers, so the page has no `SharedArrayBuffer` and Infinite Mac uses its fallback: input goes through the service worker. Tested in Chrome (headless, both machines, from the docs page's Run button): Counter opens and counts clicks. A click must last a little (pressed and released in the same instant, as Playwright's `click` does, it is lost).
+- **Infinite Mac's statistics** (`/varz`, `/errorz`) fail there, which is harmless.
+- **The browser pane of the Claude desktop app cannot register any service worker**, so input does not work in it on the published site; use a real browser.
 
 **What has been run** (2026-12-19, the browser pane of the Claude desktop app, Chromium): Counter on both machines in the docs page's frame, started by the launcher and counting clicks (68k with fat LTO; PowerPC after the fix to the default button's outline, see below); an edited Counter ("Add Ten", adding 10 a click) built in 0.3 s and run on the Quadra 650; Silly Balls (PowerPC) on the Power Macintosh 9500; a compile error shown in the page.
 
