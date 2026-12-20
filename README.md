@@ -104,7 +104,7 @@ The compiler is upstream Rust with a small patch, built against clang-retro's LL
 | `clang-retro-mac-sdk` | github.com/mac-toolbox-rs/mac-sdk (a fork of clang-retro/mac-sdk), branch `main`: the API definitions, the PEF and 68k linkers, and the Mac half of the C library std runs over |
 | `clang-retro-picolibc` | github.com/clang-retro/picolibc: the portable half of that C library |
 | `libc-classic-mac-aux` | github.com/mac-toolbox-rs/libc, branch `aux` (checked out as the local branch `macosclassic`): the `libc` crate std is built against, for A/UX and classic Mac OS |
-| `toolchain-macos9/test-programs/rust-std/clib` | the C library a std program links (`MAC_CLIB`), built by `clib/build.sh` from the three folders above. It must be the MP library of mac-sdk `main`: std reads errno through `__mac_errno_location`, which an older C library lacks |
+| `toolchain-macos9/test-programs/rust-std/clib` | the C library a std program links (`MAC_CLIB` is its `gc/`), built by `clib/build.sh` from clang-retro-mac-sdk, clang-retro-picolibc and clang-retro-llvm. It must be the MP library of mac-sdk `main`: std reads errno through `__mac_errno_location`, which an older C library lacks |
 | `toolchain-classic-mac-aux` | github.com/kirkbrauer/toolchain-classic-mac-aux: the A/UX linker and sysroot (A/UX only) |
 
 Build the compiler in `rust-lang-rust` (all parts in one command, or the sysroot loses the ones left out):
