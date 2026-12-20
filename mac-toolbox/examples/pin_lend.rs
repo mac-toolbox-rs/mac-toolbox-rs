@@ -110,12 +110,7 @@ mod program {
         })
     }
 
-    /// What the pinned worker sends to the window. The channels carry
-    /// boxes: a pointer-sized message keeps `send`'s result in a register.
-    /// (Today's m68k code generator miscompiles a call that returns a
-    /// larger result through memory from an internal function: the callee
-    /// pops four bytes that were never pushed, which can overwrite that
-    /// result. Boxing keeps the example clear of it.)
+    /// What the pinned worker sends to the window.
     enum FromWorker {
         Progress(u32),
         Done { buffer: Pinned<[u8]>, sum: u32, ptr_start: usize, ptr_end: usize },
@@ -123,10 +118,10 @@ mod program {
 
     /// The pinned worker: waits for the buffer, keeps it for `ROUNDS`
     /// rounds, then sends it back with the checksum.
-    fn pinned_worker(jobs: Receiver<Box<Pinned<[u8]>>>, to_main: Sender<Box<FromWorker>>) {
+    fn pinned_worker(jobs: Receiver<Pinned<[u8]>>, to_main: Sender<FromWorker>) {
         let Ok(buffer) = jobs.recv() else { return };
-        run_pinned_job(*buffer, |m| {
-            let _ = to_main.send(Box::new(m));
+        run_pinned_job(buffer, |m| {
+            let _ = to_main.send(m);
             main_thread::wake();
         }, true);
     }
@@ -161,8 +156,8 @@ mod program {
         from_temp: bool,
         threads: bool,
         phase: Phase,
-        to_worker: Option<Sender<Box<Pinned<[u8]>>>>,
-        from_worker: Option<Receiver<Box<FromWorker>>>,
+        to_worker: Option<Sender<Pinned<[u8]>>>,
+        from_worker: Option<Receiver<FromWorker>>,
         rounds_done: u32,
         /// Frames drawn while the buffer was pinned, and the event loop's idle passes.
         frames: u32,
@@ -250,9 +245,9 @@ mod program {
             let pinned = buffer.pin();
             match (self.to_worker.take(), self.threads) {
                 (Some(tx), true) => {
-                    if let Err(back) = tx.send(Box::new(pinned)) {
+                    if let Err(back) = tx.send(pinned) {
                         // The worker is gone: do the job here.
-                        self.run_here(*back.0);
+                        self.run_here(back.0);
                         return;
                     }
                     self.phase = Phase::Pinned { since: Instant::now(), frames_at_start: self.frames };
@@ -264,7 +259,7 @@ mod program {
         /// No threads: the same job on the main thread, through the same `Pinned`.
         fn run_here(&mut self, pinned: Pinned<[u8]>) {
             let (tx, rx) = mpsc::channel();
-            run_pinned_job(pinned, |m| { let _ = tx.send(Box::new(m)); }, false);
+            run_pinned_job(pinned, |m| { let _ = tx.send(m); }, false);
             self.from_worker = Some(rx);
             self.phase = Phase::Pinned { since: Instant::now(), frames_at_start: self.frames };
         }
@@ -288,7 +283,7 @@ mod program {
         fn read_worker(&mut self) {
             let Some(rx) = self.from_worker.as_ref() else { return };
             loop {
-                match rx.try_recv().map(|m| *m) {
+                match rx.try_recv() {
                     Ok(FromWorker::Progress(r)) => self.rounds_done = r,
                     Ok(FromWorker::Done { buffer, sum, ptr_start, ptr_end }) => {
                         self.finish_pinned(buffer, sum, ptr_start, ptr_end);
