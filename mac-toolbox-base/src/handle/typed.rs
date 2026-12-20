@@ -111,7 +111,7 @@ impl<T> Handle<T> {
     ///
     /// The caller must ensure:
     /// - The handle contains valid, initialized data of type T
-    /// - The handle's size matches `size_of::<T>()`
+    /// - The handle's size matches `size_of::<T>()`, and it is not purgeable when `T` needs drop
     #[inline]
     pub unsafe fn from_raw(raw: RawHandle) -> Self {
         let () = super::FitsBlock::<T>::CHECK;
@@ -174,15 +174,15 @@ impl<T> Handle<T> {
         self.raw.move_high();
     }
 
-    /// Mark the handle as purgeable.
-    ///
-    /// Purgeable handles may be freed by the Memory Manager under pressure.
-    /// After that the contents are gone: [`lock`](Self::lock),
-    /// [`with`](Self::with) and the other accessors panic, and
-    /// [`try_lock`](Self::try_lock), [`try_with`](Self::try_with) and
-    /// [`try_with_mut`](Self::try_with_mut) give an error or `None`.
+    /// Mark the handle as purgeable: the Memory Manager may then free it under
+    /// pressure, after which [`lock`](Self::lock), [`with`](Self::with) and the
+    /// other accessors panic and the `try_` forms give an error or `None`. Only
+    /// for a `T` that needs no drop: a purged value's destructor never runs, so
+    /// what it owns (a `Vec`'s buffer, another handle) would leak. Any other `T`
+    /// is refused when the program is built (not by `cargo check`; see `NoDrop`).
     #[inline]
     pub fn make_purgeable(&mut self) {
+        let () = super::NoDrop::<T>::CHECK;
         self.raw.make_purgeable();
     }
 
