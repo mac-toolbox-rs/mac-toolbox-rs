@@ -688,6 +688,16 @@ python3 tools/run-on-plus.py ../snow-harness/fixtures/private/mac-plus-system3.j
     /Users/kirk/repos/classic-mac target/m68k-apple-macos/release/examples/toolbox_demo.bin out/
 ```
 
+**Smoke tests** (every example, unattended, in QEMU): `smoke/examples.toml` lists each example
+with how its run is judged (the toolchain repository's runner `mac-run`: the agent's exit status
+and output for std examples, the return to the Finder for the others, a result file read back,
+QMP key presses such as Command-Q). `just smoke [MACHINES] [TOOLCHAIN]` runs it on the q800 (the
+emulator site's hosted System 7.5.3 Run disk) and on Mac OS 9.2.1 (PowerPC and 68k, from the
+library's CD); `.github/workflows/smoke.yml` runs the q800 rows in CI with the release that
+`smoke/toolchain.env` pins. The `app` framework passes Command-key equivalents (`MenuKey`) to the
+menus since then: before, the menus' `cmd = 'Q'` did nothing in `menu_bar`, `custom_manager`,
+`rich_text` and `facade_demo`.
+
 For Mac OS 9 in QEMU, copy the `.bin` files to an HFS image with `hcopy -m` and attach it as a CD. The `mac-toolbox-gui` examples were run on the Plus with scripts of clicks and keys through `snow_harness` directly (see that section). What has been run this way: `toolbox_demo` and `resource_check` on Mac OS 9.2 (both CPUs), on the Plus and on A/UX, and `net_check` on Mac OS 9.2 (both CPUs; 68k code runs there in the system's 68k emulator). Screenshots are not kept in the repository. QEMU's `system_reset` does not revive a guest that has stopped: quit QEMU and start it again.
 
 ## Binary Output Location

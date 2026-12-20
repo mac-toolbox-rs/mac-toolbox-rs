@@ -263,6 +263,9 @@ async fn finish(v: &View, mut c: Checks) {
         st.passes, st.polls, st.io.issued, st.io.completed, st.io.inline, st.io.orphaned, st.io.reaped, st.io.in_flight, st.io.max_wake_ticks, st.long_oversleeps);
     let (p, n) = (c.passed, c.checks);
     c.text += &format!("ASYNC-FETCH {}/{} {}\r", p, n, if p == n && n > 0 { "PASS" } else { "FAIL" });
+    // With std, the verdict also goes to standard output, for a runner that reads it.
+    #[cfg(feature = "std")]
+    println!("ASYNC-FETCH {}/{} {}", p, n, if p == n && n > 0 { "PASS" } else { "FAIL" });
     let ok = fs::write(&*v.path("std-result.txt"), c.text.as_bytes()).await.is_ok();
     let _ = fs::flush_volume(if v.std_test.get() { "std-test:" } else { "" }).await;
     if !ok { v.status.set(p_rsrc!("No result file")) }

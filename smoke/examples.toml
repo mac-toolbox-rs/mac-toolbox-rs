@@ -1,0 +1,557 @@
+# The smoke manifest of mac-toolbox-rs: every example, run unattended in QEMU by the toolchain's
+# runner (github.com/mac-toolbox-rs/toolchain, runner/; field reference in runner/README.md).
+#
+#   just smoke                          # build with the toolchain you have, run on the q800
+#   mac-run build smoke/examples.toml --toolchain +classic-mac --out target/smoke
+#   mac-run suite smoke/examples.toml --programs target/smoke --machines q800
+#
+# Machines: q800 (68k code on System 7.5.3, the hosted "System 7.5.3 (Run) HD": CI), os9-ppc and
+# os9-68k (Mac OS 9.2.1: locally from the library's CD; in CI once a Mac OS 9 image is hosted).
+#
+# Judges:
+#   quit    the program (no std) appears, then the Finder comes back with no system error
+#           (CurApName and DSErrCode in low memory); `result_file` is then read back from the disk
+#   agent   std programs: exit status and output through the host agent (println! reaches it)
+#   marker  a text the program builds at run time, found in the guest's RAM
+#
+# Inputs (`input`): QMP key presses, typed text or a mouse click, `at` seconds after the program
+# starts, or after its output matched `after`; `every` repeats. meta_l+q is Command-Q.
+#
+# Tags: `net` rows need the runner's host servers (QEMU user networking; Mac OS 9 only, since Open
+# Transport on the q800's Run disk sends no frames yet); `local-only` rows are not run in CI.
+
+[workspace]
+root = ".."
+
+[defaults]
+machines = ["q800", "os9-ppc", "os9-68k"]
+judge = "quit"
+timeout = 60
+lto_68k = "fat"
+
+# ===== mac-toolbox-core (20) =====================================================================
+
+[[program]]
+name = "allocator"
+build = { package = "mac-toolbox-core", example = "allocator" }
+note = "returns after three beeps"
+
+[[program]]
+name = "handles"
+build = { package = "mac-toolbox-core", example = "handles" }
+
+[[program]]
+name = "quickdraw"
+build = { package = "mac-toolbox-core", example = "quickdraw" }
+note = "closes its window after 5 s"
+
+[[program]]
+name = "silly_balls"
+build = { package = "mac-toolbox-core", example = "silly_balls" }
+note = "draws until the mouse button is pressed"
+input = [{ at = 4, click = true, every = 3 }]
+allow_failure = true
+
+[[program]]
+name = "event_loop"
+build = { package = "mac-toolbox-core", example = "event_loop" }
+input = [{ at = 3, keys = "meta_l+q", every = 5 }]
+
+[[program]]
+name = "panic_alert"
+build = { package = "mac-toolbox-core", example = "panic_alert", features = ["panic_alert"] }
+note = "the no_std panic handler's stop alert, with the message formatted at run time"
+judge = "marker"
+marker = "Invalid value: 42"
+
+[[program]]
+name = "early_hello"
+build = { package = "mac-toolbox-core", example = "early_hello" }
+result_file = "Hello Result"
+result_expect = ['RESULT (\d+)/\1 PASS']
+timeout = 90
+
+[[program]]
+name = "early_files"
+build = { package = "mac-toolbox-core", example = "early_files" }
+result_file = "Files Result"
+result_expect = ['RESULT (\d+)/\1 PASS']
+timeout = 90
+[program.on.os9-ppc]
+# Locally the program runs from the Mac OS 9.2.1 CD, which is read only: its own file checks
+# fail with -44 (volume locked). They need a writable boot disk (a hosted, installed Mac OS 9).
+allow_failure = true
+[program.on.os9-68k]
+allow_failure = true
+
+[[program]]
+name = "early_memory"
+build = { package = "mac-toolbox-core", example = "early_memory" }
+result_file = "Memory Result"
+result_expect = ['RESULT (\d+)/\1 PASS']
+timeout = 90
+
+[[program]]
+name = "early_resources"
+build = { package = "mac-toolbox-core", example = "early_resources" }
+result_file = "Resources Result"
+result_expect = ['RESULT (\d+)/\1 PASS']
+timeout = 90
+[program.on.os9-ppc]
+# Locally the program runs from the Mac OS 9.2.1 CD, which is read only: its own file checks
+# fail with -44 (volume locked). They need a writable boot disk (a hosted, installed Mac OS 9).
+allow_failure = true
+[program.on.os9-68k]
+allow_failure = true
+
+[[program]]
+name = "early_toolbox"
+build = { package = "mac-toolbox-core", example = "early_toolbox" }
+note = "its note alert waits for Return"
+input = [{ at = 20, keys = "ret", every = 5 }]
+result_file = "Toolbox Result"
+result_expect = ['RESULT (\d+)/\1 PASS']
+timeout = 90
+[program.on.os9-ppc]
+# Measured: "RGB color: red painted 0" on mac99's screen (the check reads a pixel back as if the
+# screen were indexed; QEMU's mac99 screen is direct colour). The other checks pass.
+allow_failure = true
+[program.on.os9-68k]
+allow_failure = true
+
+[[program]]
+name = "early_serial"
+build = { package = "mac-toolbox-core", example = "early_serial" }
+note = "SCC loop-back: needs the modem port, so no agent; unverified under QEMU"
+machines = ["q800"]
+result_file = "Serial Result"
+result_expect = ['RESULT (\d+)/\1 PASS']
+timeout = 90
+allow_failure = true
+
+[[program]]
+name = "handle_locks"
+build = { package = "mac-toolbox-core", example = "handle_locks" }
+result_file = "Locks Result"
+result_expect = ['RESULT (\d+)/\1 PASS']
+timeout = 90
+
+[[program]]
+name = "lock_probes"
+build = { package = "mac-toolbox-core", example = "lock_probes" }
+result_file = "Lock Probes Result"
+result_expect = ['RESULT (\d+)/\1 PASS']
+timeout = 90
+
+[[program]]
+name = "dns_lookup"
+build = { package = "mac-toolbox-core", example = "dns_lookup" }
+machines = ["os9-ppc", "os9-68k"]
+skip = "needs a real DNS server (the internet) through QEMU's user networking"
+
+[[program]]
+name = "http_simple"
+variant = "core"
+build = { package = "mac-toolbox-core", example = "http_simple" }
+machines = ["os9-ppc", "os9-68k"]
+net = true
+net_expect = ["tcp:8080"]
+tags = ["net", "local-only"]
+
+[[program]]
+name = "tcp_client"
+variant = "core"
+build = { package = "mac-toolbox-core", example = "tcp_client" }
+machines = ["os9-ppc", "os9-68k"]
+net = true
+net_expect = ["tcp:8080"]
+tags = ["net", "local-only"]
+
+[[program]]
+name = "udp_echo"
+variant = "core"
+build = { package = "mac-toolbox-core", example = "udp_echo" }
+machines = ["os9-ppc", "os9-68k"]
+udp = [9000]
+net_expect = ["udp:9000"]
+tags = ["net", "local-only"]
+
+[[program]]
+name = "mem_plan"
+build = { package = "mac-toolbox-core", example = "mem_plan", features = ["std"] }
+judge = "agent"
+expect = ['^mem_plan done 0$']
+
+[[program]]
+name = "std_core"
+build = { package = "mac-toolbox-core", example = "std_core", features = ["std"] }
+judge = "agent"
+expect = ['^std-core loop: thread ok$']
+input = [{ after = 'std-core loop:', at = 1, keys = "meta_l+q", every = 5 }]
+
+# ===== mac-toolbox-app (13) ======================================================================
+
+[[program]]
+name = "toolbox_demo"
+build = { package = "mac-toolbox-app", example = "toolbox_demo" }
+input = [{ at = 3, keys = "meta_l+q", every = 5 }]
+
+[[program]]
+name = "trait_app"
+build = { package = "mac-toolbox-app", example = "trait_app" }
+input = [{ at = 3, keys = "meta_l+q", every = 5 }]
+
+[[program]]
+name = "menu_bar"
+build = { package = "mac-toolbox-app", example = "menu_bar" }
+input = [{ at = 3, keys = "meta_l+q", every = 5 }]
+
+[[program]]
+name = "custom_manager"
+build = { package = "mac-toolbox-app", example = "custom_manager" }
+note = "no menus: Escape quits (any other key beeps)"
+input = [{ at = 3, keys = "esc", every = 5 }]
+
+[[program]]
+name = "all_resources"
+build = { package = "mac-toolbox-app", example = "all_resources" }
+input = [{ at = 3, keys = "meta_l+q", every = 5 }]
+
+[[program]]
+name = "resource_check"
+build = { package = "mac-toolbox-app", example = "resource_check" }
+input = [{ at = 3, keys = "meta_l+q", every = 5 }]
+
+[[program]]
+name = "rich_text"
+build = { package = "mac-toolbox-app", example = "rich_text" }
+input = [{ at = 3, text = "smoke" }, { at = 5, keys = "meta_l+q", every = 5 }]
+
+[[program]]
+name = "http_simple"
+variant = "app"
+build = { package = "mac-toolbox-app", example = "http_simple" }
+note = "the window only: the download needs a click on its button"
+input = [{ at = 3, keys = "meta_l+q", every = 5 }]
+
+[[program]]
+name = "tcp_client"
+variant = "app"
+build = { package = "mac-toolbox-app", example = "tcp_client" }
+note = "the window only: the connection needs a click on its button"
+input = [{ at = 3, keys = "meta_l+q", every = 5 }]
+
+[[program]]
+name = "udp_echo"
+variant = "app"
+build = { package = "mac-toolbox-app", example = "udp_echo" }
+note = "the window only: the datagram needs a click on its button"
+input = [{ at = 3, keys = "meta_l+q", every = 5 }]
+
+[[program]]
+name = "net_check"
+build = { package = "mac-toolbox-app", example = "net_check" }
+note = "Open Transport and MacTCP: a lookup, TCP and UDP echo at 10.0.2.2:7007"
+machines = ["os9-ppc", "os9-68k"]
+udp = [7007]
+net_expect = ["tcp:7007", "udp:7007"]
+input = [{ at = 25, keys = "meta_l+q", every = 5 }]
+timeout = 90
+tags = ["net", "local-only"]
+
+[[program]]
+name = "tcp_chat"
+build = { package = "mac-toolbox-app", example = "tcp_chat" }
+note = "connects to the REPL at 10.0.2.2:8081 at start; a typed line and Return sends it"
+machines = ["os9-ppc", "os9-68k"]
+net = true
+net_expect = ["tcp:8081"]
+input = [{ at = 6, text = "ping\r" }, { at = 12, keys = "meta_l+q", every = 5 }]
+tags = ["net", "local-only"]
+
+[[program]]
+name = "std_demo"
+build = { package = "mac-toolbox-app", example = "std_demo", features = ["std"] }
+judge = "agent"
+expect = ['^std-tbx demo: (\d+)/\1 thread ok']
+input = [{ after = '^std-tbx demo:', at = 1, keys = "meta_l+q", every = 5 }]
+
+[[program]]
+name = "std_demo"
+variant = "quit"
+note = "the timed quit (STD_DEMO_QUIT): the program leaves by itself through the menu's way out"
+build = { package = "mac-toolbox-app", example = "std_demo", features = ["std"], env = { STD_DEMO_QUIT = "5" } }
+judge = "agent"
+expect = ['^std-tbx demo: (\d+)/\1 thread ok']
+
+[[program]]
+name = "std_demo"
+variant = "net"
+note = "std::net to the host's greeting server"
+build = { same = "std_demo" }
+machines = ["os9-ppc", "os9-68k"]
+judge = "agent"
+net = true
+expect = ['^std-tbx demo: (\d+)/\1 thread ok net ok$']
+input = [{ after = '^std-tbx demo:', at = 1, keys = "meta_l+q", every = 5 }]
+tags = ["net", "local-only"]
+
+# ===== mac-toolbox-gui (4) =======================================================================
+
+[[program]]
+name = "counter"
+build = { package = "mac-toolbox-gui", example = "counter" }
+input = [{ at = 3, keys = "meta_l+q", every = 5 }]
+
+[[program]]
+name = "dialog_sample"
+build = { package = "mac-toolbox-gui", example = "dialog_sample" }
+note = "a modal dialog whose default button (Return) quits"
+input = [{ at = 3, keys = "ret", every = 5 }]
+
+[[program]]
+name = "salt_road"
+build = { package = "mac-toolbox-gui", example = "salt_road" }
+input = [{ at = 3, keys = "n" }, { at = 5, keys = "meta_l+q", every = 5 }]
+
+[[program]]
+name = "std_counter"
+build = { package = "mac-toolbox-gui", example = "std_counter", features = ["std"] }
+judge = "agent"
+expect = ['^std-gui counter: thread ok$']
+input = [{ after = 'std-gui counter:', at = 1, keys = "meta_l+q", every = 5 }]
+
+# ===== mac-toolbox, the facade (10) ==============================================================
+
+[[program]]
+name = "facade_demo"
+build = { package = "mac-toolbox", example = "facade_demo" }
+input = [{ at = 3, keys = "meta_l+q", every = 5 }]
+
+[[program]]
+name = "facade_counter"
+build = { package = "mac-toolbox", example = "facade_counter", features = ["gui"] }
+input = [{ at = 3, keys = "meta_l+q", every = 5 }]
+
+[[program]]
+name = "threads_window"
+build = { package = "mac-toolbox", example = "threads_window", features = ["std"] }
+judge = "agent"
+expect = ['^threads window: 40 results drawn$']
+input = [{ after = 'results drawn', at = 1, keys = "meta_l+q", every = 5 }]
+timeout = 90
+
+[[program]]
+name = "net_window"
+build = { package = "mac-toolbox", example = "net_window", features = ["std"] }
+machines = ["os9-ppc", "os9-68k"]
+judge = "agent"
+net = true
+expect = ['^net window: tcp round trip ok$']
+input = [{ after = '^net window:', at = 1, keys = "meta_l+q", every = 5 }]
+tags = ["net", "local-only"]
+
+[[program]]
+name = "interop_window"
+build = { package = "mac-toolbox", example = "interop_window", features = ["std"] }
+note = "a note alert waits for Return, then Command-Q"
+judge = "agent"
+expect = ['^std-test interop: (\d+)/\1$']
+input = [{ after = '^std-test interop:', at = 1, keys = "ret", every = 4 },
+         { after = '^std-test interop:', at = 3, keys = "meta_l+q", every = 4 }]
+
+[[program]]
+name = "pin_lend"
+build = { package = "mac-toolbox", example = "pin_lend", features = ["std"] }
+judge = "agent"
+expect = ['^pin_lend: (\d+)/\1 PASS$']
+input = [{ after = '^pin_lend: \d+/', at = 1, keys = "meta_l+q", every = 5 }]
+timeout = 90
+
+[[program]]
+name = "async_plus"
+build = { package = "mac-toolbox", example = "async_plus", features = ["gui", "async"] }
+note = "built for the Macintosh Plus; its serial loop-back needs the modem port (no agent)"
+machines = ["q800"]
+result_file = "std-result.txt"
+result_expect = ['ASYNC-PLUS (\d+)/\1 PASS']
+input = [{ at = 25, keys = "meta_l+q", every = 5 }]
+allow_failure = true
+
+[[program]]
+name = "plus_blocking"
+build = { package = "mac-toolbox", example = "plus_blocking", features = ["gui"] }
+note = "Save (Return) appends a line to std-result.txt"
+machines = ["q800"]
+result_file = "std-result.txt"
+result_expect = ['longest gap \d+']
+input = [{ at = 4, keys = "ret" }, { at = 10, keys = "meta_l+q", every = 5 }]
+
+[[program]]
+name = "fetch_threads"
+build = { package = "mac-toolbox", example = "fetch_threads", features = ["std", "gui"] }
+note = "64 KB through std::net into /std-test, on a thread"
+machines = ["os9-ppc", "os9-68k"]
+judge = "agent"
+net = true
+expect = ['^FETCH-THREADS (\d+)/\1 PASS$']
+input = [{ after = '^FETCH-THREADS', at = 1, keys = "meta_l+q", every = 5 }]
+timeout = 90
+tags = ["net", "local-only"]
+
+[[program]]
+name = "async_fetch"
+build = { package = "mac-toolbox", example = "async_fetch", features = ["std", "gui", "async"] }
+machines = ["os9-ppc"]
+judge = "agent"
+net = true
+expect = ['^ASYNC-FETCH (\d+)/\1 PASS$']
+input = [{ after = '^ASYNC-FETCH', at = 1, keys = "meta_l+q", every = 5 }]
+timeout = 90
+tags = ["net", "local-only"]
+
+[[program]]
+name = "async_fetch"
+variant = "nostd"
+build = { package = "mac-toolbox", example = "async_fetch", features = ["gui", "async"] }
+machines = ["os9-68k"]
+net = true
+result_file = "std-result.txt"
+result_expect = ['ASYNC-FETCH (\d+)/\1 PASS']
+input = [{ at = 30, keys = "meta_l+q", every = 5 }]
+timeout = 90
+tags = ["net", "local-only"]
+
+# ===== mac-toolbox-async (11) ====================================================================
+
+[[program]]
+name = "aio_core"
+build = { package = "mac-toolbox-async", example = "aio_core" }
+result_file = "std-result.txt"
+result_expect = ['AIO-CORE (\d+)/\1 PASS']
+
+[[program]]
+name = "aio_tasks"
+build = { package = "mac-toolbox-async", example = "aio_tasks", features = ["alloc"] }
+note = "its fairness check is late in about 1 of 10 q800 runs (QEMU timing)"
+result_file = "std-result.txt"
+result_expect = ['AIO-TASKS (\d+)/\1 PASS']
+flaky = true
+
+[[program]]
+name = "aio_files"
+build = { package = "mac-toolbox-async", example = "aio_files", features = ["alloc"] }
+result_file = "std-result.txt"
+result_expect = ['AIO-FILES (\d+)/\1 PASS']
+# Measured once on the q800 (release-layout build): "drop owned write" saw the 8 KB write pending
+# at the drop, but it completed before it could be orphaned (orphaned 0). A race with the 1 ms
+# timer on a fast emulated disk: retried once.
+flaky = true
+
+[[program]]
+name = "aio_noinit"
+build = { package = "mac-toolbox-async", example = "aio_noinit", features = ["alloc"] }
+result_file = "std-result.txt"
+result_expect = ['AIO-NOINIT 1/1 PASS']
+
+[[program]]
+name = "aio_regress"
+build = { package = "mac-toolbox-async", example = "aio_regress", features = ["alloc"] }
+result_file = "std-result.txt"
+result_expect = ['AIO-REGRESS (\d+)/\1 PASS']
+
+[[program]]
+name = "aio_tiny"
+build = { package = "mac-toolbox-async", example = "aio_tiny" }
+result_file = "std-result.txt"
+result_expect = ['AIO-TINY (\d+)/\1 PASS']
+[program.on.os9-ppc]
+# It writes its file to the default volume (built for the 128K, it does not look for std-test),
+# which is the read-only CD locally.
+allow_failure = true
+[program.on.os9-68k]
+allow_failure = true
+[program.on.q800]
+# Measured: on the q800's emulated SCSI disk the 4 KB write completes at once (no pass of the event
+# loop), and the check "write 4K" wants it to take at least one; it was written for slow floppies.
+allow_failure = true
+
+[[program]]
+name = "aio_exit"
+build = { package = "mac-toolbox-async", example = "aio_exit" }
+note = "exits with a Time Manager task armed and a write in flight; its exit hook writes the file"
+result_file = "std-result.txt"
+result_expect = ['AIO-EXIT (\d+)/\1 PASS']
+
+[[program]]
+name = "aio_exit"
+variant = "panic"
+build = { package = "mac-toolbox-async", example = "aio_exit", env = { AIO_EXIT_PANIC = "1" } }
+machines = ["os9-ppc"]
+result_file = "std-result.txt"
+result_expect = ['AIO-EXIT (\d+)/\1 PASS']
+tags = ["local-only"]
+
+[[program]]
+name = "aio_std"
+build = { package = "mac-toolbox-async", example = "aio_std", features = ["std"] }
+judge = "agent"
+expect = ['^AIO-STD (\d+)/\1 PASS$']
+result_file = "std-result.txt"
+result_expect = ['AIO-STD (\d+)/\1 PASS']
+
+[[program]]
+name = "aio_std"
+variant = "net"
+build = { package = "mac-toolbox-async", example = "aio_std", features = ["std"], env = { AIO_NET = "1" } }
+machines = ["os9-ppc", "os9-68k"]
+judge = "agent"
+net = true
+expect = ['^AIO-STD (\d+)/\1 PASS$']
+tags = ["net", "local-only"]
+
+[[program]]
+name = "aio_serial"
+build = { package = "mac-toolbox-async", example = "aio_serial" }
+note = "Serial Driver loop-back: needs the modem port, so no agent; unverified under QEMU"
+machines = ["q800"]
+result_file = "std-result.txt"
+result_expect = ['AIO-SERIAL (\d+)/\1 PASS']
+allow_failure = true
+
+[[program]]
+name = "aio_net"
+build = { package = "mac-toolbox-async", example = "aio_net", features = ["alloc"] }
+note = """10.0.2.2:47652 answers, 47653 must be refused and 192.0.2.1 must time out: the host's loopback as 10.0.2.2 with unrestricted user networking, so it binds 47652 on the host (SKIP unless --host-ports allows it)"""
+machines = ["os9-ppc", "os9-68k"]
+udp = [47652]
+net_expect = ["tcp:47652"]
+result_file = "std-result.txt"
+result_expect = ['AIO-NET (\d+)/\1 PASS']
+tags = ["net", "local-only"]
+
+[[program]]
+name = "async_many"
+build = { package = "mac-toolbox-async", example = "async_many", features = ["alloc"] }
+note = "8 TCP streams at once; a known Open Transport read stall on PowerPC"
+machines = ["os9-ppc", "os9-68k"]
+net = true
+net_expect = ["tcp:47652"]
+result_file = "std-result.txt"
+result_expect = ['ASYNC-MANY (\d+)/\1 PASS']
+flaky = true
+tags = ["net", "local-only"]
+
+# ===== ports (1) =================================================================================
+
+[[program]]
+name = "async_feed"
+note = "the ported app (its own workspace): pings the host, counts words on a thread, saves a log"
+build = { cmd = "cd ports/async_feed && {cargo} build --release --target {target} {offline} {std_flags}", output = "{target_dir}/{target}/release/async_feed.bin", std = true }
+machines = ["os9-ppc"]
+judge = "agent"
+net = true
+result_file = "feed-log.txt"
+result_expect = ['fetched .* 20 pings']
+input = [{ at = 20, keys = "meta_l+q", every = 5 }]
+tags = ["net", "local-only"]

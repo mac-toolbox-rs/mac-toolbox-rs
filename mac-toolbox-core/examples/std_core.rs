@@ -7,7 +7,7 @@
 //! `std::thread` counts while the loop waits for events (the loop calls
 //! `events::yield_to_threads` and lets `console::update` redraw the console
 //! window), and the window shows the count. The program quits by itself
-//! after about 40 seconds, through `std::process::exit` (the C library's `exit`),
+//! after about 40 seconds (or at Command-Q), through `std::process::exit` (the C library's `exit`),
 //! after `console::mark_seen` so that the console window does not wait for a key.
 //! On a Mac without the Thread Manager it says so and still quits.
 //!
@@ -69,7 +69,8 @@ fn main() {
 
     let mut event = EventRecord::new();
     let mut shown_secs = 0;
-    while started.elapsed() < Duration::from_secs(40) {
+    let mut quit = false;
+    while !quit && started.elapsed() < Duration::from_secs(40) {
         yield_to_threads();
         wait_next_event(event_mask::EVERY_EVENT, &mut event, 1);
         let secs = started.elapsed().as_secs();
@@ -93,6 +94,8 @@ fn main() {
                 id.end_update();
             }
             Event::Null if changed => draw(counted),
+            // Command-Q quits at once (a test runner presses it).
+            Event::KeyDown(key) if key.modifiers().command() && key.char_code() == b'q' => quit = true,
             _ => {}
         }
     }

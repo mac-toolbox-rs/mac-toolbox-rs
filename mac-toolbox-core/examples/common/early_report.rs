@@ -2,7 +2,8 @@
 //! `#[path = "common/early_report.rs"] mod early_report;`): each check is a
 //! line "PASS name" or "FAIL name: detail", drawn in a window as it is made
 //! and written at the end, with "RESULT passed/checks", to a text file on
-//! the default volume, which a test runner reads back from the disk image.
+//! the default volume (or the test runner's volume `std-test` when there is
+//! one), which a test runner reads back from the disk image.
 //! No `unsafe`; no allocator; works on the Macintosh 128K.
 
 #![allow(dead_code)]
@@ -12,6 +13,7 @@ use mac_toolbox_core::mem;
 use mac_toolbox_core::quickdraw::{set_port, Rect};
 use mac_toolbox_core::strings::{pstr, Pstr255};
 use mac_toolbox_core::windows::{new_color_window, WindowHandle};
+use mac_toolbox_core::p;
 
 /// Bytes of report text kept for the file.
 const TEXT: usize = 2048;
@@ -152,9 +154,21 @@ impl Report {
         let (checks, passed) = (self.checks, self.passed);
         self.line(format_args!("heap peak {} bytes; free now {}", peak, room()));
         self.line(format_args!("RESULT {}/{} {}", passed, checks, if passed == checks { "PASS" } else { "FAIL" }));
-        let _ = files::delete(self.file, 0);
-        files::create(self.file, 0, *b"ttxt", *b"TEXT").map_err(|e| e.code())?;
-        let mut file = File::open(self.file, 0).map_err(|e| e.code())?;
+        // A test runner's writable volume `std-test` (Mac OS 9 in QEMU, where the
+        // program itself runs from a read-only CD) takes the file when it is there.
+        let mut on_std_test = Pstr255::new();
+        let name: &pstr = if !self.file.as_bytes().contains(&b':')
+            && files::file_info(p!("std-test:"), 0).map_or_else(|e| e.code() != -35, |_| true)
+        {
+            on_std_test.push_bytes(b"std-test:");
+            on_std_test.push_bytes(self.file.as_bytes());
+            on_std_test.as_pstr()
+        } else {
+            self.file
+        };
+        let _ = files::delete(name, 0);
+        files::create(name, 0, *b"ttxt", *b"TEXT").map_err(|e| e.code())?;
+        let mut file = File::open(name, 0).map_err(|e| e.code())?;
         file.write(&self.text[..self.len]).map_err(|e| e.code())?;
         file.close().map_err(|e| e.code())?;
         files::flush_volume(0).map_err(|e| e.code())?;

@@ -16,7 +16,7 @@ use mac_toolbox_core::sys;
 ///
 /// 1. Calls [`Application::new`] to create the application instance
 /// 2. Runs the event loop, dispatching events to [`Application::update`]
-/// 3. Handles menu bar clicks automatically (if MenuManager is installed)
+/// 3. Handles menu bar clicks and Command-key equivalents automatically (if MenuManager is installed)
 /// 4. Calls [`Application::exit`] for application cleanup on quit
 /// 5. Shuts down OpenTransport cleanly (if networking is installed; without std)
 /// 6. Calls `exit_to_shell()` when the application quits
@@ -107,6 +107,20 @@ fn parse_event(raw: &EventRecord, has_menus: bool, ctx: &mut AppContextBase) -> 
                     });
                 }
                 return Event::Null; // Menu cancelled
+            }
+        }
+        // Command-key equivalents (the `cmd = 'Q'` of a menu item): the item's selection, as a
+        // click on it would give; a key no item has stays a key-down event for the application.
+        if let mac_toolbox_core::events::Event::KeyDown(k) = &core_event {
+            if k.modifiers().command() {
+                let result = unsafe { sys::MenuKey(k.char_code() as i16) };
+                if (result >> 16) != 0 {
+                    unsafe { sys::HiliteMenu(0) };
+                    return Event::MenuSelect(RawMenuSelection {
+                        menu_id: (result >> 16) as i16,
+                        item: (result & 0xFFFF) as i16,
+                    });
+                }
             }
         }
     }

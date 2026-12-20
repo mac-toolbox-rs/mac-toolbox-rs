@@ -1,0 +1,53 @@
+# Smoke tests: every example of smoke/examples.toml, built with the released toolchain and run
+# unattended in QEMU by the toolchain repository's reusable workflow (smoke-run.yml: the q800 on the
+# emulator site's hosted ROM and System 7.5.3 Run disk; Mac OS 9 too once an image is hosted and
+# the repository variable SMOKE_OS9 is `hosted`). smoke/toolchain.env pins the toolchain release
+# and the runner's commit; the `uses:` line below names the same commit.
+name: Smoke
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build the examples
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pins
+        run: cat smoke/toolchain.env >> "$GITHUB_ENV"
+      - uses: actions/checkout@v4
+        with:
+          repository: mac-toolbox-rs/toolchain
+          ref: ${{ env.RUNNER_REF }}
+          path: .smoke-runner
+      - name: Toolchain
+        run: |
+          CLASSIC_MAC_RELEASE="$CLASSIC_MAC_RELEASE" sh .smoke-runner/install.sh
+          rustc +classic-mac -V
+      - name: Build
+        run: |
+          python3 .smoke-runner/runner/mac-run build smoke/examples.toml --toolchain +classic-mac \
+            --out smoke-programs --exclude-tags local-only --online --jobs 2
+      - uses: actions/upload-artifact@v4
+        with:
+          name: examples-programs
+          path: smoke-programs/*.bin
+
+  run:
+    needs: build
+    uses: mac-toolbox-rs/toolchain/.github/workflows/smoke-run.yml@03becf53d695d371a8a7e8ea56a696137231b491
+    with:
+      manifest: smoke/examples.toml
+      programs-artifact: examples-programs
+      machines: q800,os9-ppc,os9-68k
+      shards: 3
+      runner-ref: 03becf53d695d371a8a7e8ea56a696137231b491
+      os9: ${{ vars.SMOKE_OS9 }}
+      name: examples

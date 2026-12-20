@@ -15,7 +15,11 @@ two Run machines need into the output folder, replacing what was there (except .
 - of the ROMs, only the Quadra 650's and the Power Macintosh 9500's;
 - of the system disks, only the chunks of "System 7.5.3 (Run) HD" and "System 7.5.3
   (PPC Run) HD" (make-run-disks.py, then Infinite Mac's import-disks.py), in Disk/;
-- index.html and 404.html, a page that says what this is and links to the website.
+- index.html and 404.html, a page that says what this is and links to the website;
+- smoke/apple-scsi-4.3.hda: Infinite Mac's "Device Image Header (Apple SCSI 4.3 Driver)",
+  which the toolchain's smoke tests (mac-run, github.com/mac-toolbox-rs/toolchain runner/)
+  wrap the 68k Run disk with to boot it in QEMU's Quadra 800 (they check it against their
+  runner/assets.lock.json; without this copy they fetch it from Infinite Mac's git).
 
 Then commit and push the output folder. Infinite Mac's own server (a Cloudflare
 Worker) is not needed: the chunks are static files, and disks from the website are
@@ -139,6 +143,10 @@ def main():
     (out / "Disk").mkdir()
     for c in chunks:
         shutil.copy2(im / "Images" / "build" / f"{c}.chunk", out / "Disk" / f"{c}.chunk")
+
+    (out / "smoke").mkdir()
+    shutil.copy2(im / "src" / "Data" / "Device Image Header (Apple SCSI 4.3 Driver).hda",
+                 out / "smoke" / "apple-scsi-4.3.hda")
 
     site = "https://mac-toolbox-rs.github.io/"
     for name in ("index.html", "404.html"):

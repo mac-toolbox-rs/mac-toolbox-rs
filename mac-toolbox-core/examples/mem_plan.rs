@@ -1,7 +1,8 @@
 //! The memory plan (feature `std`): the program declares a 768 KiB pool and
 //! two threads with `mac_memory!`, the linker computes the SIZE resource from
 //! them, and the program prints what the C library made of it, uses a
-//! temporary buffer of 1 MiB outside the partition, and quits.
+//! temporary buffer of 1 MiB outside the partition, and quits with the
+//! number of failed checks as its exit status.
 //!
 //! Build: cargo build -p mac-toolbox-core --features std --example mem_plan --release
 //!        --target powerpc-apple-macos9 -Zbuild-std=std,panic_abort
@@ -50,4 +51,6 @@ fn main() {
     let j = memory_info();
     println!("mem_plan: thread sum {} workers {} live {} peak {}", s, j.workers, j.live, j.peak_live);
     println!("mem_plan done {}", failures);
+    // The exit status is the number of failed checks (0: all passed).
+    std::process::exit(failures)
 }

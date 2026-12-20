@@ -226,7 +226,10 @@ mod program {
             let data = std::fs::read("/std-test/Fetched T").unwrap_or_default();
             let same = data.len() == AUTO_BYTES as usize && data.iter().enumerate().all(|(i, b)| *b == pattern(i as u32));
             check(same, format!("file {} bytes read back, same {same}", data.len()), &mut report);
-            report.push_str(&format!("FETCH-THREADS {passed}/{checks} {}\r", if passed == checks { "PASS" } else { "FAIL" }));
+            let verdict = format!("FETCH-THREADS {passed}/{checks} {}", if passed == checks { "PASS" } else { "FAIL" });
+            println!("{verdict}"); // for a runner that reads the program's output
+            report.push_str(&verdict);
+            report.push('\r');
             let _ = std::fs::write("/std-test/std-result.txt", report.as_bytes());
             self.report = report;
             self.status = p_rsrc!("Ready");

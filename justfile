@@ -14,6 +14,7 @@
 #   just build-std-example PKG NAME     # An example that uses std (std_demo, std_counter), PowerPC
 #   just build-std-example-68k PKG NAME # The same for 68k
 #   just compile-fail                   # The compile-fail suite, both CPUs
+#   just smoke [MACHINES] [TOOLCHAIN]   # Every example in QEMU, unattended (smoke/examples.toml)
 #   just release NAME                   # Build and deploy (PowerPC)
 #
 # A build writes two files to target/<target>/release/examples/:
@@ -168,6 +169,20 @@ check-irq:
     rm -f "$dir"/{{m68k}}/release/examples/aio_net-*
     CARGO_PROFILE_RELEASE_LTO=fat cargo rustc -p mac-toolbox-async --example aio_net --features alloc --release --target {{m68k}} -- --emit=obj
     LLVM_BIN="{{projects}}/clang-retro-llvm/build/bin" python3 tools/check-irq.py "$dir"/{{m68k}}/release/examples/aio_net-*.o
+
+# Smoke tests: build every example (smoke/examples.toml) and run it unattended in QEMU, on the
+# q800 (the emulator site's hosted ROM and System 7.5.3 Run disk, from a local checkout of
+# mac-toolbox-rs-emulator) and on Mac OS 9.2.1 (the classic-mac library's install CD), with the
+# toolchain repository's runner (rust-classic-mac-toolchain/runner, mac-run). Results go to
+# target/smoke/results (summary.md, junit.xml, a folder per run).
+#   just smoke                                  # +classic-mac, every machine
+#   just smoke q800 live                        # the development trees, the q800 only
+#   just smoke q800 +classic-mac --filter counter
+# Every example in QEMU, unattended (smoke/examples.toml)
+smoke machines="q800,os9-ppc,os9-68k" toolchain="+classic-mac" *args="":
+    MANIFEST="{{justfile_directory()}}/smoke/examples.toml" OUT="{{justfile_directory()}}/target/smoke" \
+        CLASSIC_MAC_PROJECTS="{{projects}}" \
+        "{{projects}}/rust-classic-mac-toolchain/scripts/smoke.sh" --toolchain "{{toolchain}}" --machines "{{machines}}" -- {{args}}
 
 # The compile-fail suite (compile-fail/): misuses of handles, locks, ids and
 # threads that must not compile, and controls that must, on both CPUs
