@@ -9,7 +9,6 @@
 use super::core::{
     CursorManager, DialogManager, FontManager, MenuManager, QuickDraw, TextEdit, WindowManager,
 };
-use super::optional::OpenTransport;
 
 /// Minimal managers for simple graphics applications.
 ///
@@ -50,15 +49,18 @@ pub type StandardManagers = (
     ),
 );
 
-/// Network-enabled managers for applications that need networking.
-///
-/// Includes all standard managers plus OpenTransport.
-///
-/// # Example
-///
-/// ```rust,ignore
-/// AppBuilder::new()
-///     .network()  // All standard managers + OpenTransport
-///     .run::<MyNetworkApp>();
-/// ```
-pub type NetworkManagers = (OpenTransport, StandardManagers);
+mac_toolbox_core::__with_net! {
+    /// Network-enabled managers for applications that need networking.
+    ///
+    /// Includes all standard managers plus OpenTransport. Only without std:
+    /// a program with the feature `std` uses `std::net`.
+    ///
+    /// # Example
+    ///
+    /// ```rust,ignore
+    /// AppBuilder::new()
+    ///     .network()  // All standard managers + OpenTransport
+    ///     .run::<MyNetworkApp>();
+    /// ```
+    pub type NetworkManagers = (super::optional::OpenTransport, StandardManagers);
+}

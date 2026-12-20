@@ -13,8 +13,9 @@ default = []
 # Enable UTF-8 interop (MacRoman conversion, Display trait, chars() iterator)
 # Disable to reduce binary size when working purely in MacRoman
 utf8 = []
-# Reserved, no effect yet (as in mac-toolbox-core): nothing here uses the
-# `alloc` crate.
+# Uses the `alloc` crate: with `aio`, `Box<[u8]>` and `Vec<u8>` become owned
+# buffers (`aio::io::IoBuf`/`IoBufMut`) for `read_owned`/`write_owned`.
+# Needs a global allocator in the program.
 alloc = []
 # For the standard library's own build: `core` and `alloc` are then the in-tree
 # shims (as in dlmalloc and hashbrown), and mac-toolbox-sys is built the same
@@ -23,8 +24,15 @@ rustc-dep-of-std = ["dep:core", "dep:alloc", "mac-toolbox-sys/rustc-dep-of-std"]
 # The program uses Rust's standard library too (a plain `fn main`, built with
 # -Zbuild-std): the C library std runs on owns start-up, the heap and exit.
 # Adds `console` (where println! goes), makes the `init` calls start each
-# manager once, and `processes::exit_to_shell` ends through `std::process::exit`.
-std = ["mac-toolbox-sys/std"]
+# manager once, and hides what std replaces (`processes::exit_to_shell`,
+# `os::get_date_time`, `os::tick_count`, `os::delay`, `files`, `net`). Turns on
+# `utf8`: std's text is UTF-8, and the Toolbox interop (`strings`) converts it exactly.
+std = ["mac-toolbox-sys/std", "utf8"]
+# `aio`: futures over the Mac's own asynchronous calls (the interrupt-level
+# half and the I/O sources of mac-toolbox-async): completion routines, the
+# Time Manager task, the reactor, and files, MacTCP / Open Transport TCP and
+# the Serial Driver. With and without std; no allocator needed.
+aio = []
 
 [dependencies]
 mac-toolbox-sys = { path = "../mac-toolbox-sys" }

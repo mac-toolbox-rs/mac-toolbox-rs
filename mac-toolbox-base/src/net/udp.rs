@@ -51,6 +51,7 @@ impl UdpSocket {
     /// - `OTError::AddressInUse` - The address is already in use
     /// - `OTError::AccessDenied` - Permission denied (e.g., privileged port)
     pub fn bind(addr: SocketAddrV4) -> OTResult<Self> {
+        crate::main_thread::assert_main("net::UdpSocket::bind");
         let endpoint = Endpoint::open_udp()?;
 
         // Bind to the specified address (qlen=0 for UDP)
@@ -68,6 +69,7 @@ impl UdpSocket {
     /// The socket will be bound to an ephemeral port when you first
     /// send data.
     pub fn new() -> OTResult<Self> {
+        crate::main_thread::assert_main("net::UdpSocket::new");
         let endpoint = Endpoint::open_udp()?;
 
         // Bind to any address (let OS choose)

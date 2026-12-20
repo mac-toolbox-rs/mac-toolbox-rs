@@ -3,7 +3,7 @@
 //! This module provides two string slice types for MacRoman-encoded text:
 //!
 //! - [`pstr`]: Pascal strings (length-prefixed, max 255 chars) for Toolbox APIs
-//! - [`mstr`]: MacRoman strings (no length prefix, no limit) for general text
+//! - [`mstr`]: MacRoman strings (no length prefix, no limit) for general text (from `String` and back: [`toolbox_interop`])
 //!
 //! # Pascal Strings (`pstr`)
 //!
@@ -1157,6 +1157,357 @@ define_pstr_buffer!(
 );
 
 // ============================================================================
+// Toolbox interop: text from Rust (`&str`, UTF-8) and bytes into the
+// Toolbox's strings, and back (see "Toolbox interop" in the crate's docs).
+// Pure code (no Toolbox call), so it is tested on the development computer
+// too (`host-tests/`).
+// ============================================================================
+
+pub use interop_impls::TextError;
+
+/// The Mac OS Roman byte of `c`: `None` for a character it lacks (without
+/// the feature `utf8`, any character that is not ASCII).
+#[inline]
+pub fn macroman_byte(c: char) -> Option<u8> {
+    if c.is_ascii() {
+        return Some(c as u8);
+    }
+    #[cfg(feature = "utf8")]
+    {
+        crate::encoding::char_to_macroman(c)
+    }
+    #[cfg(not(feature = "utf8"))]
+    {
+        None
+    }
+}
+
+/// The character of a Mac OS Roman byte. Without the feature `utf8` a byte
+/// above 0x7F, which has no table to look in, is U+FFFD (the replacement
+/// character).
+#[inline]
+pub fn macroman_char(byte: u8) -> char {
+    if byte < 0x80 {
+        return byte as char;
+    }
+    #[cfg(feature = "utf8")]
+    {
+        macroman_to_char(byte)
+    }
+    #[cfg(not(feature = "utf8"))]
+    {
+        char::REPLACEMENT_CHARACTER
+    }
+}
+
+/// How many bytes `text` takes in Mac OS Roman (one a character), or the
+/// first character it lacks.
+#[inline]
+pub fn macroman_len(text: &str) -> Result<usize, TextError> {
+    let mut len = 0;
+    for (at, ch) in text.char_indices() {
+        if macroman_byte(ch).is_none() {
+            return Err(TextError::Unmappable { ch, at });
+        }
+        len += 1;
+    }
+    Ok(len)
+}
+
+/// Writes `text` into `out` in Mac OS Roman, all or nothing: the number of
+/// bytes written, or why it does not go (a character Mac OS Roman lacks, or
+/// more characters than `out` holds; then `out` may hold part of it).
+#[inline]
+pub fn encode_macroman(text: &str, out: &mut [u8]) -> Result<usize, TextError> {
+    let mut n = 0;
+    for (at, ch) in text.char_indices() {
+        let byte = macroman_byte(ch).ok_or(TextError::Unmappable { ch, at })?;
+        if n == out.len() {
+            // The length the error gives is the whole text's.
+            let len = n + text[at..].chars().count();
+            return Err(TextError::TooLong { len, max: out.len() });
+        }
+        out[n] = byte;
+        n += 1;
+    }
+    Ok(n)
+}
+
+/// Writes as much of `text` as fits into `out` in Mac OS Roman, a character
+/// it lacks as `?`: the number of bytes written.
+#[inline]
+pub fn encode_macroman_lossy(text: &str, out: &mut [u8]) -> usize {
+    let mut n = 0;
+    for ch in text.chars() {
+        if n == out.len() {
+            break;
+        }
+        out[n] = macroman_byte(ch).unwrap_or(b'?');
+        n += 1;
+    }
+    n
+}
+
+/// `text` in Mac OS Roman, for the Toolbox calls that take any length
+/// (TextEdit, `mstr`): the bytes, or the first character it lacks.
+#[cfg(feature = "std")]
+#[inline]
+pub fn to_macroman(text: &str) -> Result<std::vec::Vec<u8>, TextError> {
+    let mut out = std::vec![0u8; macroman_len(text)?];
+    let n = encode_macroman(text, &mut out)?;
+    out.truncate(n);
+    Ok(out)
+}
+
+/// `text` in Mac OS Roman, a character it lacks as `?`.
+#[cfg(feature = "std")]
+#[inline]
+pub fn to_macroman_lossy(text: &str) -> std::vec::Vec<u8> {
+    text.chars().map(|ch| macroman_byte(ch).unwrap_or(b'?')).collect()
+}
+
+/// Mac OS Roman bytes as a `String` (UTF-8): every byte is a character.
+#[cfg(feature = "std")]
+#[inline]
+pub fn from_macroman(bytes: &[u8]) -> std::string::String {
+    bytes.iter().map(|&b| macroman_char(b)).collect()
+}
+
+// `TextError` and the impls in a module of their own: an `impl` (or a
+// derive) written here would come before the macro-made impls above in the order the compiler numbers
+// them, and change their symbols in every program (a no_std program's
+// binary must not change).
+mod interop_impls {
+    use super::*;
+
+    /// Why text could not become a Toolbox string.
+    ///
+    /// A Toolbox string is Mac OS Roman, one byte a character; a Pascal string
+    /// holds at most 255 of them (a [`Pstr31`] 31, and so on).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum TextError {
+        /// The text is `len` characters (or bytes, for bytes), more than the `max`
+        /// that the string holds.
+        TooLong {
+            /// The text's length in Mac OS Roman, one byte a character.
+            len: usize,
+            /// The most the string holds.
+            max: usize,
+        },
+        /// A character that Mac OS Roman does not have (without the feature
+        /// `utf8`, any character that is not ASCII), at byte `at` of the text.
+        Unmappable {
+            /// The character.
+            ch: char,
+            /// Its byte offset in the text.
+            at: usize,
+        },
+    }
+
+    impl core::fmt::Display for TextError {
+        #[inline]
+        fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+            match *self {
+                TextError::TooLong { len, max } => {
+                    write!(f, "text of {len} characters, longer than the {max} the string holds")
+                }
+                TextError::Unmappable { ch, at } => {
+                    write!(f, "{ch:?} (at byte {at}) is not in Mac OS Roman")
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "std")]
+    impl std::error::Error for TextError {}
+
+    #[cfg(feature = "std")]
+    impl From<&mstr> for std::string::String {
+        /// The text in UTF-8 (every Mac OS Roman byte is a character).
+        #[inline]
+        fn from(text: &mstr) -> Self {
+            from_macroman(text.as_bytes())
+        }
+    }
+
+    #[cfg(feature = "std")]
+    impl From<&pstr> for std::string::String {
+        /// The text in UTF-8 (every Mac OS Roman byte is a character).
+        #[inline]
+        fn from(text: &pstr) -> Self {
+            from_macroman(text.as_bytes())
+        }
+    }
+
+    /// The conversions of a Pascal string buffer (`Pstr255`, ...): from `&str`
+    /// and from Mac OS Roman bytes, all or nothing (`TryFrom`, `FromStr`), or as
+    /// much as fits (`from_str_lossy`).
+    macro_rules! pstr_buffer_interop {
+        ($($name:ident),*) => {$(
+            impl TryFrom<&str> for $name {
+                type Error = TextError;
+
+                /// The text in Mac OS Roman, or why it does not go: too long,
+                /// or a character Mac OS Roman lacks.
+                #[inline]
+                fn try_from(text: &str) -> Result<Self, TextError> {
+                    let mut s = Self::new();
+                    let n = encode_macroman(text, &mut s.data[1..])?;
+                    s.data[0] = n as u8;
+                    Ok(s)
+                }
+            }
+
+            impl TryFrom<&[u8]> for $name {
+                type Error = TextError;
+
+                /// Mac OS Roman bytes, without a length byte; too many is an
+                /// error ([`from_content`](Self::from_content) leaves them out).
+                #[inline]
+                fn try_from(content: &[u8]) -> Result<Self, TextError> {
+                    if content.len() > Self::MAX_LEN {
+                        return Err(TextError::TooLong { len: content.len(), max: Self::MAX_LEN });
+                    }
+                    Ok(Self::from_content(content))
+                }
+            }
+
+            impl core::str::FromStr for $name {
+                type Err = TextError;
+
+                /// As `TryFrom<&str>`: `"text".parse::<Pstr255>()`.
+                #[inline]
+                fn from_str(text: &str) -> Result<Self, TextError> {
+                    Self::try_from(text)
+                }
+            }
+
+            impl $name {
+                /// As much of `text` as fits, a character Mac OS Roman lacks as
+                /// `?`: for text that is only shown, where losing the end is
+                /// better than nothing.
+                #[inline]
+                pub fn from_str_lossy(text: &str) -> Self {
+                    let mut s = Self::new();
+                    let n = encode_macroman_lossy(text, &mut s.data[1..]);
+                    s.data[0] = n as u8;
+                    s
+                }
+            }
+        )*};
+    }
+
+    pstr_buffer_interop!(Pstr255, Pstr63, Pstr32, Pstr31, Pstr27, Pstr15);
+}
+
+/// # Toolbox interop: std's text and bytes, and the Toolbox's
+///
+/// One rule: **std types on any thread, Toolbox types on the main thread,
+/// convert on the main thread.** A worker thread makes `String`, `Vec<u8>`
+/// and `std::fs` data and sends it (`std::sync::mpsc`) to the main thread;
+/// there it becomes a Pascal string, a MacRoman string or a handle and goes
+/// to the Toolbox. A Toolbox type is never sent to a worker (the handles are
+/// not `Send`); its data goes as a `String` or a `Vec<u8>`.
+///
+/// | From | To | How |
+/// |---|---|---|
+/// | `&str` | [`Pstr255`](super::Pstr255) (and `Pstr63` ... `Pstr15`) | `Pstr255::try_from(s)` or `s.parse()`: all or nothing, [`TextError`](super::TextError) says why not; `Pstr255::from_str_lossy(s)`: as much as fits, `?` for a missing character |
+/// | `&str` | `Vec<u8>` of MacRoman, for [`mstr`](super::mstr) (TextEdit) | `to_macroman` (std), `to_macroman_lossy`; [`encode_macroman`](super::encode_macroman) into a buffer |
+/// | `&str` | `MacString`, `StringHandle` | `MacString::try_from(s)`, `StringHandle::try_from(s)` |
+/// | `&[u8]` (MacRoman) | `Pstr255`, `StringHandle`, `MacString` | `try_from` (too long is [`TextError::TooLong`](super::TextError::TooLong)), `MacString::from` |
+/// | `&[u8]` (a `Vec<u8>`'s) | `HVec<T>`, `RawHandle` | `HVec::try_from(v.as_slice())`, `RawHandle::try_from_bytes(&v)` |
+/// | `&pstr`, `&mstr`, `&MacString`, `&StringHandle` | `String` | `String::from(..)` (std) |
+/// | `&HVec<T>`, `&RawHandle`, a `Resource` | `Vec` | `Vec::from(..)`, `resource.to_vec()` (std) |
+///
+/// The Toolbox calls that take text from Rust: `WindowHandle::set_title`,
+/// `draw_string` (a `&pstr`), `Menu::set_item_text`, `dialogs::param_text`,
+/// `TextEditHandle::insert` and `set_text` (a `&mstr`).
+///
+/// Encoding: the Toolbox's text is Mac OS Roman, one byte a character. With
+/// the feature `utf8` (on with `std`) every Mac OS Roman character converts
+/// both ways ([`macroman_byte`](super::macroman_byte), [`macroman_char`](super::macroman_char)); without it only ASCII
+/// does, and a byte above 0x7F reads as U+FFFD. A character Mac OS Roman lacks
+/// (`'✓'`, most of Unicode) is [`TextError::Unmappable`](super::TextError::Unmappable) in the strict
+/// conversions and `?` in the lossy ones. A Pascal string holds 255 bytes;
+/// TextEdit 32,767 (`textedit::MAX_TEXT_LEN`).
+///
+/// What the conversions leave to the program:
+///
+/// - **Line ends.** A conversion changes no ASCII character: Rust's line end
+///   `"\n"` stays byte 0x0A, and the Toolbox's line end is `"\r"` (0x0D).
+///   TextEdit breaks lines at `"\r"` only and draws `"\n"` as a box; a
+///   Mac text file has `"\r"` too. Convert first, by choice:
+///   [`to_mac_line_ends`](super::to_mac_line_ends) (`"\n"` and `"\r\n"` to
+///   `"\r"`) before the conversion, and
+///   [`from_mac_line_ends`](super::from_mac_line_ends) (`"\r"` and `"\r\n"`
+///   to `"\n"`) for text that comes from TextEdit or a Mac file (std).
+/// - **The euro sign.** `'€'` is byte 0xDB, as in Mac OS 8.5 and later. An
+///   older system's fonts have the currency sign `'¤'` there, or nothing
+///   (System 7.6.1 draws a box).
+/// - **Composed characters.** Mac OS Roman has `'é'` as one character
+///   (U+00E9). The same letter written as `e` and a combining accent
+///   (U+0301), as macOS file names are, is
+///   [`TextError::Unmappable`](super::TextError::Unmappable) for the accent.
+pub mod toolbox_interop {}
+
+// ============================================================================
+// Line ends (opt-in): Rust's "\n" and the Mac's "\r"
+// ============================================================================
+
+/// `text` with the Mac's line ends: each `"\r\n"` and each `"\n"` becomes
+/// `"\r"` (0x0D), the line end of TextEdit, the Dialog Manager's static text
+/// and Mac text files. Borrowed when there is no `"\n"` (std).
+///
+/// Nothing converts line ends by itself: [`to_macroman`],
+/// `Pstr255::try_from` and the other conversions keep every ASCII character
+/// as it is, so a program calls this first for text the Toolbox shows on
+/// several lines, `to_macroman(&to_mac_line_ends(&text))`. A lone `"\r"`
+/// stays. Give it the whole text: of a `"\r\n"` cut in two between calls
+/// (text read in pieces) each half becomes a line end, here and in
+/// [`from_mac_line_ends`].
+#[cfg(feature = "std")]
+#[inline]
+pub fn to_mac_line_ends(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.contains('\n') {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    let mut out = std::string::String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find('\n') {
+        let line = &rest[..at];
+        out.push_str(line.strip_suffix('\r').unwrap_or(line));
+        out.push('\r');
+        rest = &rest[at + 1..];
+    }
+    out.push_str(rest);
+    std::borrow::Cow::Owned(out)
+}
+
+/// `text` with Rust's line ends: each `"\r\n"` and each lone `"\r"` becomes
+/// `"\n"`, for text that comes from TextEdit, a dialog item or a Mac text
+/// file (after [`from_macroman`] or `String::from(&pstr)`). Borrowed when
+/// there is no `"\r"` (std).
+#[cfg(feature = "std")]
+#[inline]
+pub fn from_mac_line_ends(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.contains('\r') {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    let mut out = std::string::String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find('\r') {
+        out.push_str(&rest[..at]);
+        out.push('\n');
+        rest = &rest[at + 1..];
+        if let Some(after) = rest.strip_prefix('\n') {
+            rest = after;
+        }
+    }
+    out.push_str(rest);
+    std::borrow::Cow::Owned(out)
+}
+
+// ============================================================================
 // Unit Tests
 // ============================================================================
 
@@ -1307,7 +1658,8 @@ mod tests {
         let mut buf = Pstr255::new();
         buf.set_from_bytes(b"Test");
 
-        let raw = buf.as_bytes();
+        // The buffer with its length byte (`as_bytes` gives the characters only).
+        let raw = buf.as_raw_buffer();
         assert_eq!(raw[0], 4); // Length byte
         assert_eq!(raw[1], b'T');
         assert_eq!(raw[2], b'e');

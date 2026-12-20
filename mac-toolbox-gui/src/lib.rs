@@ -59,9 +59,18 @@ extern crate std;
 pub mod __rt;
 mod text;
 mod toolbox;
+#[cfg(feature = "async")]
+mod tasks;
+
+/// `mac-toolbox-async` (feature `async`): futures over the Mac's own
+/// asynchronous calls. `aio::fs`, `aio::net`, `aio::time`, `aio::io` ...
+#[cfg(feature = "async")]
+pub use mac_toolbox_async as aio;
+#[cfg(feature = "async")]
+pub use tasks::{Shared, Task};
 
 pub use mac_toolbox_gui_macros::{menu_bar, p_rsrc, window};
-pub use __rt::{App, Key, Menus, Port, Record, Response, Shell, Shows, Titled, Ui, Window};
+pub use __rt::{App, Key, Menus, Port, Record, Response, Shell, Shows, Start, Titled, Ui, Window};
 pub use text::{Picture, Rect, Str, Words};
 
 /// The pretend Toolbox of the development computer, for tests.
@@ -98,6 +107,13 @@ macro_rules! run_dialog {
 #[cfg(not(feature = "std"))]
 #[macro_export]
 macro_rules! run_app {
+    ($app:ty, with_alloc) => {
+        #[cfg(any(target_arch = "m68k", target_arch = "powerpc"))]
+        #[$crate::__mac_main(with_alloc)]
+        fn main() { $crate::__rt::run::<$app>() }
+        #[cfg(not(any(target_arch = "m68k", target_arch = "powerpc")))]
+        pub fn main() { $crate::__rt::run::<$app>() }
+    };
     ($app:ty) => {
         #[cfg(any(target_arch = "m68k", target_arch = "powerpc"))]
         #[$crate::__mac_main]
@@ -107,28 +123,26 @@ macro_rules! run_app {
     };
 }
 
-/// `run_dialog!` for a program that uses std (feature `std`).
+/// `run_dialog!` for a program that uses std (feature `std`): an ordinary
+/// `fn main`, which std's start-up calls (the program's crate needs no
+/// `mac-toolbox-core` for it).
 #[cfg(feature = "std")]
 #[macro_export]
 macro_rules! run_dialog {
     ($dialog:expr) => {
-        #[cfg(any(target_arch = "m68k", target_arch = "powerpc"))]
-        #[$crate::__mac_main(std)]
-        fn main() { $crate::__rt::run_one_dialog(&mut $dialog) }
-        #[cfg(not(any(target_arch = "m68k", target_arch = "powerpc")))]
         pub fn main() { $crate::__rt::run_one_dialog(&mut $dialog) }
     };
 }
 
-/// `run_app!` for a program that uses std (feature `std`).
+/// `run_app!` for a program that uses std (feature `std`): an ordinary
+/// `fn main`, which std's start-up calls.
 #[cfg(feature = "std")]
 #[macro_export]
 macro_rules! run_app {
+    ($app:ty, with_alloc) => {
+        pub fn main() { $crate::__rt::run::<$app>() }
+    };
     ($app:ty) => {
-        #[cfg(any(target_arch = "m68k", target_arch = "powerpc"))]
-        #[$crate::__mac_main(std)]
-        fn main() { $crate::__rt::run::<$app>() }
-        #[cfg(not(any(target_arch = "m68k", target_arch = "powerpc")))]
         pub fn main() { $crate::__rt::run::<$app>() }
     };
 }

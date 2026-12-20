@@ -32,3 +32,4 @@ fn salt_road() {
 fn narrow() {
     mac_toolbox_gui::host::check(include_str!("scripts/narrow.script"), narrow::main);
 }
+

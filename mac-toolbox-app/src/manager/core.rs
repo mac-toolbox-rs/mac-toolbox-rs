@@ -25,6 +25,7 @@ impl Manager for QuickDraw {
     type Dependencies = ();
 
     fn init() {
+        mac_toolbox_core::main_thread::assert_main("QuickDraw::init");
         // Safety: We've ensured single initialization via AppBuilder,
         // and qd_globals_mut_ptr() returns a pointer to static storage.
         #[cfg(not(feature = "std"))]
@@ -49,6 +50,7 @@ impl Manager for FontManager {
     type Dependencies = (QuickDraw, ());
 
     fn init() {
+        mac_toolbox_core::main_thread::assert_main("FontManager::init");
         #[cfg(not(feature = "std"))]
         unsafe { sys::InitFonts() };
         // With std the console window may have started it already.
@@ -71,6 +73,7 @@ impl Manager for WindowManager {
     type Dependencies = (FontManager, (QuickDraw, ()));
 
     fn init() {
+        mac_toolbox_core::main_thread::assert_main("WindowManager::init");
         #[cfg(not(feature = "std"))]
         unsafe { sys::InitWindows() };
         // With std the console window may have started it already.
@@ -93,6 +96,7 @@ impl Manager for MenuManager {
     type Dependencies = (WindowManager, (FontManager, (QuickDraw, ())));
 
     fn init() {
+        mac_toolbox_core::main_thread::assert_main("MenuManager::init");
         #[cfg(not(feature = "std"))]
         unsafe { sys::InitMenus() };
         // With std the console window may have started it already.
@@ -115,6 +119,7 @@ impl Manager for TextEdit {
     type Dependencies = (MenuManager, (WindowManager, (FontManager, (QuickDraw, ()))));
 
     fn init() {
+        mac_toolbox_core::main_thread::assert_main("TextEdit::init");
         #[cfg(not(feature = "std"))]
         unsafe { sys::TEInit() };
         // With std the console window may have started it already.
@@ -137,6 +142,7 @@ impl Manager for DialogManager {
     type Dependencies = (TextEdit, (MenuManager, (WindowManager, (FontManager, (QuickDraw, ())))));
 
     fn init() {
+        mac_toolbox_core::main_thread::assert_main("DialogManager::init");
         #[cfg(not(feature = "std"))]
         unsafe { sys::InitDialogs(None) };
         // With std the console window may have started it already.
@@ -162,6 +168,7 @@ impl Manager for CursorManager {
     );
 
     fn init() {
+        mac_toolbox_core::main_thread::assert_main("CursorManager::init");
         unsafe { sys::InitCursor() };
         // Seed random number generator from current time
         unsafe { sys::GetDateTime(qd_rand_seed_ptr(qd_globals_mut_ptr())) };

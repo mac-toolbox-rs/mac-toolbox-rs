@@ -389,6 +389,10 @@ impl core::fmt::Debug for EventRecord {
 /// ```
 #[inline]
 pub fn get_next_event(mask: u16, event: &mut EventRecord) -> bool {
+    crate::main_thread::assert_main("events::get_next_event");
+    // With std: the console window's text has been seen (see `console`).
+    #[cfg(all(feature = "std", not(target_os = "aux")))]
+    crate::console::mark_seen();
     unsafe { sys::GetNextEvent(mask as i16, event.as_mut_ptr()) != 0 }
 }
 
@@ -425,6 +429,7 @@ pub fn get_next_event(mask: u16, event: &mut EventRecord) -> bool {
 /// ```
 #[inline]
 pub fn wait_next_event(mask: u16, event: &mut EventRecord, sleep: u32) -> bool {
+    crate::main_thread::assert_main("events::wait_next_event");
     unsafe { wait_next_event_raw(mask, event, sleep, ptr::null_mut()) }
 }
 
@@ -471,6 +476,7 @@ pub unsafe fn wait_next_event_rgn(
 /// `true` if a matching event is available, `false` otherwise.
 #[inline]
 pub fn event_avail(mask: u16, event: &mut EventRecord) -> bool {
+    crate::main_thread::assert_main("events::event_avail");
     unsafe { sys::EventAvail(mask as i16, event.as_mut_ptr()) != 0 }
 }
 
@@ -482,6 +488,7 @@ pub fn event_avail(mask: u16, event: &mut EventRecord) -> bool {
 /// * `stop_mask` - Event types to stop flushing at (0 to flush all matching).
 #[inline]
 pub fn flush_events(which_mask: u16, stop_mask: u16) {
+    crate::main_thread::assert_main("events::flush_events");
     unsafe { sys::FlushEvents(which_mask as i16, stop_mask as i16) }
 }
 
@@ -494,6 +501,7 @@ pub fn flush_events(which_mask: u16, stop_mask: u16) {
 /// Two clicks within this interval are considered a double-click.
 #[inline]
 pub fn get_double_click_time() -> u32 {
+    crate::main_thread::assert_main("events::get_double_click_time");
     unsafe { sys::GetDblTime() as u32 }
 }
 
@@ -502,6 +510,7 @@ pub fn get_double_click_time() -> u32 {
 /// Use this as the sleep time when editing text to ensure proper cursor blinking.
 #[inline]
 pub fn get_caret_time() -> u32 {
+    crate::main_thread::assert_main("events::get_caret_time");
     unsafe { sys::GetCaretTime() as u32 }
 }
 
@@ -514,6 +523,7 @@ pub fn get_caret_time() -> u32 {
 /// Returns `true` if the mouse button is down.
 #[inline]
 pub fn button() -> bool {
+    crate::main_thread::assert_main("events::button");
     unsafe { sys::Button() != 0 }
 }
 
@@ -522,6 +532,7 @@ pub fn button() -> bool {
 /// Returns `true` if the mouse button is still pressed since the last event.
 #[inline]
 pub fn still_down() -> bool {
+    crate::main_thread::assert_main("events::still_down");
     unsafe { sys::StillDown() != 0 }
 }
 
@@ -530,12 +541,14 @@ pub fn still_down() -> bool {
 /// Returns `true` if the mouse button was released before the call returned.
 #[inline]
 pub fn wait_mouse_up() -> bool {
+    crate::main_thread::assert_main("events::wait_mouse_up");
     unsafe { sys::WaitMouseUp() != 0 }
 }
 
 /// Get the current mouse position in global coordinates.
 #[inline]
 pub fn get_mouse() -> Point {
+    crate::main_thread::assert_main("events::get_mouse");
     let mut pt = Point::new(0, 0);
     unsafe { sys::GetMouse(pt.as_mut_ptr()) };
     pt
@@ -1272,6 +1285,7 @@ impl WindowPart {
 /// }
 /// ```
 pub fn find_window(point: Point) -> WindowPart {
+    crate::main_thread::assert_main("events::find_window");
     let mut window_ref: sys::WindowRef = ptr::null_mut();
     let part_code = unsafe { sys::FindWindow(point.to_sys(), &mut window_ref) };
 
@@ -1298,6 +1312,9 @@ unsafe fn wait_next_event_raw(
     sleep: u32,
     mouse_rgn: sys::RgnHandle,
 ) -> bool {
+    // With std: the console window's text has been seen (see `console`).
+    #[cfg(all(feature = "std", not(target_os = "aux")))]
+    crate::console::mark_seen();
     if crate::compat::has_wait_next_event() {
         sys::WaitNextEvent(mask as i16, event.as_mut_ptr(), sleep as i32, mouse_rgn) != 0
     } else {
@@ -1315,6 +1332,10 @@ unsafe fn wait_next_event_raw(
 #[cfg(feature = "std")]
 #[inline]
 pub fn yield_to_threads() {
+    crate::main_thread::assert_main("events::yield_to_threads");
+    // The program is about to ask for an event (see `console::mark_seen`).
+    #[cfg(not(target_os = "aux"))]
+    crate::console::mark_seen();
     std::thread::yield_now()
 }
 
@@ -1324,8 +1345,15 @@ pub fn yield_to_threads() {
 /// no event of its own (an idle handler, a timer) act where events are
 /// handled. False when `number` is not 1 to 3 or the event queue is full.
 pub fn post_app_event(number: u8, message: u32) -> bool {
+    crate::main_thread::assert_main("events::post_app_event");
     if !(1..=3).contains(&number) {
         return false;
     }
     unsafe { sys::PostEvent(11 + number as i16, message) == 0 }
 }
+
+// Not Send and not Sync: an update or activate event names a window, and
+// `parse` hands it out as a `WindowId`, which is the main thread's (see
+// crate::main_thread).
+impl !Send for EventRecord {}
+impl !Sync for EventRecord {}

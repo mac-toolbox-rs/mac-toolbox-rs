@@ -39,7 +39,7 @@ use core::ptr;
 /// }
 /// ```
 #[repr(transparent)]
-pub struct QDGlobals(sys::QDGlobals);
+pub struct QDGlobals(pub(crate) sys::QDGlobals);
 
 impl QDGlobals {
     /// Create a new zeroed QDGlobals structure.

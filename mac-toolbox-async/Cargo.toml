@@ -1,0 +1,73 @@
+[package]
+name = "mac-toolbox-async"
+version = "0.1.0"
+edition = "2021"
+description = "async/await over the classic Mac OS's own asynchronous calls: an executor, interrupt-safe wakers, timers, and futures over the File Manager, MacTCP, Open Transport and the Serial Driver"
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[features]
+default = []
+# Tasks on the heap: `spawn_local`, `JoinHandle`, `join_all`, channels,
+# `read_to_end`. Without std the program needs a global allocator
+# (`#[mac_main(with_alloc)]`).
+alloc = ["mac-toolbox-base/alloc"]
+# Beside Rust's standard library (mac-toolbox-base's `std`): `spawn_blocking`,
+# the futures-io traits on the I/O types, `From<io::Error> for std::io::Error`,
+# and an idle wait that lets std's threads run.
+std = ["alloc", "mac-toolbox-base/std", "dep:futures-io"]
+# For the examples' `#[mac_main]` panic alert.
+panic_alert = []
+
+[dependencies]
+futures-io = { version = "0.3", optional = true, default-features = false, features = ["std"] }
+
+[target.'cfg(any(target_arch = "m68k", target_arch = "powerpc"))'.dependencies]
+mac-toolbox-sys = { path = "../mac-toolbox-sys" }
+mac-toolbox-base = { path = "../mac-toolbox-base", features = ["aio"] }
+
+[target.'cfg(any(target_arch = "m68k", target_arch = "powerpc"))'.dev-dependencies]
+mac-toolbox-core = { path = "../mac-toolbox-core" }
+mac-toolbox-macros = { path = "../mac-toolbox-macros" }
+
+[[example]]
+name = "aio_core"
+
+[[example]]
+name = "aio_tasks"
+required-features = ["alloc"]
+
+[[example]]
+name = "aio_files"
+required-features = ["alloc"]
+
+[[example]]
+name = "aio_net"
+required-features = ["alloc"]
+
+[[example]]
+name = "aio_serial"
+
+[[example]]
+name = "aio_std"
+required-features = ["std"]
+
+[[example]]
+name = "aio_exit"
+
+[[example]]
+name = "aio_tiny"
+
+[[example]]
+name = "aio_regress"
+required-features = ["alloc"]
+
+[[example]]
+name = "aio_noinit"
+required-features = ["alloc"]
+
+[[example]]
+name = "async_many"
+required-features = ["alloc"]

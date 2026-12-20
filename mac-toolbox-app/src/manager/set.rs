@@ -93,8 +93,7 @@ impl<Head: Manager, Tail: ManagerSet + HasManager<M>, M: Manager> HasManager<M> 
 use super::core::{
     CursorManager, DialogManager, FontManager, MenuManager, QuickDraw, TextEdit, WindowManager,
 };
-use super::groups::{NetworkManagers, StandardManagers};
-use super::optional::OpenTransport;
+use super::groups::StandardManagers;
 
 // Base case impls: (Manager, Tail) has Manager (when Manager is the head)
 // The blanket impl handles the transitivity, but we need base cases.
@@ -136,16 +135,12 @@ impl HasManager<DialogManager>
 // CursorManager base case (head of StandardManagers)
 impl HasManager<CursorManager> for StandardManagers {}
 
-// OpenTransport base case (head of NetworkManagers)
-impl HasManager<OpenTransport> for NetworkManagers {}
-
 // ============================================================================
 // Contains implementations for manager groups
 // ============================================================================
 
 // Every set contains itself (reflexive property)
 impl Contains<StandardManagers> for StandardManagers {}
-impl Contains<NetworkManagers> for NetworkManagers {}
 
 // StandardManagers contains all its nested types
 impl Contains<(QuickDraw, ())> for StandardManagers {}
@@ -165,23 +160,35 @@ impl Contains<
 {
 }
 
-// NetworkManagers contains StandardManagers and all its nested types
-impl Contains<StandardManagers> for NetworkManagers {}
-impl Contains<(QuickDraw, ())> for NetworkManagers {}
-impl Contains<(FontManager, (QuickDraw, ()))> for NetworkManagers {}
-impl Contains<(WindowManager, (FontManager, (QuickDraw, ())))> for NetworkManagers {}
-impl Contains<(MenuManager, (WindowManager, (FontManager, (QuickDraw, ()))))> for NetworkManagers {}
-impl Contains<(TextEdit, (MenuManager, (WindowManager, (FontManager, (QuickDraw, ())))))>
-    for NetworkManagers
-{
+// The network set: only without std (with std a program uses std::net).
+mac_toolbox_core::__with_net! {
+    use super::groups::NetworkManagers;
+    use super::optional::OpenTransport;
+
+    // OpenTransport base case (head of NetworkManagers)
+    impl HasManager<OpenTransport> for NetworkManagers {}
+
+    // Every set contains itself (reflexive property)
+    impl Contains<NetworkManagers> for NetworkManagers {}
+
+    // NetworkManagers contains StandardManagers and all its nested types
+    impl Contains<StandardManagers> for NetworkManagers {}
+    impl Contains<(QuickDraw, ())> for NetworkManagers {}
+    impl Contains<(FontManager, (QuickDraw, ()))> for NetworkManagers {}
+    impl Contains<(WindowManager, (FontManager, (QuickDraw, ())))> for NetworkManagers {}
+    impl Contains<(MenuManager, (WindowManager, (FontManager, (QuickDraw, ()))))> for NetworkManagers {}
+    impl Contains<(TextEdit, (MenuManager, (WindowManager, (FontManager, (QuickDraw, ())))))>
+        for NetworkManagers
+    {
+    }
+    impl Contains<
+        (
+            DialogManager,
+            (TextEdit, (MenuManager, (WindowManager, (FontManager, (QuickDraw, ()))))),
+        ),
+    > for NetworkManagers
+    {
+    }
+    // Note: Contains<StandardManagers> already covers this case since
+    // StandardManagers is a type alias for the full tuple.
 }
-impl Contains<
-    (
-        DialogManager,
-        (TextEdit, (MenuManager, (WindowManager, (FontManager, (QuickDraw, ()))))),
-    ),
-> for NetworkManagers
-{
-}
-// Note: Contains<StandardManagers> already covers this case since
-// StandardManagers is a type alias for the full tuple.

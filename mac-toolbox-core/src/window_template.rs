@@ -41,6 +41,10 @@ pub trait WindowTemplate: Sized + Copy {
     /// Returns `None` if the window could not be created.
     #[inline]
     fn create_bw(self) -> Option<OwnedBWWindow> {
+        crate::main_thread::assert_main("windows::WindowTemplate::create_bw");
+        if !crate::mem::has_room_for_window_resource(self.resource_id()) {
+            return None;
+        }
         let ptr = unsafe {
             sys::GetNewWindow(self.resource_id(), ptr::null_mut(), -1i32 as sys::WindowRef)
         };
@@ -60,6 +64,7 @@ pub trait WindowTemplate: Sized + Copy {
     /// The window is owned by the Toolbox. Use `EventContext::close_window()` to dispose it.
     #[inline]
     fn create(self) -> Option<WindowHandle> {
+        crate::main_thread::assert_main("windows::WindowTemplate::create");
         let ptr = unsafe {
             crate::compat::get_new_cwindow(self.resource_id(), ptr::null_mut(), -1i32 as sys::WindowRef)
         };

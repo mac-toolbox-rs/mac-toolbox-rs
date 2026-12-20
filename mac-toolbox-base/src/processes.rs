@@ -1,31 +1,166 @@
 const MAX_EXIT_HOOKS: usize = 4;
-static mut EXIT_HOOKS: [Option<fn()>; MAX_EXIT_HOOKS] = [None; MAX_EXIT_HOOKS];
+/// With the asynchronous layer, slot 0 is its own (`aio::shutdown`, see
+/// [`at_exit_runtime`]): it never lacks room and runs first (the calls in
+/// flight have ended, and the files the layer opened are closed, before the
+/// program's own hooks run). Without it there is no such slot, and the code
+/// is what it was before the slot.
+const RUNTIME_SLOTS: usize = if cfg!(feature = "aio") { 1 } else { 0 };
+/// The hooks of [`at_exit`] in `RUNTIME_SLOTS..`.
+static mut EXIT_HOOKS: [Option<fn()>; MAX_EXIT_HOOKS + RUNTIME_SLOTS] = [None; MAX_EXIT_HOOKS + RUNTIME_SLOTS];
 
-/// Have `hook` run once when the program ends through [`exit_to_shell`]:
-/// when `main` returns, on `Command::Quit`, and after a panic.
+/// Have `hook` run once when the program ends: through [`exit_to_shell`]
+/// (`Command::Quit`, the panic alert, and without std when `main` returns),
+/// and with std (feature `std`) also when `main` returns or the program calls
+/// `std::process::exit`, on any thread.
+///
+/// With std, a hook runs on the thread that ends the program: when a worker
+/// calls `std::process::exit`, on that worker (seen 2026-12-17 on Mac OS
+/// 9.2.1, where it is a preemptive task, and on a Quadra 800, a cooperative
+/// thread: `main_thread::is_current()` was false in the hook, which ran
+/// once). A hook that calls the Toolbox is then only safe in a program that
+/// ends from the main thread.
 ///
 /// It is for what the system does not take back by itself when a program
 /// ends and that then harms the whole Mac: an open MacTCP stream keeps
 /// writing into the program's memory, and Open Transport has to be closed.
-/// The networking code registers its own hooks; a program rarely needs to.
-/// There is room for four; registering one twice has no effect.
+/// The networking code (`net`, without std) registers its own; a program rarely needs to.
+/// There is room for four (beside the asynchronous layer's own, which
+/// does not count); registering one twice has no effect. The hooks
+/// run the last registered first, each once however the program ends.
+///
+/// With std the C library's `exit` (which std's start-up calls when `main`
+/// returns, and `std::process::exit` calls) runs them, as a static
+/// destructor of this crate: a `.fini_array` entry on 68k, a `__sterm`
+/// function on PowerPC (the SDK's linkers put both in the table that
+/// `exit` walks). Not through `atexit`: the SDK's C library never calls what
+/// `atexit` registered (picolibc keeps its caller in a section named
+/// `.fini_array_onexit`, which neither linker puts in that table; tried on
+/// 68k: a hook registered so did not run). On A/UX, whose C library has a
+/// working `atexit`, each new hook registers the runner there. A panic
+/// without the panic alert ends through `abort`, which runs no hooks (the
+/// targets' default, `panic=abort`). In a program built with `panic=unwind`
+/// a panic of the main thread unwinds out of `main` and the program ends
+/// through `exit`, so the hooks run; a panic of another thread ends only
+/// that thread.
 pub fn at_exit(hook: fn()) {
+    crate::main_thread::assert_main("processes::at_exit");
     // Safety: Classic Mac OS programs have one thread.
     unsafe {
-        let hooks = &mut *(&raw mut EXIT_HOOKS);
+        let hooks = &mut (&mut *(&raw mut EXIT_HOOKS))[RUNTIME_SLOTS..];
         if hooks.iter().flatten().any(|h| core::ptr::fn_addr_eq(*h, hook)) {
             return;
         }
         if let Some(free) = hooks.iter_mut().find(|h| h.is_none()) {
             *free = Some(hook);
+            register_runner();
         }
     }
 }
 
-/// Called first thing in the program by `#[mac_main]`.
+/// The asynchronous layer's exit hook (`aio::shutdown`): kept apart from the
+/// four of [`at_exit`], so a program that has used those up still ends its
+/// asynchronous calls; it runs before them.
+#[cfg(feature = "aio")]
+pub(crate) fn at_exit_runtime(hook: fn()) {
+    crate::main_thread::assert_main("processes::at_exit");
+    // Safety: main thread (checked).
+    unsafe {
+        let hooks = &mut *(&raw mut EXIT_HOOKS);
+        if hooks[0].is_none() {
+            hooks[0] = Some(hook);
+            register_runner();
+        }
+    }
+}
+
+/// Runs the hooks once: the asynchronous layer's first, then those of
+/// [`at_exit`], the last registered first. Each is taken before it runs, so
+/// a hook that ends up here again does not loop.
+fn run_hooks() {
+    // SAFETY: the program's end, on the thread that ends it (see
+    // `at_exit`); nothing registers a hook meanwhile.
+    unsafe {
+        let hooks = &mut *(&raw mut EXIT_HOOKS);
+        #[cfg(feature = "aio")]
+        if let Some(hook) = hooks[0].take() {
+            hook();
+        }
+        for hook in hooks[RUNTIME_SLOTS..].iter_mut().rev() {
+            if let Some(hook) = hook.take() {
+                hook();
+            }
+        }
+    }
+}
+
+/// With std, the first hook makes sure the runner is linked and called.
+#[inline(always)]
+fn register_runner() {
+    // With std: make sure the destructor that runs the hooks is linked (an
+    // archive's objects are taken one by one without LTO).
+    #[cfg(all(feature = "std", not(target_os = "aux")))]
+    keep_exit_destructor();
+    #[cfg(all(feature = "std", target_os = "aux"))]
+    // SAFETY: the C library's atexit with a function of ours that never unwinds.
+    unsafe {
+        extern "C" {
+            fn atexit(function: extern "C" fn()) -> core::ffi::c_int;
+        }
+        atexit(run_hooks_at_exit);
+    }
+}
+
+/// With std: the C library's `exit` calls this (see [`at_exit`]). The hooks
+/// that have not run yet run now, the last registered first; after
+/// [`exit_to_shell`] none are left.
+#[cfg(feature = "std")]
+extern "C" fn run_hooks_at_exit() {
+    unsafe {
+        run_hooks();
+        // A/UX: the 68k glue's own `atexit` list (nothing with std on
+        // classic Mac OS, where the C library runs that list itself).
+        mac_toolbox_sys::run_exit_functions();
+    }
+    // The handles that workers gave back (dropped `Pinned` values), when the
+    // main thread ends the program (`reclaim_returned` does nothing on
+    // another thread, which must not call the Memory Manager).
+    crate::handle::reclaim_returned();
+}
+
+// The destructor (classic Mac OS with std). 68k: `codelink` takes a writable
+// `.fini_array` section into the table that `__libc_fini_array` walks (hence
+// `static mut`; an immutable static's section is read-only and left out).
+#[cfg(all(feature = "std", target_arch = "m68k", not(target_os = "aux")))]
+#[used]
+#[link_section = ".fini_array"]
+static mut RUN_HOOKS_AT_EXIT: extern "C" fn() = run_hooks_at_exit;
+
+// PowerPC: `peflink` puts every function named `__sterm<8 hex digits>...` in
+// the destructor table, as clang names an XCOFF object's destructors.
+#[cfg(all(feature = "std", target_arch = "powerpc"))]
+#[no_mangle]
+pub extern "C" fn __sterm80000000_mac_toolbox_exit_hooks() {
+    run_hooks_at_exit()
+}
+
+#[cfg(all(feature = "std", not(target_os = "aux")))]
+#[inline(always)]
+pub(crate) fn keep_exit_destructor() {
+    #[cfg(target_arch = "m68k")]
+    core::hint::black_box(&raw const RUN_HOOKS_AT_EXIT);
+    #[cfg(target_arch = "powerpc")]
+    core::hint::black_box(__sterm80000000_mac_toolbox_exit_hooks as extern "C" fn());
+}
+
+/// Makes the program ready for Toolbox calls: on A/UX it points A5 at the
+/// Macintosh environment's globals (see `sys::aux_enter_mac_environment`),
+/// which a UNIX process does not start with; elsewhere there is nothing to do.
 ///
-/// On A/UX it makes the UNIX process ready for Toolbox calls (see
-/// `sys::aux_enter_mac_environment`); elsewhere there is nothing to do.
+/// `#[mac_main]` calls it first thing. With std (feature `std`) the first
+/// start of the Toolbox through `init` (`init::init_graf`, which the app
+/// framework, mac-toolbox-gui and the console go through) calls it, so an
+/// ordinary `fn main` needs it only for a Toolbox call made before that.
+/// Calling it again does no harm.
 #[inline(always)]
 pub fn enter() {
     #[cfg(target_os = "aux")]
@@ -34,32 +169,39 @@ pub fn enter() {
     }
 }
 
-/// Terminate the application and return to the Finder.
+crate::__std_replaces! { "with the feature `std` a program ends with std::process::exit(0) or by returning from main; the at_exit hooks run either way";
+/// Terminate the application and return to the Finder. For programs without
+/// std: with the feature `std` it is not public, and a program calls
+/// `std::process::exit(0)` or returns from `main` (from any thread; the
+/// hooks of [`at_exit`] run either way).
 ///
 /// This function never returns. It first runs the hooks of [`at_exit`], the
-/// last registered first. With the feature `std` it then calls
-/// `std::process::exit(0)`, which leaves through the C library.
+/// last registered first. With the feature `std` (where the framework still
+/// calls it: `Command::Quit`, the panic alert) it then calls
+/// `std::process::exit(0)`, which leaves through the C library; the console
+/// window then does not wait for a key.
 ///
 /// # Example
 ///
 /// ```rust,ignore
-/// use mac_toolbox::exit_to_shell;
+/// use mac_toolbox::processes::exit_to_shell;
 /// exit_to_shell(); // Never returns
 /// ```
 #[allow(unreachable_code)]
 pub fn exit_to_shell() -> ! {
+    // Another thread: the C library's `exit` ends the program and runs the
+    // hooks as a static destructor, on this thread (see `at_exit`).
+    #[cfg(all(feature = "std", not(target_os = "aux")))]
+    if !crate::main_thread::is_current() {
+        std::process::exit(0)
+    }
     unsafe {
-        let hooks = &mut *(&raw mut EXIT_HOOKS);
-        for hook in hooks.iter_mut().rev() {
-            // Taken first, so that a hook that ends up here again does not loop.
-            if let Some(hook) = hook.take() {
-                hook();
-            }
-        }
+        run_hooks();
         mac_toolbox_sys::run_exit_functions();
         // With std the C library ends the program: `exit` flushes std's and
-        // the C library's buffers, runs what was registered with `atexit`
-        // and closes the console, whose window then does not wait for a key.
+        // the C library's buffers, runs the static destructors (the hooks'
+        // runner among them, which finds none left) and closes the console,
+        // whose window then does not wait for a key.
         #[cfg(all(feature = "std", not(target_os = "aux")))]
         {
             crate::console::ending_cleanly();
@@ -84,4 +226,14 @@ pub fn exit_to_shell() -> ! {
     // but it actually never returns. Loop to satisfy the ! return type.
     #[allow(clippy::empty_loop)]
     loop {}
+}
+}
+
+/// [`exit_to_shell`] for the framework's own code, with or without std
+/// (`Command::Quit`, the panic alert, the panic handler of `#[mac_main]`).
+#[doc(hidden)]
+#[inline(always)]
+#[allow(deprecated)]
+pub fn __exit_to_shell() -> ! {
+    exit_to_shell()
 }

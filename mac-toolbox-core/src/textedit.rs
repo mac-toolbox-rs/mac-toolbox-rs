@@ -418,6 +418,7 @@ impl TextEditId {
     #[inline]
     #[allow(dead_code)]
     pub fn from_raw(handle: sys::TEHandle) -> Self {
+        crate::main_thread::assert_main("textedit::TextEditId::from_raw");
         Self(handle)
     }
 
@@ -430,9 +431,14 @@ impl TextEditId {
     /// Process a keyboard event.
     ///
     /// Call this when the text field has focus and receives a key event.
+    /// A key that would make the record hold more than
+    /// [`MAX_TEXT_LEN`] bytes is ignored (TextEdit itself does not check,
+    /// and past that its 16-bit length goes wrong).
     #[inline]
     pub fn key(&self, char_code: u8) {
-        unsafe { sys::TEKey(char_code as i16, self.0) }
+        if key_fits(self.0, char_code) {
+            unsafe { sys::TEKey(char_code as i16, self.0) }
+        }
     }
 
     /// Process a keyboard event for single-line input.
@@ -444,7 +450,7 @@ impl TextEditId {
     #[inline]
     pub fn key_filtered(&self, char_code: u8) -> bool {
         // Filter out Return (0x0D) and Enter (0x03)
-        if char_code == 0x0D || char_code == 0x03 {
+        if char_code == 0x0D || char_code == 0x03 || !key_fits(self.0, char_code) {
             return false;
         }
         unsafe { sys::TEKey(char_code as i16, self.0) }
@@ -501,10 +507,14 @@ impl TextEditId {
         unsafe { sys::TECopy(self.0) }
     }
 
-    /// Paste text from the clipboard.
+    /// Paste text from the clipboard (TextEdit's scrap): nothing happens when
+    /// the record would then hold more than [`MAX_TEXT_LEN`] bytes.
     #[inline]
     pub fn paste(&self) {
-        unsafe { sys::TEPaste(self.0) }
+        let scrap = unsafe { sys::LMGetTEScrpLength() } as u16 as usize;
+        if text_fits(self.0, scrap) {
+            unsafe { sys::TEPaste(self.0) }
+        }
     }
 
     /// Delete the selected text (without copying to clipboard).
@@ -523,9 +533,13 @@ impl TextEditId {
     /// editor.set_text(m!("Hello, World!"));
     /// editor.set_text(m!("Long text with éxtended chars..."));
     /// ```
+    ///
+    /// Only the first [`MAX_TEXT_LEN`] bytes are used: a TextEdit record
+    /// holds no more.
     #[inline]
     pub fn set_text(&self, text: &mstr) {
         let bytes = text.as_bytes();
+        let bytes = &bytes[..bytes.len().min(MAX_TEXT_LEN)];
         unsafe {
             sys::TESetText(
                 bytes.as_ptr() as sys::Ptr,
@@ -633,7 +647,8 @@ impl TextEditId {
             if te_rec.is_null() {
                 0
             } else {
-                (*te_rec).teLength as usize
+                // The ROM keeps the length in 16 bits; read it unsigned.
+                (*te_rec).teLength as u16 as usize
             }
         }
     }
@@ -739,6 +754,10 @@ impl TextEditId {
     /// exceed the visible width.
     #[inline]
     pub fn set_auto_view(&self, enable: bool) {
+        // The 64K ROM has no TEAutoView (A813): TextEdit does not scroll by itself there.
+        if crate::compat::is_64k_rom() {
+            return;
+        }
         unsafe { sys::TEAutoView(if enable { 1 } else { 0 }, self.0) }
     }
 
@@ -748,6 +767,9 @@ impl TextEditId {
     /// the selected text is visible.
     #[inline]
     pub fn scroll_to_selection(&self) {
+        if crate::compat::is_64k_rom() {
+            return; // no TESelView (A811) on the 64K ROM
+        }
         unsafe { sys::TESelView(self.0) }
     }
 
@@ -759,6 +781,11 @@ impl TextEditId {
     /// This scrolls "pinned" - it won't scroll beyond the text bounds.
     #[inline]
     pub fn scroll(&self, dh: i16, dv: i16) {
+        if crate::compat::is_64k_rom() {
+            // No TEPinScroll (A812) on the 64K ROM: TEScroll, not pinned.
+            unsafe { sys::TEScroll(dh, dv, self.0) };
+            return;
+        }
         unsafe { sys::TEPinScroll(dh, dv, self.0) }
     }
 
@@ -774,6 +801,9 @@ impl TextEditId {
     /// - `-1`: Test the flag (returns current state)
     #[inline]
     pub fn feature_flag(&self, feature: i16, action: i16) -> i16 {
+        if !crate::compat::has_styled_text() {
+            return 0; // TEDispatch (A83D) is not there: no feature flags
+        }
         unsafe { sys::TEFeatureFlag(feature, action, self.0) }
     }
 
@@ -808,6 +838,9 @@ impl TextEditId {
     /// ```
     pub fn set_style(&self, mode: StyleMode, style: &TextStyle, redraw: bool) {
         let sys_style = style.to_sys();
+        if !crate::compat::has_styled_text() {
+            return; // plain TextEdit only (before System 4.1, and the 64K ROM)
+        }
         unsafe {
             sys::TESetStyle(
                 mode.to_raw(),
@@ -849,6 +882,9 @@ impl TextEditId {
     pub fn get_style(&self) -> (bool, TextStyle) {
         let mut mode: i16 = StyleMode::ALL.to_raw();
         let mut sys_style = sys::TextStyle::default();
+        if !crate::compat::has_styled_text() {
+            return (false, TextStyle::from_sys(sys_style)); // plain TextEdit only
+        }
         let continuous = unsafe { sys::TEContinuousStyle(&mut mode, &mut sys_style, self.0) != 0 };
         (continuous, TextStyle::from_sys(sys_style))
     }
@@ -975,6 +1011,7 @@ impl TextEditHandle {
     /// Create a TextEditHandle from a raw pointer.
     #[inline]
     pub fn new(handle: sys::TEHandle) -> Self {
+        crate::main_thread::assert_main("textedit::TextEditHandle::new");
         Self(handle)
     }
 
@@ -1366,4 +1403,142 @@ impl TextEdit for &TextEditId {
     fn as_raw(&self) -> sys::TEHandle {
         self.0
     }
+}
+
+// ============================================================================
+// Inserting text
+// ============================================================================
+
+// In a module of their own: an `impl` written straight in this module would
+// come before the impls that macros and derives make in the order the
+// compiler numbers them, and change their symbols in every program (a no_std
+// program's binary must not change).
+mod interop_impls {
+    use super::*;
+
+    /// The most text a TextEdit record holds, in bytes.
+    pub const MAX_TEXT_LEN: usize = 32_767;
+
+    /// `TEInsert`: `text` at the insertion point, unless the record would then
+    /// hold more than [`MAX_TEXT_LEN`] bytes (then nothing, and `false`).
+    ///
+    /// TextEdit reports no error when the heap has no room for the text, and
+    /// on the Macintosh 128K it then loses text it had. So the room is
+    /// checked first: a block the size of the text after the insertion
+    /// (plus some for TextEdit's line starts) must be possible, else nothing
+    /// is inserted and the result is `false`. `false` also when TextEdit
+    /// inserted less than all of it.
+    #[inline]
+    fn insert_text(te: sys::TEHandle, text: &mstr) -> bool {
+        let bytes = text.as_bytes();
+        let len = te_len(te);
+        if len + bytes.len() > MAX_TEXT_LEN {
+            return false;
+        }
+        unsafe {
+            let rec = *te;
+            if !rec.is_null() {
+                let have = sys::GetHandleSize((*rec).hText as sys::Handle).max(0) as usize;
+                let probe = sys::NewHandle((have + bytes.len() + 512) as sys::Size);
+                if probe.is_null() {
+                    return false;
+                }
+                sys::DisposeHandle(probe);
+            }
+            sys::TEInsert(bytes.as_ptr() as sys::Ptr, bytes.len() as i32, te);
+        }
+        te_len(te) == len + bytes.len()
+    }
+
+    impl TextEditId {
+        /// Inserts `text` (Mac OS Roman) at the insertion point, replacing
+        /// nothing; `false`, and nothing inserted, when the record would then
+        /// hold more than [`MAX_TEXT_LEN`] bytes. Text from Rust becomes Mac OS
+        /// Roman first, on the main thread: `strings::to_macroman(text)` (feature
+        /// `std`) or `MacString::try_from(text)`.
+        #[inline]
+        pub fn insert(&self, text: &mstr) -> bool {
+            insert_text(self.0, text)
+        }
+    }
+
+    impl TextEditHandle {
+        /// Inserts `text` (Mac OS Roman) at the insertion point, replacing
+        /// nothing; `false`, and nothing inserted, when the record would then
+        /// hold more than [`MAX_TEXT_LEN`] bytes. Text from Rust becomes Mac OS
+        /// Roman first, on the main thread: `strings::to_macroman(text)` (feature
+        /// `std`) or `MacString::try_from(text)`.
+        #[inline]
+        pub fn insert(&self, text: &mstr) -> bool {
+            insert_text(self.0, text)
+        }
+    }
+}
+
+pub use interop_impls::MAX_TEXT_LEN;
+
+// ============================================================================
+// Making a TextEdit record without the app framework (at the end).
+// ============================================================================
+
+mod create_impls {
+    use super::*;
+
+    impl TextEditHandle {
+        /// A new plain TextEdit record in `window` (`TENew`), showing
+        /// `view` and wrapping text to `dest` (often the same rectangle).
+        /// The window's port is made current. `None` when there is no
+        /// memory for it.
+        #[inline]
+        pub fn create(window: &impl crate::windows::Window, dest: &Rect, view: &Rect) -> Option<TextEditHandle> {
+            crate::main_thread::assert_main("textedit::TextEditHandle::create");
+            if !crate::mem::has_room_for_text_edit() {
+                return None;
+            }
+            let handle = unsafe {
+                sys::SetPort(window.as_ptr());
+                sys::TENew(&dest.0, &view.0)
+            };
+            if handle.is_null() {
+                None
+            } else {
+                Some(TextEditHandle(handle))
+            }
+        }
+    }
+}
+
+// ============================================================================
+// The 32,767-byte limit (free functions: see the note on `interop_impls`)
+// ============================================================================
+
+/// The record's text length in bytes (TextEdit keeps it in 16 bits).
+#[inline]
+fn te_len(te: sys::TEHandle) -> usize {
+    unsafe {
+        let rec = *te;
+        if rec.is_null() { 0 } else { (*rec).teLength as u16 as usize }
+    }
+}
+
+/// Whether replacing the selection by `adding` bytes keeps the record within
+/// [`MAX_TEXT_LEN`].
+#[inline]
+fn text_fits(te: sys::TEHandle, adding: usize) -> bool {
+    let selected = unsafe {
+        let rec = *te;
+        if rec.is_null() {
+            0
+        } else {
+            ((*rec).selEnd as u16).saturating_sub((*rec).selStart as u16) as usize
+        }
+    };
+    te_len(te) - selected.min(te_len(te)) + adding <= MAX_TEXT_LEN
+}
+
+/// Whether `TEKey` with this character keeps the record within
+/// [`MAX_TEXT_LEN`]: backspace and the arrow keys never add text.
+#[inline]
+fn key_fits(te: sys::TEHandle, char_code: u8) -> bool {
+    matches!(char_code, 0x08 | 0x1C..=0x1F) || text_fits(te, 1)
 }

@@ -60,6 +60,7 @@ use core::marker::PhantomData;
 /// ensuring only one port exists at a time.
 pub struct BWGraphicsPen<'a> {
     _marker: PhantomData<&'a ()>,
+    _main_only: crate::main_thread::MainThreadOnly,
 }
 
 impl<'a> BWGraphicsPen<'a> {
@@ -72,6 +73,7 @@ impl<'a> BWGraphicsPen<'a> {
     pub unsafe fn new() -> Self {
         Self {
             _marker: PhantomData,
+            _main_only: crate::main_thread::MainThreadOnly,
         }
     }
 }
@@ -108,6 +110,7 @@ impl<'a> BWGraphicsPen<'a> {
 /// ```
 pub struct GraphicsPen<'a> {
     _marker: PhantomData<&'a ()>,
+    _main_only: crate::main_thread::MainThreadOnly,
 }
 
 impl<'a> GraphicsPen<'a> {
@@ -120,6 +123,7 @@ impl<'a> GraphicsPen<'a> {
     pub unsafe fn new() -> Self {
         Self {
             _marker: PhantomData,
+            _main_only: crate::main_thread::MainThreadOnly,
         }
     }
 }
@@ -359,7 +363,11 @@ impl<'a> GraphicsPen<'a> {
     /// This is only available on color graphics ports (from [`Window`](crate::windows::Window)).
     #[inline]
     pub fn rgb_fore_color(&self, color: &RGBColor) {
-        unsafe { sys::RGBForeColor(color.as_ptr() as *mut sys::RGBColor) }
+        if has_rgb_color() {
+            unsafe { sys::RGBForeColor(color.as_ptr() as *mut sys::RGBColor) }
+        } else {
+            unsafe { sys::ForeColor(classic_color(color)) }
+        }
     }
 
     /// Set the background color.
@@ -367,7 +375,38 @@ impl<'a> GraphicsPen<'a> {
     /// This is only available on color graphics ports (from [`Window`](crate::windows::Window)).
     #[inline]
     pub fn rgb_back_color(&self, color: &RGBColor) {
-        unsafe { sys::RGBBackColor(color.as_ptr() as *mut sys::RGBColor) }
+        if has_rgb_color() {
+            unsafe { sys::RGBBackColor(color.as_ptr() as *mut sys::RGBColor) }
+        } else {
+            unsafe { sys::BackColor(classic_color(color)) }
+        }
+    }
+}
+
+/// True when `RGBForeColor` and `RGBBackColor` are there: Color QuickDraw,
+/// or System 7 on a Macintosh without it.
+#[inline]
+fn has_rgb_color() -> bool {
+    crate::compat::has_color_quickdraw() || crate::compat::trap_available(0xAA14)
+}
+
+/// The original QuickDraw's color nearest to `color` (each component on
+/// or off at half intensity), for `ForeColor`/`BackColor` on a Macintosh
+/// without Color QuickDraw (the 128K to the SE: on its screen any color but
+/// white draws black).
+#[inline]
+fn classic_color(color: &RGBColor) -> i32 {
+    let c = unsafe { &*color.as_ptr() };
+    let (r, g, b) = (c.red >= 0x8000, c.green >= 0x8000, c.blue >= 0x8000);
+    match (r, g, b) {
+        (false, false, false) => 33, // blackColor
+        (true, true, true) => 30,    // whiteColor
+        (true, false, false) => 205, // redColor
+        (false, true, false) => 341, // greenColor
+        (false, false, true) => 409, // blueColor
+        (false, true, true) => 273,  // cyanColor
+        (true, false, true) => 137,  // magentaColor
+        (true, true, false) => 69,   // yellowColor
     }
 }
 
@@ -406,6 +445,7 @@ use crate::windows::Window;
 /// ```
 #[inline]
 pub fn set_port<'a>(window: &'a impl Window) -> GraphicsPen<'a> {
+    crate::main_thread::assert_main("quickdraw::set_port");
     unsafe {
         sys::SetPort(window.as_ptr());
         GraphicsPen::new()

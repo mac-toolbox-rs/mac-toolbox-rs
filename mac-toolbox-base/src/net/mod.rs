@@ -1,4 +1,4 @@
-//! Open Transport networking for Classic Mac OS.
+//! Open Transport and MacTCP networking for a program without std. (With the feature `std` this module is not there: such a program uses `std::net`, from any thread.)
 //!
 //! This module provides TCP/IP networking using Open Transport,
 //! the modern networking API for Mac OS 8 and 9.
@@ -128,6 +128,7 @@ pub mod mactcp;
 /// ```
 pub struct OpenTransport {
     active: bool,
+    _main_only: crate::main_thread::MainThreadOnly,
 }
 
 impl OpenTransport {
@@ -142,6 +143,7 @@ impl OpenTransport {
     /// - `OTError::NotInitialized` - OT not available on this system
     /// - `OTError::OutOfMemory` - Insufficient memory to initialize
     pub fn init() -> OTResult<Self> {
+        crate::main_thread::assert_main("net::OpenTransport::init");
         // InitOpenTransport() is the base function exported by the library
         let status = unsafe { sys::InitOpenTransport() };
 
@@ -154,7 +156,7 @@ impl OpenTransport {
         unsafe { OT_OPEN = true };
         crate::processes::at_exit(close_at_exit);
 
-        Ok(Self { active: true })
+        Ok(Self { active: true, _main_only: crate::main_thread::MainThreadOnly })
     }
 
     /// Explicitly shut down OpenTransport.
@@ -192,6 +194,7 @@ impl OpenTransport {
     /// This can be used to check for OT availability before
     /// attempting to initialize.
     pub fn is_available() -> bool {
+        crate::main_thread::assert_main("net::OpenTransport::is_available");
         // Try to init and immediately close
         let status = unsafe { sys::InitOpenTransport() };
 
@@ -217,6 +220,7 @@ impl Drop for OpenTransport {
 /// Give time to Open Transport and to other programs. Call it in a loop that
 /// waits for the network without returning to the event loop.
 pub fn idle() {
+    crate::main_thread::assert_main("net::idle");
     let mut event: sys::EventRecord = unsafe { core::mem::zeroed() };
     unsafe {
         sys::OTIdle();

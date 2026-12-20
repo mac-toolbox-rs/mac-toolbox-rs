@@ -279,3 +279,13 @@ fn bytes_to_pstr(bytes: &[u8]) -> Pstr255 {
 fn main() {
     AppBuilder::new().network().run::<TcpClientApp>();
 }
+
+// A program without std, to show the framework's own networking
+// (`mac_toolbox_core::net`, Open Transport and MacTCP), which only such a
+// program has. With the feature `std` a program uses `std::net` instead
+// (mac-toolbox's examples/net_window.rs, mac-toolbox-app's examples/std_demo.rs).
+#[cfg(feature = "std")]
+compile_error!(
+    "this example shows mac_toolbox_core::net, which exists only without the feature `std`; \
+     a program with std uses std::net (see mac-toolbox's examples/net_window.rs)"
+);

@@ -1,0 +1,29 @@
+[package]
+name = "mac-toolbox-base-host-tests"
+version = "0.1.0"
+edition = "2021"
+description = "Tests of mac-toolbox-base's pure code (strings, encoding, the Toolbox interop) on the development computer"
+license = "MIT OR Apache-2.0"
+publish = false
+
+# mac-toolbox-base needs mac-toolbox-sys, which builds only for the Macs. This
+# crate compiles base's modules that call no Toolbox (`strings`, `encoding`)
+# by themselves, so `cargo test` runs their tests on this computer:
+#   cargo test -p mac-toolbox-base-host-tests                      (ASCII only)
+#   cargo test -p mac-toolbox-base-host-tests --features std       (with utf8)
+[features]
+default = []
+utf8 = []
+# As base's `std`, which turns on `utf8`.
+std = ["utf8"]
+
+[lib]
+path = "src/lib.rs"
+
+# The compile-time literals (`p!`, `m!`) and mac-toolbox-rsrc's const lookup,
+# checked against base's table (one Mac OS Roman table for every crate).
+# `p!` names `::mac_toolbox_core::strings`, which this crate is to its tests
+# (`extern crate self as mac_toolbox_core`).
+[dev-dependencies]
+mac-toolbox-macros = { path = "../../mac-toolbox-macros" }
+mac-toolbox-rsrc = { path = "../../mac-toolbox-rsrc" }

@@ -39,7 +39,10 @@
 
 mod core;
 mod groups;
-mod optional;
+// Open Transport: only without std (with std a program uses std::net)
+mac_toolbox_core::__with_net! {
+    mod optional;
+}
 mod set;
 mod traits;
 
@@ -48,11 +51,16 @@ pub use self::core::{
     CursorManager, DialogManager, FontManager, MenuManager, QuickDraw, TextEdit, WindowManager,
 };
 
-// Re-export optional managers
-pub use self::optional::OpenTransport;
+// Re-export optional managers (without std)
+mac_toolbox_core::__with_net! {
+    pub use self::optional::OpenTransport;
+}
 
 // Re-export manager groups
-pub use self::groups::{MinimalManagers, NetworkManagers, StandardManagers};
+pub use self::groups::{MinimalManagers, StandardManagers};
+mac_toolbox_core::__with_net! {
+    pub use self::groups::NetworkManagers;
+}
 
 // Re-export traits and context types
 pub use self::traits::{AppContext, AppContextBase, Contains, HasManager, HasSubsystem, Manager, ManagerSet};

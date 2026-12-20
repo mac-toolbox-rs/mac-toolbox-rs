@@ -139,6 +139,7 @@ impl BWWindowRef {
     /// Create a BWWindowRef from a raw pointer.
     #[inline]
     pub fn from_ptr(ptr: sys::WindowRef) -> Self {
+        crate::main_thread::assert_main("windows::BWWindowRef::from_ptr");
         BWWindowRef(ptr)
     }
 
@@ -238,6 +239,10 @@ impl BWWindowRef {
     /// Zoom the window in or out.
     #[inline]
     pub fn zoom(&self, part_code: i16, front: bool) {
+        // The 64K ROM has no zoom box (ZoomWindow, A83A): nothing to do.
+        if crate::compat::is_64k_rom() {
+            return;
+        }
         unsafe { sys::ZoomWindow(self.0, part_code, if front { 1 } else { 0 }) }
     }
 
@@ -260,6 +265,10 @@ impl BWWindowRef {
     /// The `part_code` should be the part code from FindWindow (inZoomIn or inZoomOut).
     #[inline]
     pub fn track_box(&self, start: crate::quickdraw::Point, part_code: i16) -> bool {
+        // The 64K ROM has no zoom box (TrackBox, A83B).
+        if crate::compat::is_64k_rom() {
+            return false;
+        }
         unsafe { sys::TrackBox(self.0, start.to_sys(), part_code) != 0 }
     }
 }
@@ -329,6 +338,10 @@ impl OwnedBWWindow {
         proc_id: i16,
         go_away: bool,
     ) -> Option<Self> {
+        crate::main_thread::assert_main("windows::OwnedBWWindow::try_new");
+        if !crate::mem::has_room_for_window(proc_id, title.len()) {
+            return None;
+        }
         let window_ref = unsafe {
             sys::NewWindow(
                 ptr::null_mut(),
@@ -552,6 +565,7 @@ impl WindowId {
     /// This is used internally when returning window identifiers from events.
     #[inline]
     pub fn from_ptr(ptr: sys::WindowRef) -> Self {
+        crate::main_thread::assert_main("windows::WindowId::from_ptr");
         Self(ptr)
     }
 
@@ -651,6 +665,10 @@ impl WindowId {
     /// Zoom the window in or out.
     #[inline]
     pub fn zoom(&self, part_code: i16, front: bool) {
+        // The 64K ROM has no zoom box (ZoomWindow, A83A): nothing to do.
+        if crate::compat::is_64k_rom() {
+            return;
+        }
         unsafe { sys::ZoomWindow(self.0, part_code, if front { 1 } else { 0 }) }
     }
 
@@ -673,6 +691,10 @@ impl WindowId {
     /// The `part_code` should be the part code from FindWindow (inZoomIn or inZoomOut).
     #[inline]
     pub fn track_box(&self, start: crate::quickdraw::Point, part_code: i16) -> bool {
+        // The 64K ROM has no zoom box (TrackBox, A83B).
+        if crate::compat::is_64k_rom() {
+            return false;
+        }
         unsafe { sys::TrackBox(self.0, start.to_sys(), part_code) != 0 }
     }
 
@@ -744,6 +766,7 @@ impl WindowHandle {
     /// The pointer must be a valid WindowRef from the Toolbox.
     #[inline]
     pub fn new(ptr: sys::WindowRef) -> Self {
+        crate::main_thread::assert_main("windows::WindowHandle::new");
         Self(ptr)
     }
 
@@ -843,6 +866,10 @@ impl WindowHandle {
     /// Zoom the window in or out.
     #[inline]
     pub fn zoom(&self, part_code: i16, front: bool) {
+        // The 64K ROM has no zoom box (ZoomWindow, A83A): nothing to do.
+        if crate::compat::is_64k_rom() {
+            return;
+        }
         unsafe { sys::ZoomWindow(self.0, part_code, if front { 1 } else { 0 }) }
     }
 
@@ -865,6 +892,10 @@ impl WindowHandle {
     /// The `part_code` should be the part code from FindWindow (inZoomIn or inZoomOut).
     #[inline]
     pub fn track_box(&self, start: crate::quickdraw::Point, part_code: i16) -> bool {
+        // The 64K ROM has no zoom box (TrackBox, A83B).
+        if crate::compat::is_64k_rom() {
+            return false;
+        }
         unsafe { sys::TrackBox(self.0, start.to_sys(), part_code) != 0 }
     }
 
@@ -938,6 +969,7 @@ impl Window for &WindowHandle {
 /// [`crate::init::init_windows`], which starts the Window Manager once only.
 #[inline]
 pub fn init_windows() {
+    crate::main_thread::assert_main("windows::init_windows");
     #[cfg(not(feature = "std"))]
     unsafe {
         sys::InitWindows()
@@ -953,6 +985,7 @@ pub fn init_windows() {
 /// Returns a [`WindowId`] since the caller doesn't own the window.
 #[inline]
 pub fn front_window() -> Option<WindowId> {
+    crate::main_thread::assert_main("windows::front_window");
     let ptr = unsafe { sys::FrontWindow() };
     if ptr.is_null() {
         None
@@ -991,6 +1024,7 @@ pub fn front_window() -> Option<WindowId> {
 /// window.show();
 /// ```
 pub fn new_color_window(bounds: &Rect, title: &pstr, go_away: bool) -> Option<WindowHandle> {
+    crate::main_thread::assert_main("windows::new_color_window");
     let ptr = unsafe {
         crate::compat::new_cwindow(
             ptr::null_mut(),
@@ -1023,5 +1057,6 @@ pub fn new_color_window(bounds: &Rect, title: &pstr, go_away: bool) -> Option<Wi
 /// close_window(window);  // window is consumed, cannot be used after this
 /// ```
 pub fn close_window(handle: WindowHandle) {
+    crate::main_thread::assert_main("windows::close_window");
     unsafe { sys::DisposeWindow(handle.as_ptr()) }
 }

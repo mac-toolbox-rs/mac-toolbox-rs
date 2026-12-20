@@ -336,6 +336,7 @@ impl RawHandle {
         clear: bool,
         strategy: AllocStrategy,
     ) -> Result<Self, HandleError> {
+        crate::main_thread::assert_main("handle::RawHandle::try_new_with_strategy");
         if size > sys::Size::MAX as usize {
             return Err(HandleError::OutOfMemory);
         }
@@ -357,6 +358,12 @@ impl RawHandle {
                     }
                 }
                 AllocStrategy::Temporary => {
+                    // _OSDispatch (A88F): MultiFinder or System 7. Without it
+                    // (System 1 to 5 without MultiFinder, the 64K ROM) there
+                    // is no temporary memory: unimpErr (-4).
+                    if !crate::compat::trap_available(0xA88F) {
+                        return Err(HandleError::Unknown(-4));
+                    }
                     let mut err: sys::OSErr = 0;
                     let h = sys::TempNewHandle(size as sys::Size, &mut err);
                     if err != 0 {
@@ -457,7 +464,7 @@ impl RawHandle {
     #[inline]
     pub fn lock_high(&self) -> *mut u8 {
         unsafe {
-            sys::HLockHi(self.as_raw());
+            crate::compat::h_lock_hi(self.as_raw());
             *self.handle.as_ptr()
         }
     }
@@ -466,7 +473,7 @@ impl RawHandle {
     #[inline]
     pub fn move_high(&self) {
         unsafe {
-            sys::MoveHHi(self.as_raw());
+            crate::compat::move_hhi(self.as_raw());
         }
     }
 
@@ -528,7 +535,7 @@ impl RawHandle {
     /// ```
     #[inline]
     pub fn get_flags(&self) -> HandleFlags {
-        HandleFlags::from_raw(unsafe { sys::HGetState(self.as_raw()) })
+        HandleFlags::from_raw(unsafe { crate::compat::h_get_state(self.as_raw()) })
     }
 
     /// Set the handle's state flags.
@@ -538,7 +545,7 @@ impl RawHandle {
     #[inline]
     pub fn set_flags(&self, flags: HandleFlags) {
         unsafe {
-            sys::HSetState(self.as_raw(), flags.to_raw());
+            crate::compat::h_set_state(self.as_raw(), flags.to_raw());
         }
     }
 
@@ -560,6 +567,10 @@ impl RawHandle {
     /// from temporary memory.
     #[inline]
     pub fn temp_max_mem() -> usize {
+        crate::main_thread::assert_main("handle::RawHandle::temp_max_mem");
+        if !crate::compat::trap_available(0xA88F) {
+            return 0; // no temporary memory (see try_new_with_strategy)
+        }
         let mut grow: sys::Size = 0;
         let size = unsafe { sys::TempMaxMem(&mut grow) };
         size.max(0) as usize
@@ -568,6 +579,10 @@ impl RawHandle {
     /// Get the total amount of free temporary memory.
     #[inline]
     pub fn temp_free_mem() -> usize {
+        crate::main_thread::assert_main("handle::RawHandle::temp_free_mem");
+        if !crate::compat::trap_available(0xA88F) {
+            return 0;
+        }
         let size = unsafe { sys::TempFreeMem() };
         size.max(0) as usize
     }
@@ -582,6 +597,144 @@ impl Drop for RawHandle {
     }
 }
 
-// Handles can be sent between "threads" (Thread Manager contexts)
-// but the Memory Manager itself isn't thread-safe, so no Sync
-unsafe impl Send for RawHandle {}
+// Not Send and not Sync: the Memory Manager is the main thread's, and a Mac OS 9
+// task (a std thread) must not even dispose of a handle. See crate::main_thread.
+impl !Send for RawHandle {}
+
+// ============================================================================
+// Toolbox interop (see the crate's docs): bytes in and out of a handle.
+// ============================================================================
+
+// In a module of their own: an `impl` written straight in this module would
+// come before the impls that macros and derives make in the order the
+// compiler numbers them, and change their symbols in every program (a no_std
+// program's binary must not change).
+mod interop_impls {
+    use super::*;
+
+    impl RawHandle {
+        /// A new handle holding a copy of `bytes` (a `Vec<u8>`'s too:
+        /// `RawHandle::try_from_bytes(&vec)`).
+        #[inline]
+        pub fn try_from_bytes(bytes: &[u8]) -> Result<Self, HandleError> {
+            let mut handle = Self::try_new(bytes.len())?;
+            handle.with_bytes_mut(|block| block.copy_from_slice(bytes));
+            Ok(handle)
+        }
+
+        /// Calls `f` with the handle's bytes, the block kept from moving while
+        /// `f` runs (its locked state is put back after). A purged handle is
+        /// given as no bytes.
+        #[inline]
+        pub fn with_bytes<R>(&self, f: impl FnOnce(&[u8]) -> R) -> R {
+            let h = self.as_raw();
+            unsafe {
+                let size = self.size();
+                if size == 0 || (*h).is_null() {
+                    return f(&[]);
+                }
+                let state = crate::compat::h_get_state(h);
+                sys::HLock(h);
+                let result = f(core::slice::from_raw_parts(*h as *const u8, size));
+                crate::compat::h_set_state(h, state);
+                result
+            }
+        }
+
+        /// [`with_bytes`](Self::with_bytes), to change them.
+        #[inline]
+        pub fn with_bytes_mut<R>(&mut self, f: impl FnOnce(&mut [u8]) -> R) -> R {
+            let h = self.as_raw();
+            unsafe {
+                let size = self.size();
+                if size == 0 || (*h).is_null() {
+                    return f(&mut []);
+                }
+                let state = crate::compat::h_get_state(h);
+                sys::HLock(h);
+                let result = f(core::slice::from_raw_parts_mut(*h as *mut u8, size));
+                crate::compat::h_set_state(h, state);
+                result
+            }
+        }
+    }
+
+    impl TryFrom<&[u8]> for RawHandle {
+        type Error = HandleError;
+
+        /// [`RawHandle::try_from_bytes`].
+        #[inline]
+        fn try_from(bytes: &[u8]) -> Result<Self, HandleError> {
+            Self::try_from_bytes(bytes)
+        }
+    }
+
+    #[cfg(feature = "std")]
+    impl From<&RawHandle> for std::vec::Vec<u8> {
+        /// A copy of the handle's bytes, for std's side (a worker thread).
+        #[inline]
+        fn from(handle: &RawHandle) -> Self {
+            handle.with_bytes(|bytes| bytes.to_vec())
+        }
+    }
+
+    impl core::fmt::Display for HandleError {
+        #[inline]
+        fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+            match *self {
+                HandleError::OutOfMemory => f.write_str("not enough memory for the handle"),
+                HandleError::NilHandle => f.write_str("the handle's master pointer is nil"),
+                HandleError::InvalidHandle => f.write_str("the handle is not valid"),
+                HandleError::SizeMismatch => f.write_str("the handle's size does not match"),
+                HandleError::InvalidParameter => f.write_str("a parameter is not valid"),
+                HandleError::Unknown(code) => write!(f, "Memory Manager error {code}"),
+            }
+        }
+    }
+
+    #[cfg(feature = "std")]
+    impl std::error::Error for HandleError {}
+}
+
+// ============================================================================
+// Large blocks: temporary memory where the system has it. In a module of
+// their own, at the end, as above.
+// ============================================================================
+
+mod large_impls {
+    use super::*;
+
+    impl RawHandle {
+        /// A zero-filled handle of `size` bytes for a large work buffer: from
+        /// temporary memory (`TempNewHandle`, outside the application's
+        /// partition) where the system has it and it has room, otherwise from
+        /// the application heap (`NewHandleClear`). Main thread only.
+        ///
+        /// Temporary memory is used only where Gestalt says the system has
+        /// real, tracked temporary memory (System 7: the Process Manager
+        /// releases what a program still holds when it quits); see
+        /// [`crate::compat::has_temp_memory`]. On older systems (a Macintosh
+        /// Plus with System 3 has no Gestalt) and when temporary memory is
+        /// short, the block comes from the application heap: a handle either
+        /// way, with every Memory Manager call, to lend or pin.
+        #[inline]
+        pub fn try_new_large(size: usize) -> Result<Self, HandleError> {
+            crate::main_thread::assert_main("handle::RawHandle::try_new_large");
+            if crate::compat::has_temp_memory() {
+                if let Ok(mut h) = Self::try_new_with_strategy(size, false, AllocStrategy::Temporary) {
+                    h.with_bytes_mut(|bytes| bytes.fill(0));
+                    return Ok(h);
+                }
+            }
+            Self::try_new_with_strategy(size, true, AllocStrategy::Application)
+        }
+
+        /// True when the block is in the application heap (and not in
+        /// temporary memory or the system heap).
+        #[inline]
+        pub fn in_application_heap(&self) -> bool {
+            crate::main_thread::assert_main("handle::RawHandle::in_application_heap");
+            unsafe { sys::HandleZone(self.as_raw()) == sys::ApplicationZone() }
+        }
+    }
+}

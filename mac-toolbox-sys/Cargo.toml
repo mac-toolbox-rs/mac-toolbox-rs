@@ -21,6 +21,7 @@ rustc-dep-of-std = ["dep:core"]
 # the SDK's C library: that library then has what the 68k glue otherwise
 # brings itself (atexit, the Apple Shared Library Manager client aslm.c and
 # Open Transport's otnative.c, with the MacTCP form of each call), so the glue
-# leaves them out and the C library's `exit` runs what was registered; the
+# leaves them out (the C library's `exit` is meant to run what was registered,
+# but today does not: mac-toolbox-base's `processes::at_exit` has why); the
 # C library's `abort` is used too. On A/UX the feature changes nothing here.
 std = []

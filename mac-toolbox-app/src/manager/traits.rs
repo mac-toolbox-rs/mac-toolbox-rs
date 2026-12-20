@@ -50,8 +50,8 @@ pub trait Manager: Sized + 'static {
     ///
     /// The framework calls this only for the managers in the application's
     /// set, so a program links only the code of the managers it uses (an
-    /// application without [`OpenTransport`](crate::manager::OpenTransport)
-    /// imports nothing from the Open Transport libraries).
+    /// application without `OpenTransport`, and every one with std, imports
+    /// nothing from the Open Transport libraries).
     #[inline]
     fn shutdown() {}
 }
@@ -156,6 +156,7 @@ pub struct AppContextBase {
     pub(crate) screen_bounds: mac_toolbox_core::quickdraw::Rect,
     /// Reserved for future network availability tracking.
     pub(crate) _network_available: bool,
+    pub(crate) _main_only: mac_toolbox_core::main_thread::MainThreadOnly,
 }
 
 /// Generic AppContext that tracks installed managers at the type level.

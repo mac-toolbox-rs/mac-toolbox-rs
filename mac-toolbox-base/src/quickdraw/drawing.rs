@@ -212,6 +212,7 @@ impl Point {
     /// ```
     #[inline]
     pub fn to_local(mut self) -> Self {
+        crate::main_thread::assert_main("quickdraw::Point::to_local");
         unsafe { sys::GlobalToLocal(self.as_mut_ptr()) };
         self
     }
@@ -221,6 +222,7 @@ impl Point {
     /// **Important**: The current graphics port must be set to the window before calling this.
     #[inline]
     pub fn to_global(mut self) -> Self {
+        crate::main_thread::assert_main("quickdraw::Point::to_global");
         unsafe { sys::LocalToGlobal(self.as_mut_ptr()) };
         self
     }
@@ -242,30 +244,35 @@ impl core::fmt::Debug for Point {
 /// Move the pen to an absolute position without drawing.
 #[inline]
 pub fn move_to(h: i16, v: i16) {
+    crate::main_thread::assert_main("quickdraw::move_to");
     unsafe { sys::MoveTo(h, v) }
 }
 
 /// Move the pen by a relative offset without drawing.
 #[inline]
 pub fn move_by(dh: i16, dv: i16) {
+    crate::main_thread::assert_main("quickdraw::move_by");
     unsafe { sys::Move(dh, dv) }
 }
 
 /// Draw a line from the current pen position by a relative offset.
 #[inline]
 pub fn line(dh: i16, dv: i16) {
+    crate::main_thread::assert_main("quickdraw::line");
     unsafe { sys::Line(dh, dv) }
 }
 
 /// Draw a line from the current pen position to an absolute position.
 #[inline]
 pub fn line_to(h: i16, v: i16) {
+    crate::main_thread::assert_main("quickdraw::line_to");
     unsafe { sys::LineTo(h, v) }
 }
 
 /// Get the current pen position.
 #[inline]
 pub fn get_pen() -> Point {
+    crate::main_thread::assert_main("quickdraw::get_pen");
     let mut pt = Point::new(0, 0);
     unsafe { sys::GetPen(pt.as_mut_ptr()) };
     pt
@@ -274,24 +281,28 @@ pub fn get_pen() -> Point {
 /// Set the pen size.
 #[inline]
 pub fn pen_size(width: i16, height: i16) {
+    crate::main_thread::assert_main("quickdraw::pen_size");
     unsafe { sys::PenSize(width, height) }
 }
 
 /// Set the pen transfer mode.
 #[inline]
 pub fn pen_mode(mode: i16) {
+    crate::main_thread::assert_main("quickdraw::pen_mode");
     unsafe { sys::PenMode(mode) }
 }
 
 /// Set the pen pattern.
 #[inline]
 pub fn pen_pat(pat: &Pattern) {
+    crate::main_thread::assert_main("quickdraw::pen_pat");
     unsafe { sys::PenPat(&pat.0 as *const sys::Pattern) }
 }
 
 /// Reset the pen to its default state (1x1 size, black, patCopy mode).
 #[inline]
 pub fn pen_normal() {
+    crate::main_thread::assert_main("quickdraw::pen_normal");
     unsafe { sys::PenNormal() }
 }
 
@@ -313,6 +324,7 @@ pub fn pen_normal() {
 /// for explicit port management.
 #[inline]
 pub fn frame_rect(r: &Rect) {
+    crate::main_thread::assert_main("quickdraw::frame_rect");
     unsafe { sys::FrameRect(&r.0 as *const sys::Rect) }
 }
 
@@ -322,6 +334,7 @@ pub fn frame_rect(r: &Rect) {
 /// for explicit port management.
 #[inline]
 pub fn paint_rect(r: &Rect) {
+    crate::main_thread::assert_main("quickdraw::paint_rect");
     unsafe { sys::PaintRect(&r.0 as *const sys::Rect) }
 }
 
@@ -331,6 +344,7 @@ pub fn paint_rect(r: &Rect) {
 /// for explicit port management.
 #[inline]
 pub fn erase_rect(r: &Rect) {
+    crate::main_thread::assert_main("quickdraw::erase_rect");
     unsafe { sys::EraseRect(&r.0 as *const sys::Rect) }
 }
 
@@ -344,6 +358,7 @@ pub fn erase_rect(r: &Rect) {
 /// for explicit port management.
 #[inline]
 pub fn frame_oval(r: &Rect) {
+    crate::main_thread::assert_main("quickdraw::frame_oval");
     unsafe { sys::FrameOval(&r.0 as *const sys::Rect) }
 }
 
@@ -353,6 +368,7 @@ pub fn frame_oval(r: &Rect) {
 /// for explicit port management.
 #[inline]
 pub fn paint_oval(r: &Rect) {
+    crate::main_thread::assert_main("quickdraw::paint_oval");
     unsafe { sys::PaintOval(&r.0 as *const sys::Rect) }
 }
 
@@ -362,6 +378,7 @@ pub fn paint_oval(r: &Rect) {
 /// for explicit port management.
 #[inline]
 pub fn erase_oval(r: &Rect) {
+    crate::main_thread::assert_main("quickdraw::erase_oval");
     unsafe { sys::EraseOval(&r.0 as *const sys::Rect) }
 }
 
@@ -371,12 +388,14 @@ pub fn erase_oval(r: &Rect) {
 /// for explicit port management.
 #[inline]
 pub fn invert_oval(r: &Rect) {
+    crate::main_thread::assert_main("quickdraw::invert_oval");
     unsafe { sys::InvertOval(&r.0 as *const sys::Rect) }
 }
 
 /// Fill an oval with the specified pattern.
 #[inline]
 pub fn fill_oval(r: &Rect, pat: &Pattern) {
+    crate::main_thread::assert_main("quickdraw::fill_oval");
     unsafe { sys::FillOval(&r.0 as *const sys::Rect, &pat.0 as *const sys::Pattern) }
 }
 
@@ -387,30 +406,35 @@ pub fn fill_oval(r: &Rect, pat: &Pattern) {
 /// Draw the outline of a round rectangle.
 #[inline]
 pub fn frame_round_rect(r: &Rect, oval_width: i16, oval_height: i16) {
+    crate::main_thread::assert_main("quickdraw::frame_round_rect");
     unsafe { sys::FrameRoundRect(&r.0 as *const sys::Rect, oval_width, oval_height) }
 }
 
 /// Paint a round rectangle with the current pen pattern.
 #[inline]
 pub fn paint_round_rect(r: &Rect, oval_width: i16, oval_height: i16) {
+    crate::main_thread::assert_main("quickdraw::paint_round_rect");
     unsafe { sys::PaintRoundRect(&r.0 as *const sys::Rect, oval_width, oval_height) }
 }
 
 /// Erase a round rectangle (fill with background pattern).
 #[inline]
 pub fn erase_round_rect(r: &Rect, oval_width: i16, oval_height: i16) {
+    crate::main_thread::assert_main("quickdraw::erase_round_rect");
     unsafe { sys::EraseRoundRect(&r.0 as *const sys::Rect, oval_width, oval_height) }
 }
 
 /// Invert the pixels in a round rectangle.
 #[inline]
 pub fn invert_round_rect(r: &Rect, oval_width: i16, oval_height: i16) {
+    crate::main_thread::assert_main("quickdraw::invert_round_rect");
     unsafe { sys::InvertRoundRect(&r.0 as *const sys::Rect, oval_width, oval_height) }
 }
 
 /// Fill a round rectangle with the specified pattern.
 #[inline]
 pub fn fill_round_rect(r: &Rect, oval_width: i16, oval_height: i16, pat: &Pattern) {
+    crate::main_thread::assert_main("quickdraw::fill_round_rect");
     unsafe {
         sys::FillRoundRect(
             &r.0 as *const sys::Rect,
@@ -428,6 +452,7 @@ pub fn fill_round_rect(r: &Rect, oval_width: i16, oval_height: i16, pat: &Patter
 /// Set the clipping rectangle.
 #[inline]
 pub fn clip_rect(r: &Rect) {
+    crate::main_thread::assert_main("quickdraw::clip_rect");
     unsafe { sys::ClipRect(&r.0 as *const sys::Rect as *mut sys::Rect) }
 }
 
@@ -451,3 +476,19 @@ pub const PAT_OR: i16 = 9;
 pub const PAT_XOR: i16 = 10;
 /// BIC pattern with destination.
 pub const PAT_BIC: i16 = 11;
+
+/// True when the pixel at (`h`, `v`), in the current port's local
+/// coordinates, is black (`GetPixel`; on a color screen: not the
+/// background). For a program that checks what it drew.
+#[inline]
+pub fn get_pixel(h: i16, v: i16) -> bool {
+    crate::main_thread::assert_main("quickdraw::get_pixel");
+    unsafe { sys::GetPixel(h, v) != 0 }
+}
+
+/// Inverts the pixels of a rectangle (`InverRect`).
+#[inline]
+pub fn invert_rect(r: &Rect) {
+    crate::main_thread::assert_main("quickdraw::invert_rect");
+    unsafe { sys::InvertRect(&r.0) }
+}

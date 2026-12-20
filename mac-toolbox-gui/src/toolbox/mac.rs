@@ -18,6 +18,14 @@ fn rect(r: Rect) -> sys::Rect { sys::Rect { top: r.top, left: r.left, bottom: r.
 /// An empty Toolbox string.
 const NOTHING: *const u8 = &0;
 
+/// With std: panic when the caller is not the main thread (see mac-toolbox-base's
+/// `main_thread`). Nothing without std.
+#[inline(always)]
+#[cfg_attr(feature = "std", track_caller)]
+pub fn assert_main(what: &'static str) {
+    mac_toolbox_core::main_thread::assert_main(what)
+}
+
 /// What a program does first: InitGraf, InitFonts, InitWindows, InitMenus,
 /// TEInit, InitDialogs and InitCursor.
 #[inline]
@@ -34,8 +42,8 @@ pub fn flush_events() {
 // ---------------------------------------------------------------------------
 
 #[inline]
-pub fn get_new_dialog(id: i16) -> Dialog {
-    unsafe { sys::GetNewDialog(id, null_mut(), usize::MAX as sys::WindowPtr) as usize as Dialog }
+pub fn get_new_dialog(id: i16) -> Dialog { // 0 when the heap has no room for it (`mem::has_room_for_dialog`): the Dialog Manager does not check
+    if !mac_toolbox_core::mem::has_room_for_dialog(id) { 0 } else { unsafe { sys::GetNewDialog(id, null_mut(), usize::MAX as sys::WindowPtr) as usize as Dialog } }
 }
 #[inline]
 pub fn dispose_dialog(dialog: Dialog) {
@@ -166,6 +174,28 @@ unsafe extern "pascal" fn draw_outline(dialog: sys::DialogPtr, item: i16) {
     sys::FrameRoundRect(bounds.as_ptr(), 16, 16);
     sys::PenSize(1, 1);
 }
+/// What a user item's handle is for the Dialog Manager: the procedure itself
+/// on 68k, a routine descriptor on PowerPC (the Dialog Manager is 68k code
+/// there and would run a bare PowerPC address as 68k instructions: "error
+/// type 7" when the window was first drawn, Mac OS 9.2.1, found by the async
+/// probe). Made once and kept.
+fn outline_proc() -> sys::Handle {
+    #[cfg(target_arch = "m68k")]
+    {
+        draw_outline as *const () as usize as sys::Handle
+    }
+    #[cfg(target_arch = "powerpc")]
+    {
+        static UPP: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+        use core::sync::atomic::Ordering::Relaxed;
+        if UPP.load(Relaxed) == 0 {
+            // SAFETY: the main thread (a window is being made); the descriptor
+            // is never disposed of, as it is used for as long as the program runs.
+            UPP.store(unsafe { sys::NewUserItemUPP(Some(draw_outline)) } as usize, Relaxed);
+        }
+        UPP.load(Relaxed) as sys::Handle
+    }
+}
 pub fn install_outline(dialog: Dialog, item: i16) {
     // Written out, not through `find_item`: every program with a default button
     // does this when it opens, and the values need not be copied about.
@@ -201,11 +231,68 @@ unsafe fn outline_proc() -> sys::Handle {
 
 #[inline]
 pub fn show_items(dialog: Dialog, first: i16, count: i16) {
-    for item in first..first + count { unsafe { sys::ShowDialogItem(ptr(dialog), item) } }
+    for item in first..first + count {
+        if mac_toolbox_core::compat::is_64k_rom() {
+            move_item_64k(dialog, item, false);
+        } else {
+            unsafe { sys::ShowDialogItem(ptr(dialog), item) }
+        }
+    }
 }
 #[inline]
 pub fn hide_items(dialog: Dialog, first: i16, count: i16) {
-    for item in first..first + count { unsafe { sys::HideDialogItem(ptr(dialog), item) } }
+    for item in first..first + count {
+        if mac_toolbox_core::compat::is_64k_rom() {
+            move_item_64k(dialog, item, true);
+        } else {
+            unsafe { sys::HideDialogItem(ptr(dialog), item) }
+        }
+    }
+}
+/// `HideDItem`/`ShowDItem` (A827, A828) as the 128K ROM does them, for the
+/// 64K ROM, which lacks them: a hidden item's rectangle is moved 16,384
+/// pixels to the right (and its control hidden), and its old place erased
+/// and redrawn.
+#[cold]
+fn move_item_64k(dialog: Dialog, item: i16, hide: bool) {
+    let mut kind = 0i16;
+    let mut handle: sys::Handle = null_mut();
+    let mut bounds = sys::Rect::default();
+    unsafe {
+        let d = ptr(dialog);
+        sys::GetDialogItem(d, item, &mut kind, &mut handle, &mut bounds);
+        if (bounds.left < 8192) != hide {
+            return; // already where it should be
+        }
+        let dh: i16 = if hide { 16384 } else { -16384 };
+        // InvalRect works in the current port, which must be the dialog's
+        // window (ShowDItem and HideDItem set it themselves).
+        let mut saved = MaybeUninit::<sys::GrafPtr>::uninit();
+        sys::GetPort(saved.as_mut_ptr());
+        sys::SetPort(d);
+        if hide {
+            sys::EraseRect(&bounds);
+            sys::InvalRect(&bounds);
+        }
+        bounds.left += dh;
+        bounds.right += dh;
+        sys::SetDialogItem(d, item, kind, handle, &bounds);
+        if kind & 0x7F >= 4 && kind & 0x7F <= 7 && !handle.is_null() {
+            // ctrlItem + btnCtrl/chkCtrl/radCtrl/resCtrl: the control itself
+            let control = handle as sys::ControlHandle;
+            if hide {
+                sys::HideControl(control);
+            }
+            sys::MoveControl(control, bounds.left, bounds.top);
+            if !hide {
+                sys::ShowControl(control);
+            }
+        }
+        if !hide {
+            sys::InvalRect(&bounds);
+        }
+        sys::SetPort(saved.assume_init());
+    }
 }
 pub fn switch_items(dialog: Dialog, hide_first: i16, hide_count: i16, show_first: i16, show_count: i16) {
     hide_items(dialog, hide_first, hide_count);
@@ -215,8 +302,21 @@ pub fn switch_items(dialog: Dialog, hide_first: i16, hide_count: i16, show_first
 /// One event of a modal dialog, which is always an item: the Dialog Manager does the rest.
 #[inline(always)]
 pub fn modal_hit() -> i16 {
+    // With std: the console window's text has been seen (see mac-toolbox-base's `console`).
+    #[cfg(all(feature = "std", not(target_os = "aux")))]
+    mac_toolbox_core::console::mark_seen();
     let mut item = MaybeUninit::<i16>::uninit();
-    unsafe { sys::ModalDialog(null_mut(), item.as_mut_ptr()); item.assume_init() }
+    // With std, while threads run: a filter that lets them run and ends with
+    // item 0 when the dialog's `ui` should read what they sent.
+    #[cfg(all(feature = "std", not(target_os = "aux")))]
+    let filter = mac_toolbox_core::main_thread::modal_filter(true);
+    #[cfg(not(all(feature = "std", not(target_os = "aux"))))]
+    let filter = null_mut();
+    // With tasks: they keep running, and a pass that polled one ends with
+    // item 0, so the dialog's `ui` shows what they changed.
+    #[cfg(feature = "async")]
+    let filter = { let f = crate::tasks::modal::filter(true); if f.is_null() { filter } else { f } };
+    unsafe { sys::ModalDialog(filter, item.as_mut_ptr()); item.assume_init() }
 }
 
 // ---------------------------------------------------------------------------
@@ -280,9 +380,19 @@ pub const CONFIRM_ID: i16 = 20001;
 
 fn stock_alert(words: Words, id: i16) -> i16 {
     let mut item = 0;
+    if !mac_toolbox_core::mem::has_room_for_alert(id, if id == ALERT_ID { 1 } else { 2 }) {
+        return item;
+    }
     with_words(words, |text| unsafe {
         sys::ParamText(text, NOTHING, NOTHING, NOTHING);
-        item = if id == ALERT_ID { sys::NoteAlert(id, null_mut()) } else { sys::CautionAlert(id, null_mut()) };
+        #[cfg(all(feature = "std", not(target_os = "aux")))]
+        let filter = mac_toolbox_core::main_thread::modal_filter(false);
+        #[cfg(not(all(feature = "std", not(target_os = "aux"))))]
+        let filter = null_mut();
+        // With tasks: they keep running while the alert is up.
+        #[cfg(feature = "async")]
+        let filter = { let f = crate::tasks::modal::filter(false); if f.is_null() { filter } else { f } };
+        item = if id == ALERT_ID { sys::NoteAlert(id, filter) } else { sys::CautionAlert(id, filter) };
     });
     item
 }
@@ -367,6 +477,8 @@ pub fn edit_command(dialog: Dialog, item: i16) -> i16 {
 // Events
 // ---------------------------------------------------------------------------
 
+#[cfg(feature = "std")]
+const NULL: i16 = 0;
 const MOUSE_DOWN: i16 = 1;
 const KEY_DOWN: i16 = 3;
 const AUTO_KEY: i16 = 5;
@@ -377,6 +489,34 @@ const IN_MENU_BAR: i16 = 1;
 const IN_SYSTEM_WINDOW: i16 = 2;
 const IN_CONTENT: i16 = 3;
 const IN_DRAG: i16 = 4;
+
+/// With std: whether a pass of the event loop with no event runs `ui`: after
+/// a worker's `wake`, while any thread the program made is running, and
+/// otherwise a quarter of a second after the last such pass. The last is for
+/// a thread's final result, sent just before it ended (no thread is running
+/// any more when the loop looks), and for threads that the C library does
+/// not count.
+#[cfg(feature = "std")]
+fn threads_pass() -> bool {
+    use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
+    use mac_toolbox_core::main_thread;
+    /// When the last pass was, in ticks. The main thread's only.
+    static LAST_PASS: AtomicU32 = AtomicU32::new(0);
+    let now = unsafe { sys::TickCount() };
+    let pass = main_thread::take_wake()
+        || main_thread::threads_running().is_some_and(|n| n > 0)
+        || now.wrapping_sub(LAST_PASS.load(Relaxed)) >= 15;
+    if pass {
+        LAST_PASS.store(now, Relaxed);
+    }
+    pass
+}
+
+/// With std: the time the program's timer (`ui.wake_every`, `ui.every`) is
+/// due, kept through the passes made for threads, which run `ui` without
+/// ending the timer (0: none). The main thread's only.
+#[cfg(feature = "std")]
+static PASS_DEADLINE: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
 /// Whether the system has `WaitNextEvent`: asked once.
 fn has_wait_next_event() -> bool {
@@ -398,14 +538,43 @@ pub fn next_event(sleep: i16) -> Event {
     let event = record.as_mut_ptr();
     unsafe {
         let wake = sys::TickCount().wrapping_add(sleep as u32);
+        // With std: after a pass for the threads, the timer asked for before it.
+        #[cfg(feature = "std")]
+        let wake = {
+            use core::sync::atomic::Ordering::Relaxed;
+            let kept = PASS_DEADLINE.load(Relaxed);
+            PASS_DEADLINE.store(0, Relaxed);
+            if sleep != 0 && kept != 0 { kept } else { wake }
+        };
         loop {
             // With std: std's threads run while this one waits.
             #[cfg(feature = "std")]
             mac_toolbox_core::events::yield_to_threads();
+            // With tasks: one pass (completions wake their tasks, woken tasks
+            // are polled). If it polled a task, `ui` runs after this event,
+            // or after the null event if nothing else comes: the events are
+            // still taken first, so a busy task cannot starve the window.
+            #[cfg(feature = "async")]
+            let (tasks_ran, ui_owed) = crate::tasks::pass();
             if has_wait_next_event() {
                 // Up to a quarter of a second for other programs, less if the timer is sooner.
                 let rest = if sleep != 0 { (wake.wrapping_sub(sys::TickCount()) as i32).clamp(0, 15) } else { 15 };
+                // With std: a tick while threads are running, none after a `wake`.
+                #[cfg(feature = "std")]
+                let rest = mac_toolbox_core::main_thread::loop_sleep_ticks(rest as u32) as i32;
+                // With tasks: no sleep after a pass that polled (the tasks
+                // may be ready again), else no later than the next timer.
+                #[cfg(feature = "async")]
+                let rest = if tasks_ran { 0 } else { mac_toolbox_async::runtime::sleep_ticks(rest as u32) as i32 };
+                #[cfg(feature = "async")]
+                let before = sys::TickCount();
                 sys::WaitNextEvent(-1, event, rest, null_mut());
+                // With tasks: a wait that overslept shows in the runtime's
+                // stats (a task's timer was late by that much).
+                #[cfg(feature = "async")]
+                if crate::tasks::started() {
+                    mac_toolbox_async::runtime::note_wait(rest as u32, sys::TickCount().wrapping_sub(before));
+                }
             } else {
                 sys::SystemTask();
                 sys::GetNextEvent(-1, event);
@@ -463,6 +632,17 @@ pub fn next_event(sleep: i16) -> Event {
             // A key no text field took.
             if what == KEY_DOWN || what == AUTO_KEY { return Event::Key(character) }
             if sleep != 0 && (sys::TickCount().wrapping_sub(wake) as i32) >= 0 { return Event::Tick }
+            #[cfg(feature = "async")]
+            if ui_owed { return Event::Tasks }
+            // With std: a pass of the loop with nothing to do runs `ui`,
+            // which reads what the program's threads sent: each pass while
+            // any is running or after a `wake`, a quarter of a second apart
+            // otherwise. A timer the program asked for stays due when it was.
+            #[cfg(feature = "std")]
+            if what == NULL && threads_pass() {
+                if sleep != 0 { PASS_DEADLINE.store(wake, core::sync::atomic::Ordering::Relaxed) }
+                return Event::Pass;
+            }
         }
     }
 }

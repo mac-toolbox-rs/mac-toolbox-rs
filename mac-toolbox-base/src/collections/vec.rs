@@ -158,7 +158,7 @@ impl<T> HVec<T> {
     /// Returns the current capacity (number of elements that fit without reallocation).
     #[inline]
     pub fn capacity(&self) -> usize {
-        let size = self.raw.size();
+        let size = if mem::size_of::<T>() == 0 { return usize::MAX } else { self.raw.size() }; // a zero-sized T takes no room: any number fits (as in Vec); one line, so later panic locations keep their line numbers
         size / mem::size_of::<T>()
     }
 
@@ -543,7 +543,7 @@ impl<T> Drop for HVec<T> {
     }
 }
 
-unsafe impl<T: Send> Send for HVec<T> {}
+impl<T> !Send for HVec<T> {} // nor Sync: the Memory Manager is the main thread's (crate::main_thread)
 
 // ============================================================================
 // HVecBuilder - Safe initialization pattern
@@ -829,10 +829,13 @@ impl<'a, T> HVecRefMut<'a, T> {
     pub fn try_push(&mut self, value: T) -> Result<(), HandleError> {
         let len = self.vec.len.get();
         if len >= self.vec.capacity() {
-            // Unlock, grow, re-lock, update our pointer
+            // Unlock, grow, re-lock, update our pointer. Re-lock even when
+            // the grow fails: the guard keeps using `self.ptr`, and the block
+            // may have moved while it was unlocked.
             self.vec.raw.unlock();
-            self.vec.grow()?;
+            let grown = self.vec.grow();
             self.ptr = self.vec.raw.lock() as *mut T;
+            grown?;
         }
 
         unsafe {
@@ -876,10 +879,11 @@ impl<'a, T> HVecRefMut<'a, T> {
         }
 
         // Unlock, reserve, re-lock, update our pointer
+        // Re-lock (and refresh the pointer) whether or not the reserve worked.
         self.vec.raw.unlock();
-        self.vec.reserve(additional)?;
+        let reserved = self.vec.reserve(additional);
         self.ptr = self.vec.raw.lock() as *mut T;
-        Ok(())
+        reserved
     }
 
     /// Pop an element from the vector.
@@ -1290,4 +1294,118 @@ macro_rules! hvec {
         }
         builder.finish()
     }};
+}
+
+// ============================================================================
+// Toolbox interop (see the crate's docs): a slice (a `Vec`'s too) in, a `Vec`
+// out.
+// ============================================================================
+
+// In a module of their own: an `impl` written straight in this module would
+// come before the impls that macros and derives make in the order the
+// compiler numbers them, and change their symbols in every program (a no_std
+// program's binary must not change).
+mod interop_impls {
+    use super::*;
+
+    impl<T: Copy> TryFrom<&[T]> for HVec<T> {
+        type Error = HandleError;
+
+        /// A copy of the slice in a handle (`HVec::try_from(vec.as_slice())`), or
+        /// `HandleError::OutOfMemory`.
+        #[inline]
+        fn try_from(slice: &[T]) -> Result<Self, HandleError> {
+            let mut v = Self::try_with_capacity(slice.len())?;
+            v.try_extend_from_slice(slice)?;
+            Ok(v)
+        }
+    }
+
+    #[cfg(feature = "std")]
+    impl<T: Copy> From<&HVec<T>> for std::vec::Vec<T> {
+        /// A copy of the elements, for std's side (a worker thread).
+        #[inline]
+        fn from(v: &HVec<T>) -> Self {
+            v.lock().as_slice().to_vec()
+        }
+    }
+}
+
+// ============================================================================
+// Lending to scoped threads, and handing over (see `crate::handle`'s `Lent`
+// and `Pinned`). In a module of their own, at the end, as above.
+// ============================================================================
+
+mod lend_impls {
+    use super::*;
+    use crate::handle::{Lent, LentMut};
+
+    impl<T> HVec<T> {
+        /// Lends the elements for reading (see `handle::Lent`): the block is
+        /// moved high if it is in the application heap and locked; its state
+        /// is put back when the guard is dropped. While the guard lives the
+        /// vector cannot be changed (it is borrowed), and `&[T]` from it may
+        /// go to `std::thread::scope` threads when `T: Sync`.
+        #[inline]
+        pub fn lend(&mut self) -> Lent<'_, [T]> {
+            // Safety: the vector's handle holds `len` initialized elements and
+            // is never purgeable; `&mut self`, which the guard keeps, keeps
+            // every push, resize and the drop away while it lives.
+            unsafe { crate::handle::lend_elements(self.raw.as_raw(), self.len.get()) }
+        }
+
+        /// Lends the elements for reading and writing (see
+        /// [`lend`](Self::lend)); `chunks_mut` of it may go to
+        /// `std::thread::scope` threads when `T: Send`.
+        #[inline]
+        pub fn lend_mut(&mut self) -> LentMut<'_, [T]> {
+            // Safety: as `lend`.
+            unsafe { crate::handle::lend_elements_mut(self.raw.as_raw(), self.len.get()) }
+        }
+    }
+
+    #[cfg(feature = "std")]
+    impl<T: Send + 'static> HVec<T> {
+        /// Hands the elements over as a `Pinned<[T]>` of fixed length (see
+        /// `handle::Pinned`): consumes the vector, makes its block
+        /// unpurgeable, moves it high when it is in the application heap and
+        /// locks it. Main thread only. On failure the vector comes back with
+        /// the error.
+        #[track_caller]
+        #[inline]
+        pub fn try_pin(self) -> Result<crate::handle::Pinned<[T]>, (HVec<T>, HandleError)> {
+            let len = self.len.get();
+            let this = mem::ManuallyDrop::new(self);
+            // Safety: `this` is never used or dropped again; the handle moves out.
+            let raw = unsafe { ptr::read(&this.raw) };
+            // Safety: the handle holds `len` initialized elements.
+            match unsafe { crate::handle::pin_elements::<T>(raw, len) } {
+                Ok(pinned) => Ok(pinned),
+                Err((raw, e)) => Err((HVec { raw, len: Cell::new(len), _marker: PhantomData }, e)),
+            }
+        }
+
+        /// [`try_pin`](Self::try_pin); panics on failure.
+        #[track_caller]
+        #[inline]
+        pub fn pin(self) -> crate::handle::Pinned<[T]> {
+            match self.try_pin() {
+                Ok(p) => p,
+                Err((_, e)) => panic!("HVec::pin: {e}"),
+            }
+        }
+
+        /// For `Pinned::unpin`: the vector whose handle is `raw` with `len`
+        /// elements.
+        ///
+        /// # Safety
+        ///
+        /// `raw` holds `len` initialized elements of `T` and at least
+        /// `len * size_of::<T>()` bytes.
+        #[doc(hidden)]
+        #[inline]
+        pub unsafe fn __from_raw_len(raw: RawHandle, len: usize) -> HVec<T> {
+            HVec { raw, len: Cell::new(len), _marker: PhantomData }
+        }
+    }
 }

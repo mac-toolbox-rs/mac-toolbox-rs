@@ -18,13 +18,30 @@
 //!   bottom of the screen, opened on the first output. It starts the Toolbox
 //!   through [`crate::init`] (each manager once, with the program's QuickDraw
 //!   globals), saves and restores the current port around each write, and is
-//!   redrawn by the framework's event loop ([`update`]). When the program ends
-//!   by another way than [`crate::processes::exit_to_shell`] (a panic without
-//!   the panic alert, `std::process::abort`: the C library's `abort` ends
-//!   through `_exit`, which calls [`__mac_console_close`]) and the window is
-//!   open, it waits for a key or a click so that the last lines can be read.
-//!   The window is an ordinary document window (no close box): the program's
-//!   event loop sees mouse-downs in it like in its own windows.
+//!   redrawn by the framework's event loop ([`update`]). The window is an
+//!   ordinary document window (no close box): the program's event loop sees
+//!   mouse-downs in it like in its own windows.
+//!
+//!   **At the end** the window may wait for a key or a click, with
+//!   "[Finished: press a key or click]", so that the last lines can be read.
+//!   The rule: it waits when text was written to it after the program last
+//!   asked for an event, so that the user may not have seen it, and the
+//!   program did not end through [`crate::processes::exit_to_shell`]
+//!   (`Command::Quit`, `ui.quit()`, the panic alert), which never waits.
+//!   "Asked for an event" is any of the framework's event calls
+//!   (`events::wait_next_event`, `get_next_event`, `yield_to_threads`, the
+//!   app framework's and mac-toolbox-gui's loops, the modal dialog calls),
+//!   which call [`mark_seen`]; a program whose own loop calls the Toolbox
+//!   directly calls it too. So a program that prints and ends (a "hello",
+//!   std's panic message before `abort`, the C library's stack overflow
+//!   report) waits, and one with windows of its own that returns from `main`
+//!   or calls `std::process::exit` after its event loop does not, unless it
+//!   printed after its last event.
+//!
+//!   The window shows text as MacRoman, the Mac's own: the UTF-8 that std
+//!   writes is converted as it is drawn (a character MacRoman lacks shows as
+//!   `?`; bytes that are not UTF-8 are drawn as they are), also when one write
+//!   ends inside a character. The file below keeps the bytes as written.
 //! - [`Output::File`]: a text file named after the program ("Demo Output" for
 //!   Demo) in the program's folder, with each "\n" as the Mac's "\r", as the
 //!   SDK's console file does.
@@ -57,8 +74,12 @@ struct Console {
     output: Output,
     /// 0: not open yet; 1: open; -1: failed or closed.
     state: i8,
-    /// Wait for a key at the end when the window is open.
+    /// Wait for a key at the end when the window is open (false after
+    /// `exit_to_shell`).
     wait_at_exit: bool,
+    /// Text was written to the window after the program last asked for an
+    /// event (see the module: the rule for the wait at the end).
+    unseen: bool,
     win: sys::WindowPtr,
     scrolled: sys::RgnHandle,
     cols: i16,
@@ -70,6 +91,11 @@ struct Console {
     width: i16,
     grid: [[u8; MAXCOLS]; MAXROWS],
     file: i16,
+    /// The UTF-8 character that a write to the window left unfinished: its
+    /// bytes so far, how many, and how many it has in all (0: none).
+    u8: [u8; 4],
+    u8have: u8,
+    u8need: u8,
 }
 
 // One console; the program's threads are cooperative, and none of these
@@ -78,6 +104,7 @@ static mut CONSOLE: Console = Console {
     output: Output::Window,
     state: 0,
     wait_at_exit: true,
+    unseen: false,
     win: null_mut(),
     scrolled: null_mut(),
     cols: 0,
@@ -89,6 +116,9 @@ static mut CONSOLE: Console = Console {
     width: 6,
     grid: [[b' '; MAXCOLS]; MAXROWS],
     file: 0,
+    u8: [0; 4],
+    u8have: 0,
+    u8need: 0,
 };
 
 fn console() -> &'static mut Console {
@@ -100,6 +130,7 @@ fn console() -> &'static mut Console {
 /// before the first output; after that it is ignored and `false` is the
 /// answer.
 pub fn set_output(output: Output) -> bool {
+    crate::main_thread::assert_main("console::set_output");
     let c = console();
     if c.state != 0 {
         return false;
@@ -110,11 +141,13 @@ pub fn set_output(output: Output) -> bool {
 
 /// Where standard output and standard error go.
 pub fn output() -> Output {
+    crate::main_thread::assert_main("console::output");
     console().output
 }
 
 /// True when the console window is open.
 pub fn window_is_open() -> bool {
+    crate::main_thread::assert_main("console::window_is_open");
     let c = console();
     c.output == Output::Window && c.state > 0
 }
@@ -125,10 +158,25 @@ pub(crate) fn ending_cleanly() {
     console().wait_at_exit = false;
 }
 
+/// The program asks for an event, so what the console window shows now has
+/// been on the screen while the user could act: if nothing is written after
+/// this, the window does not wait for a key when the program ends (see the
+/// module). The framework's event calls do this; a program whose own event
+/// loop calls the Toolbox directly calls it before each `WaitNextEvent`.
+#[inline]
+pub fn mark_seen() {
+    crate::main_thread::assert_main("console::mark_seen");
+    console().unseen = false;
+    // Every wait of the framework comes through here: the handles that
+    // workers gave back (dropped `Pinned` values) are disposed of now.
+    crate::handle::reclaim_returned();
+}
+
 /// If `window` is the console window, redraw it between `BeginUpdate` and
 /// `EndUpdate` (which the caller makes) and give `true`. The framework's
 /// event loop calls this for every update event.
 pub fn update(window: crate::windows::WindowId) -> bool {
+    crate::main_thread::assert_main("console::update");
     let c = console();
     if c.state <= 0 || c.output != Output::Window || window.as_ptr() != c.win {
         return false;
@@ -140,6 +188,7 @@ pub fn update(window: crate::windows::WindowId) -> bool {
 
 /// True if `window` is the console window.
 pub fn is_console_window(window: crate::windows::WindowId) -> bool {
+    crate::main_thread::assert_main("console::is_console_window");
     let c = console();
     c.state > 0 && c.output == Output::Window && window.as_ptr() == c.win
 }
@@ -177,9 +226,9 @@ fn open_window(c: &mut Console) {
     c.state = -1;
     // The Toolbox, each manager once: the program may have started it
     // already, or start it later, through the same functions.
-    crate::init::init_graf();
-    crate::init::init_fonts();
-    crate::init::init_windows();
+    crate::init::init_graf_any_thread();
+    crate::init::init_fonts_any_thread();
+    crate::init::init_windows_any_thread();
     unsafe {
         let gray = sys::GetGrayRgn();
         let mut screen = if gray.is_null() { rect(0, 0, 342, 512) } else { (**gray).rgnBBox };
@@ -276,6 +325,63 @@ fn put(c: &mut Console, mut bytes: &[u8]) {
     }
 }
 
+/// Put UTF-8 on the screen as MacRoman, the window's text: a character
+/// MacRoman lacks is `?`, and bytes that are not UTF-8 are put as they are (so
+/// MacRoman text still shows). A character may begin in one write and end in
+/// the next. The current port is the console window.
+fn put_utf8(c: &mut Console, bytes: &[u8]) {
+    let mut out = [0u8; 64];
+    let mut k = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        if k > out.len() - 5 {
+            put(c, &out[..k]);
+            k = 0;
+        }
+        let b = bytes[i];
+        if c.u8need != 0 {
+            if b & 0xC0 == 0x80 {
+                c.u8[c.u8have as usize] = b;
+                c.u8have += 1;
+                i += 1;
+                if c.u8have == c.u8need {
+                    let seq = &c.u8[..c.u8have as usize];
+                    match core::str::from_utf8(seq).ok().and_then(|s| s.chars().next()) {
+                        Some(ch) => {
+                            out[k] = crate::encoding::char_to_macroman(ch).unwrap_or(b'?');
+                            k += 1;
+                        }
+                        None => {
+                            out[k..k + seq.len()].copy_from_slice(seq);
+                            k += seq.len();
+                        }
+                    }
+                    c.u8need = 0;
+                }
+                continue;
+            }
+            // Cut short: its bytes as they are, then this byte afresh.
+            let n = c.u8have as usize;
+            out[k..k + n].copy_from_slice(&c.u8[..n]);
+            k += n;
+            c.u8need = 0;
+            continue;
+        }
+        i += 1;
+        if (0xC2..=0xF4).contains(&b) {
+            c.u8[0] = b;
+            c.u8have = 1;
+            c.u8need = if b < 0xE0 { 2 } else if b < 0xF0 { 3 } else { 4 };
+        } else {
+            out[k] = b; // ASCII, or a byte that cannot begin UTF-8
+            k += 1;
+        }
+    }
+    if k > 0 {
+        put(c, &out[..k]);
+    }
+}
+
 fn open_file(c: &mut Console) {
     c.state = -1;
     const SUFFIX: &[u8] = b" Output";
@@ -342,7 +448,8 @@ pub extern "C" fn __mac_console_write(buf: *const c_void, n: usize) {
             }
             if c.state > 0 {
                 let win = c.win;
-                with_port(win, || put(c, bytes));
+                with_port(win, || put_utf8(c, bytes));
+                c.unseen = true;
             }
         }
     }
@@ -384,6 +491,9 @@ fn wait_for_key(c: &mut Console) {
 /// The C library calls this from `_exit`, the program's last step.
 #[no_mangle]
 pub extern "C" fn __mac_console_close() {
+    // Every std program links this function: it keeps the panic hook's
+    // constructor in the program (see `panic_alert`).
+    crate::panic_alert::keep_constructor();
     let c = console();
     if c.state > 0 {
         match c.output {
@@ -392,7 +502,14 @@ pub extern "C" fn __mac_console_close() {
                 sys::FlushVol(core::ptr::null(), 0);
             },
             Output::Window => {
-                if c.wait_at_exit {
+                if c.u8need != 0 {
+                    // An unfinished character: its bytes as they are.
+                    let (seq, n) = (c.u8, c.u8have as usize);
+                    c.u8need = 0;
+                    let win = c.win;
+                    with_port(win, || put(c, &seq[..n]));
+                }
+                if c.wait_at_exit && c.unseen {
                     let win = c.win;
                     with_port(win, || put(c, b"\n[Finished: press a key or click]"));
                     wait_for_key(c);

@@ -12,5 +12,6 @@
 /// ```
 #[inline(always)]
 pub fn sys_beep(duration: i16) {
+    crate::main_thread::assert_main("sound::sys_beep");
     unsafe { mac_toolbox_sys::SysBeep(duration) }
 }

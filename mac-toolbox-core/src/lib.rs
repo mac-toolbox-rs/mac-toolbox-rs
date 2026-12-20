@@ -17,7 +17,8 @@
 //! - [`collections::HHashMap<K, V>`]: Hash map using handle-based storage
 //! - [`collections::StringHandle`]: MacRoman-encoded string (Pascal format)
 //! - [`strings::pstr`]: Pascal string slice type for Toolbox FFI
-//! - [`MacAllocator`]: A global allocator using `NewPtr` (requires `alloc` feature)
+//! - [`alloc::MacAllocator`]: the Memory Manager as an allocator: of one
+//!   collection (`Vec::new_in`), and without std a global allocator
 //!
 //! # Initialization
 //!
@@ -139,9 +140,21 @@ pub use mac_toolbox_sys as sys;
 // collections and networking live in `mac-toolbox-base` (which the standard
 // library port can depend on) and are re-exported here under their old paths.
 pub use mac_toolbox_base::{
-    collections, compat, error, events, files, handle, init, mem, memplan, net, os, processes, quickdraw,
-    strings,
+    collections, compat, error, events, files, handle, init, main_thread, mem, memplan, os,
+    processes, quickdraw, strings,
 };
+
+// Open Transport and MacTCP: only without std (with std a program uses
+// std::net). `__with_net!` follows mac-toolbox-base's feature, so a `std`
+// turned on there by another crate of the build hides it here too.
+mac_toolbox_base::__with_net! {
+    pub use mac_toolbox_base::net;
+}
+#[doc(hidden)]
+pub use mac_toolbox_base::__with_net;
+// The other macros that follow mac-toolbox-base's feature `std` (see there).
+#[doc(hidden)]
+pub use mac_toolbox_base::{__std_replaces, __with_std, __without_std};
 
 // MacRoman encoding support (behind utf8 feature)
 #[cfg(feature = "utf8")]
@@ -209,3 +222,19 @@ pub mod prelude;
 // Panic alert support (requires panic_alert feature)
 #[cfg(feature = "panic_alert")]
 pub mod panic;
+
+/// Called by `#[mac_main]`'s entry point before the program's `main`: on
+/// 68k sets the stack's size (`stack`: `#[mac_main(stack = BYTES)]`, 0 for
+/// [`mem::default_stack_size`]; see [`mem::set_stack_size`]), then with
+/// the feature `panic_alert` sets aside the memory the panic alert needs
+/// ([`panic::reserve_memory`]).
+#[doc(hidden)]
+#[inline(always)]
+pub fn __at_start(stack: usize) {
+    mac_toolbox_base::mem::__start_stack(stack);
+    #[cfg(feature = "panic_alert")]
+    panic::reserve_memory();
+}
+
+// The serial ports (mac-toolbox-base's)
+pub use mac_toolbox_base::serial;

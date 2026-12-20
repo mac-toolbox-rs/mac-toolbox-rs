@@ -48,6 +48,7 @@ impl DnsResolver {
     /// - `OTError::NotInitialized` - Open Transport not initialized
     /// - `OTError::OutOfMemory` - Insufficient memory
     pub fn new() -> OTResult<Self> {
+        crate::main_thread::assert_main("net::DnsResolver::new");
         let config = DEFAULT_INTERNET_SERVICES as sys::OTConfigurationRef;
 
         let mut err: sys::OSStatus = 0;

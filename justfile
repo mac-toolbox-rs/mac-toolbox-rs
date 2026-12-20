@@ -8,6 +8,8 @@
 #   just build-app-example-68k NAME     # The same for 68k
 #   just build-gui-example NAME         # Build a mac-toolbox-gui example for PowerPC
 #   just build-gui-example-68k NAME     # The same for 68k
+#   just build-facade-example NAME      # An example of the mac-toolbox facade crate, PowerPC
+#   just build-facade-example-68k NAME  # The same for 68k
 #   just test-gui                       # Run the mac-toolbox-gui examples on this computer
 #   just build-std-example PKG NAME     # An example that uses std (std_demo, std_counter), PowerPC
 #   just build-std-example-68k PKG NAME # The same for 68k
@@ -47,6 +49,8 @@ build-all:
     cargo build --release -p mac-toolbox-app --target {{ppc}}
     cargo build --release -p mac-toolbox-core --target {{m68k}}
     cargo build --release -p mac-toolbox-app --target {{m68k}}
+    cargo build --release -p mac-toolbox --target {{ppc}}
+    cargo build --release -p mac-toolbox --target {{m68k}}
     @echo "✓ All crates built successfully"
 
 # Regenerate mac-toolbox-sys/src/generated.rs from the SDK's API definitions
@@ -111,6 +115,15 @@ build-gui-example name features="": (_build "mac-toolbox-gui" name ppc features 
 # Build a mac-toolbox-gui example for 68k
 build-gui-example-68k name features="": (_build "mac-toolbox-gui" name m68k features "fat")
 
+# Build an example of the mac-toolbox facade (the one-dependency crate) for PowerPC
+# Usage: just build-facade-example facade_demo
+#        just build-facade-example facade_counter gui
+build-facade-example name features="": (_build "mac-toolbox" name ppc features "off")
+
+# Build an example of the mac-toolbox facade for 68k (and for A/UX)
+build-facade-example-68k name features="": (_build "mac-toolbox" name m68k features "fat")
+build-facade-example-aux name features="": (_build "mac-toolbox" name aux features "fat")
+
 # Build an example that uses Rust's standard library (feature std): std is built with it
 # (-Zbuild-std) over the SDK's C library (MAC_CLIB, see tools/mac_link.py).
 # Usage: just build-std-example mac-toolbox-app std_demo
@@ -133,6 +146,23 @@ build-gui-example-aux name features="": (_build "mac-toolbox-gui" name aux featu
 # (mac-toolbox-gui/tests/scripts.rs), and the macro crate's own tests
 test-gui:
     cargo test -p mac-toolbox-gui -p mac-toolbox-gui-macros
+    cargo test -p mac-toolbox-gui --features async --test scripts --test tasks
+    cargo test -p mac-toolbox --features gui
+
+# The async layer's tests on this computer (executor, timers, wakers, with a
+# fake clock): mac-toolbox-async/src/tests.rs
+test-async:
+    cargo test -p mac-toolbox-async --features alloc --lib
+
+# Check the 68k code the async layer runs at interrupt level (no A5, registers
+# saved, `done` before PENDING before WakeUpProcess): builds aio_net's fat-LTO
+# object and reads it with tools/check-irq.py
+check-irq:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    rm -f target/{{m68k}}/release/examples/aio_net-*.o
+    CARGO_PROFILE_RELEASE_LTO=fat cargo rustc -p mac-toolbox-async --example aio_net --features alloc --release --target {{m68k}} -- --emit=obj
+    LLVM_BIN="{{projects}}/clang-retro-llvm/build/bin" python3 tools/check-irq.py target/{{m68k}}/release/examples/aio_net-*.o
 
 # Build all examples of the three crates that have them, for both CPUs
 build-examples:
@@ -142,6 +172,10 @@ build-examples:
     cargo build --package mac-toolbox-app --examples --release --target {{m68k}}
     cargo build --package mac-toolbox-gui --examples --release --target {{ppc}}
     CARGO_PROFILE_RELEASE_LTO=fat cargo build --package mac-toolbox-gui --examples --release --target {{m68k}}
+    cargo build --package mac-toolbox --examples --release --target {{ppc}}
+    cargo build --package mac-toolbox --example facade_counter --release --target {{ppc}} --features gui
+    CARGO_PROFILE_RELEASE_LTO=fat cargo build --package mac-toolbox --examples --release --target {{m68k}}
+    CARGO_PROFILE_RELEASE_LTO=fat cargo build --package mac-toolbox --example facade_counter --release --target {{m68k}} --features gui
     @echo "✓ Built all examples"
 
 # No longer needed: the linker step adds the resource fork (see the top of this file)
@@ -219,18 +253,32 @@ check: check-glue
     cargo check -p mac-toolbox-rsrc
     cargo check -p mac-toolbox-gui-macros
     cargo check -p mac-toolbox-gui --examples
+    cargo check -p mac-toolbox --features gui
     cargo check -p mac-toolbox-base --target {{ppc}}
     cargo check -p mac-toolbox-core --target {{ppc}}
     cargo check -p mac-toolbox-app --target {{ppc}}
     cargo check -p mac-toolbox-gui --target {{ppc}}
+    cargo check -p mac-toolbox --target {{ppc}} --features gui --examples
     cargo check -p mac-toolbox-base --target {{m68k}}
     cargo check -p mac-toolbox-core --target {{m68k}}
     cargo check -p mac-toolbox-app --target {{m68k}}
     cargo check -p mac-toolbox-gui --target {{m68k}}
+    cargo check -p mac-toolbox --target {{m68k}} --features gui --examples
+    cargo check -p mac-toolbox-base --target {{ppc}} --features aio,alloc
+    cargo check -p mac-toolbox-base --target {{m68k}} --features aio,alloc
+    cargo check -p mac-toolbox-async --target {{ppc}} --examples
+    cargo check -p mac-toolbox-async --target {{ppc}} --features alloc --example aio_tasks --example aio_files --example aio_net --example aio_regress --example aio_noinit
+    cargo check -p mac-toolbox-async --target {{m68k}} --examples
+    cargo check -p mac-toolbox-async --target {{m68k}} --features alloc --example aio_tasks --example aio_files --example aio_net --example aio_regress --example aio_noinit
+    cargo check -p mac-toolbox-async --target {{ppc}} --features alloc --example async_many
+    cargo check -p mac-toolbox-async --target {{m68k}} --features alloc --example async_many
+    cargo check -p mac-toolbox --target {{ppc}} --features gui,async --example async_plus --example async_fetch
+    cargo check -p mac-toolbox --target {{m68k}} --features gui,async --example async_plus --example async_fetch
     cargo check -p mac-toolbox-base --target {{aux}}
     cargo check -p mac-toolbox-core --target {{aux}}
     cargo check -p mac-toolbox-app --target {{aux}}
     cargo check -p mac-toolbox-gui --target {{aux}}
+    cargo check -p mac-toolbox --target {{aux}} --features gui --examples
 
 # List available examples
 examples:
@@ -245,3 +293,7 @@ examples:
     @echo "=== GUI Examples (mac-toolbox-gui) ==="
     @echo ""
     @ls -1 mac-toolbox-gui/examples/*.rs | xargs -I {} basename {} .rs
+    @echo ""
+    @echo "=== Facade Examples (mac-toolbox) ==="
+    @echo ""
+    @ls -1 mac-toolbox/examples/*.rs | xargs -I {} basename {} .rs

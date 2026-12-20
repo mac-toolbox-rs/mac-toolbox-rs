@@ -31,6 +31,9 @@ macro_rules! numbers {
 numbers!(i16 u16 i32 u32);
 impl Key for Words { #[inline(always)] fn key(self) -> i32 { self.id() as i32 } }
 impl Shows for Words { #[inline(always)] fn show(self, it: Item) { toolbox::set_item_words(it, self) } }
+/// Text the program holds: compared by its stamp, so an unchanged one costs one comparison.
+impl<const N: usize> Key for &Str<N> { #[inline(always)] fn key(self) -> i32 { self.stamp() as i32 } }
+impl<const N: usize> Shows for &Str<N> { #[inline(always)] fn show(self, it: Item) { toolbox::set_item_text(it, self) } }
 
 // ---------------------------------------------------------------------------
 // A window and its `ui` function
@@ -73,14 +76,23 @@ pub trait App: Window {
     const EDIT_MENU: i16;
     fn new() -> Self;
     fn menus(&mut self, ui: &mut Menus<Self>);
+    /// Once, when the window is up and before the first event: start what
+    /// the program does from the beginning (with the feature `async`,
+    /// `cx.spawn(..)`). Nothing by default.
+    #[inline(always)]
+    fn start(&mut self, cx: &mut Start<'_>) { let _ = cx; }
 }
+
+/// What `App::start` may do: what `ui` may do besides showing things (`Shell`).
+pub struct Start<'a> { cx: &'a mut Cx }
+impl Shell for Start<'_> { fn cx(&mut self) -> &mut Cx { self.cx } }
 
 /// What a run of `ui` asked for: nothing (0), or some of these.
 const CLOSE: u8 = 1;
 const QUIT: u8 = 2;
 /// The window has just been made and has not had its first run of `ui`.
 const OPENING: u8 = 4;
-pub struct Cx { state: u8, wake: i16 }
+pub struct Cx { state: u8, wake: i16, _main_only: core::marker::PhantomData<*const ()> }
 
 /// The item `$n` of the window `$ui` is for.
 #[macro_export]
@@ -143,6 +155,14 @@ pub trait Shell {
     fn alert(&mut self, words: Words) { toolbox::alert(words) }
     fn confirm(&mut self, words: Words) -> bool { toolbox::confirm(words) }
     fn random(&mut self) -> i16 { toolbox::random() }
+    /// Start an async task (feature `async`): it runs on the event loop's
+    /// passes, and `ui` runs again when it changes a [`Shared`](crate::Shared)
+    /// value `ui` shows, and when it ends. Dropping the
+    /// [`Task`](crate::Task) ends it.
+    #[cfg(feature = "async")]
+    fn spawn<F: core::future::Future + 'static>(&mut self, future: F) -> crate::Task<F::Output> {
+        crate::tasks::spawn(future)
+    }
     /// Show a dialog and stay in it until its `ui` calls `close`.
     fn run_dialog<D: Window>(&mut self, dialog: &mut D) {
         if run_modal(dialog, true) { self.quit() }
@@ -269,9 +289,9 @@ fn title_buttons<T: Titled>(dialog: Dialog, first: i16, max: i16, list: &[T]) {
 
 /// QuickDraw, into one area of a window. Drawing is kept to the area, which
 /// starts out wiped.
-pub struct Port { dialog: Dialog, saved: usize }
+pub struct Port { dialog: Dialog, saved: usize, _main_only: core::marker::PhantomData<*const ()> }
 impl Port {
-    #[doc(hidden)] pub fn begin(dialog: Dialog, item: i16) -> Port { Port { dialog, saved: toolbox::begin_paint(dialog, item) } }
+    #[doc(hidden)] pub fn begin(dialog: Dialog, item: i16) -> Port { toolbox::assert_main("Port::begin"); Port { dialog, saved: toolbox::begin_paint(dialog, item), _main_only: core::marker::PhantomData } }
     #[doc(hidden)] pub fn end(self) { toolbox::end_paint(self.dialog, self.saved) }
     pub fn move_to(&mut self, x: i16, y: i16) { toolbox::move_to(x, y) }
     pub fn line_to(&mut self, x: i16, y: i16) { toolbox::line_to(x, y) }
@@ -290,16 +310,16 @@ impl Port {
 /// A window that is open: what the program holds of it.
 struct Open<V: Window> { dialog: Dialog, shown: V::Shown, handles: V::Handles }
 
-/// Make the window from its resources. Nothing is shown in it yet.
-fn new_record<V: Window>() -> Open<V> {
+/// Make the window from its resources. Nothing is shown in it yet. `None` when the heap has no room for it.
+fn new_record<V: Window>() -> Option<Open<V>> {
     #[cfg(not(any(target_arch = "m68k", target_arch = "powerpc")))]
     toolbox::register_dialog(V::ID, V::HOST_TITLE, V::HOST_ITEMS);
     let record = Open { dialog: toolbox::get_new_dialog(V::ID), shown: V::SHOWN, handles: V::HANDLES };
-    for item in V::OUTLINES { toolbox::install_outline(record.dialog, *item) }
-    record
+    if record.dialog == 0 { return None } for item in V::OUTLINES { toolbox::install_outline(record.dialog, *item) }
+    Some(record)
 }
 fn open<V: Window>(window: &mut V, cx: &mut Cx) -> Open<V> {
-    let mut record = new_record::<V>();
+    let Some(mut record) = new_record::<V>() else { no_room() };
     deliver(window, &mut record, cx, 0, 0, 0);
     if V::FIRST_FIELD != 0 { toolbox::select_item_text(record.dialog, V::FIRST_FIELD) }
     record
@@ -309,7 +329,11 @@ fn open<V: Window>(window: &mut V, cx: &mut Cx) -> Open<V> {
 #[inline]
 fn deliver<V: Window>(window: &mut V, record: &mut Open<V>, cx: &mut Cx, hit: i16, key: u8, what: u8) {
     cx.wake = 0;
+    #[cfg(feature = "async")]
+    crate::tasks::ui_starts();
     window.ui(&mut Ui { dialog: record.dialog, hit, key, what, shown: &mut record.shown, handles: &mut record.handles, cx });
+    #[cfg(feature = "async")]
+    crate::tasks::ui_ends();
 }
 
 /// An event for a window. One that is not for it is handed back.
@@ -322,6 +346,11 @@ fn handle<V: Window>(window: &mut V, record: &mut Open<V>, cx: &mut Cx, event: E
         }
         Event::Key(key) => deliver(window, record, cx, 0, key, 0),
         Event::Tick => deliver(window, record, cx, 0, 0, TICKED),
+        #[cfg(feature = "std")]
+        Event::Pass => deliver(window, record, cx, 0, 0, 0),
+        // The tasks ran (polled in `next_event`): `ui` shows what they changed.
+        #[cfg(feature = "async")]
+        Event::Tasks => deliver(window, record, cx, 0, 0, 0),
         Event::Update => deliver(window, record, cx, 0, 0, UPDATING),
         other => return Some(other),
     }
@@ -368,12 +397,14 @@ fn opened<D: Window>(cx: &mut Cx, dialog: Dialog) -> bool {
 
 /// Show a modal dialog and stay in it until its `ui` closes it. `true` if the
 /// program is to quit. The loop has the one call of `ui` there is, so the
-/// compiler puts the function's code here and nothing is called.
+/// compiler puts the function's code here and nothing is called. No room for it: `no_room_modal`.
 fn run_modal<D: Window>(dialog: &mut D, dispose: bool) -> bool {
-    let mut cx = Cx { state: OPENING, wake: 0 };
-    let mut record = new_record::<D>();
+    let mut cx = Cx { state: OPENING, wake: 0, _main_only: core::marker::PhantomData };
+    let Some(mut record) = new_record::<D>() else { return no_room_modal(dispose) };
     let mut hit = 0;
     loop {
+        // With std, item 0 after the first run is also a pass of the loop made
+        // for the program's threads (see `toolbox::modal_hit`).
         deliver(dialog, &mut record, &mut cx, hit, 0, 0);
         if cx.state != 0 && !opened::<D>(&mut cx, record.dialog) { break }
         hit = modal_hit(dialog, &mut record, &mut cx);
@@ -385,10 +416,13 @@ fn run_modal<D: Window>(dialog: &mut D, dispose: bool) -> bool {
 
 /// Run a program that is one modal dialog and nothing else.
 pub fn run_one_dialog<D: Window>(dialog: &mut D) {
+    toolbox::assert_main("mac_toolbox_gui::run_dialog");
     toolbox::init();
     #[cfg(not(any(target_arch = "m68k", target_arch = "powerpc")))]
     toolbox::load_script();
     run_modal(dialog, false);
+    #[cfg(feature = "async")]
+    crate::tasks::shutdown();
     toolbox::flush_events();
     #[cfg(not(any(target_arch = "m68k", target_arch = "powerpc")))]
     toolbox::finish();
@@ -396,14 +430,16 @@ pub fn run_one_dialog<D: Window>(dialog: &mut D) {
 
 /// Run an application whose one window is itself.
 pub fn run<A: App>() {
+    toolbox::assert_main("mac_toolbox_gui::run_app");
     toolbox::init();
     #[cfg(not(any(target_arch = "m68k", target_arch = "powerpc")))]
     { toolbox::load_script(); toolbox::register_menus(A::HOST_MENUS); }
     toolbox::install_menus(A::APPLE_MENU);
     let mut app = A::new();
-    let mut cx = Cx { state: 0, wake: 0 };
+    let mut cx = Cx { state: 0, wake: 0, _main_only: core::marker::PhantomData };
     let mut menu_shown = A::MENU_SHOWN;
     let mut record = open(&mut app, &mut cx);
+    app.start(&mut Start { cx: &mut cx });
     while cx.state & QUIT == 0 {
         let event = toolbox::next_event(cx.wake);
         match handle(&mut app, &mut record, &mut cx, event) {
@@ -429,7 +465,34 @@ pub fn run<A: App>() {
             None => {}
         }
     }
+    // Quit: every task's future is dropped (timers come off the queue, open
+    // files are closed) and the calls still in flight are waited for, before
+    // the window's state (and the `Task`s in it) goes.
+    #[cfg(feature = "async")]
+    crate::tasks::shutdown();
+    drop(app);
     #[cfg(not(any(target_arch = "m68k", target_arch = "powerpc")))]
     toolbox::finish();
 }
 
+
+// ---------------------------------------------------------------------------
+// No room for a window (at the end: panic locations above stay where they are)
+// ---------------------------------------------------------------------------
+
+/// The program's own window could not be made (the heap has no room for it,
+/// `toolbox::get_new_dialog`): there is nothing to run.
+#[cold]
+#[inline(never)]
+fn no_room() -> ! { panic!("no memory for the window") }
+
+/// A modal dialog could not be made: a beep, and `false` (not quitting; the
+/// program carries on without it). For a program that is only this dialog
+/// (`dispose` false: `run_dialog`) there is nothing to run: [`no_room`].
+#[cold]
+#[inline(never)]
+fn no_room_modal(dispose: bool) -> bool {
+    if !dispose { no_room() }
+    toolbox::beep();
+    false
+}

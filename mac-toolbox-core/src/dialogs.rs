@@ -63,6 +63,21 @@ use mac_toolbox_sys::{Alert, CautionAlert, DisposeDialog, GetNewDialog, ModalDia
 // DialogItems Trait
 // ============================================================================
 
+/// The filter for `ModalDialog` and the alerts: none without std; with std,
+/// the one that keeps the program's threads going while it runs any (see
+/// `main_thread::modal_filter`).
+#[inline(always)]
+fn modal_filter() -> sys::ModalFilterUPP {
+    #[cfg(all(feature = "std", not(target_os = "aux")))]
+    {
+        crate::main_thread::modal_filter(false)
+    }
+    #[cfg(not(all(feature = "std", not(target_os = "aux"))))]
+    {
+        ptr::null_mut()
+    }
+}
+
 /// Trait for typed dialog item enums.
 ///
 /// Implement this trait on an enum to get type-safe, exhaustive matching
@@ -147,37 +162,57 @@ pub trait AlertItems: Sized + Copy {
 /// Shows a generic alert dialog.
 ///
 /// The alert is defined by ALRT and DITL resources with the given ID.
-/// Returns the item number that was clicked (1-based).
+/// Returns the item number that was clicked (1-based), or -1 when the heap
+/// has no room for the alert ([`crate::mem::has_room`]; nothing is shown).
 #[inline]
 pub fn alert(alert_id: ResourceId<AlertMarker>) -> i16 {
-    unsafe { Alert(alert_id.get(), ptr::null_mut()) }
+    crate::main_thread::assert_main("dialogs::alert");
+    if !crate::mem::has_room_for_alert(alert_id.get(), -1) {
+        return -1;
+    }
+    unsafe { Alert(alert_id.get(), modal_filter()) }
 }
 
 /// Shows a note alert (information icon).
 ///
 /// Use for informational messages that don't indicate a problem.
-/// Returns the item number that was clicked (1-based).
+/// Returns the item number that was clicked (1-based), or -1 when the heap
+/// has no room for the alert (nothing is shown).
 #[inline]
 pub fn note_alert(alert_id: ResourceId<AlertMarker>) -> i16 {
-    unsafe { NoteAlert(alert_id.get(), ptr::null_mut()) }
+    crate::main_thread::assert_main("dialogs::note_alert");
+    if !crate::mem::has_room_for_alert(alert_id.get(), 1) {
+        return -1;
+    }
+    unsafe { NoteAlert(alert_id.get(), modal_filter()) }
 }
 
 /// Shows a caution alert (warning icon).
 ///
 /// Use to warn the user about a potentially dangerous action.
-/// Returns the item number that was clicked (1-based).
+/// Returns the item number that was clicked (1-based), or -1 when the heap
+/// has no room for the alert (nothing is shown).
 #[inline]
 pub fn caution_alert(alert_id: ResourceId<AlertMarker>) -> i16 {
-    unsafe { CautionAlert(alert_id.get(), ptr::null_mut()) }
+    crate::main_thread::assert_main("dialogs::caution_alert");
+    if !crate::mem::has_room_for_alert(alert_id.get(), 2) {
+        return -1;
+    }
+    unsafe { CautionAlert(alert_id.get(), modal_filter()) }
 }
 
 /// Shows a stop alert (error icon).
 ///
 /// Use to indicate a serious problem or error condition.
-/// Returns the item number that was clicked (1-based).
+/// Returns the item number that was clicked (1-based), or -1 when the heap
+/// has no room for the alert (nothing is shown).
 #[inline]
 pub fn stop_alert(alert_id: ResourceId<AlertMarker>) -> i16 {
-    unsafe { StopAlert(alert_id.get(), ptr::null_mut()) }
+    crate::main_thread::assert_main("dialogs::stop_alert");
+    if !crate::mem::has_room_for_alert(alert_id.get(), 0) {
+        return -1;
+    }
+    unsafe { StopAlert(alert_id.get(), modal_filter()) }
 }
 
 /// Shows a typed alert with exhaustive matching.
@@ -204,6 +239,7 @@ pub fn stop_alert(alert_id: ResourceId<AlertMarker>) -> i16 {
 /// ```
 #[inline]
 pub fn alert_typed<T: AlertItems>() -> Option<T> {
+    crate::main_thread::assert_main("dialogs::alert_typed");
     let item = alert(ResourceId::new(T::ALERT_ID));
     T::from_item(item)
 }
@@ -216,6 +252,7 @@ pub fn alert_typed<T: AlertItems>() -> Option<T> {
 /// Like [`alert_typed`] but displays the note (information) icon.
 #[inline]
 pub fn note_alert_typed<T: AlertItems>() -> Option<T> {
+    crate::main_thread::assert_main("dialogs::note_alert_typed");
     let item = note_alert(ResourceId::new(T::ALERT_ID));
     T::from_item(item)
 }
@@ -228,6 +265,7 @@ pub fn note_alert_typed<T: AlertItems>() -> Option<T> {
 /// Like [`alert_typed`] but displays the caution (warning) icon.
 #[inline]
 pub fn caution_alert_typed<T: AlertItems>() -> Option<T> {
+    crate::main_thread::assert_main("dialogs::caution_alert_typed");
     let item = caution_alert(ResourceId::new(T::ALERT_ID));
     T::from_item(item)
 }
@@ -240,6 +278,7 @@ pub fn caution_alert_typed<T: AlertItems>() -> Option<T> {
 /// Like [`alert_typed`] but displays the stop (error) icon.
 #[inline]
 pub fn stop_alert_typed<T: AlertItems>() -> Option<T> {
+    crate::main_thread::assert_main("dialogs::stop_alert_typed");
     let item = stop_alert(ResourceId::new(T::ALERT_ID));
     T::from_item(item)
 }
@@ -258,6 +297,10 @@ pub fn stop_alert_typed<T: AlertItems>() -> Option<T> {
 /// use [`modal_dialog_typed`] or [`EventContext::modal_dialog`].
 #[inline]
 pub fn modal_dialog(dialog_id: ResourceId<DialogMarker>) -> i16 {
+    crate::main_thread::assert_main("dialogs::modal_dialog");
+    if !crate::mem::has_room_for_dialog(dialog_id.get()) {
+        return 0;
+    }
     unsafe {
         let dialog = GetNewDialog(dialog_id.get(), ptr::null_mut(), -1isize as *mut _);
         if dialog.is_null() {
@@ -265,7 +308,10 @@ pub fn modal_dialog(dialog_id: ResourceId<DialogMarker>) -> i16 {
         }
 
         let mut item_hit: i16 = 0;
-        ModalDialog(ptr::null_mut(), &mut item_hit);
+        // With std: the console window's text has been seen.
+        #[cfg(all(feature = "std", not(target_os = "aux")))]
+        crate::console::mark_seen();
+        ModalDialog(modal_filter(), &mut item_hit);
 
         DisposeDialog(dialog);
         item_hit
@@ -302,6 +348,7 @@ pub fn modal_dialog(dialog_id: ResourceId<DialogMarker>) -> i16 {
 /// ```
 #[inline]
 pub fn modal_dialog_typed<T: DialogItems>() -> Option<T> {
+    crate::main_thread::assert_main("dialogs::modal_dialog_typed");
     let item = modal_dialog(ResourceId::new(T::DIALOG_ID));
     if item == 0 {
         None
@@ -325,6 +372,10 @@ impl DialogBox {
     /// Makes the dialog, in front of all windows. `None` if a resource is
     /// missing or there is no memory for it.
     pub fn from_resource(dialog_id: ResourceId<DialogMarker>) -> Option<Self> {
+        crate::main_thread::assert_main("dialogs::DialogBox::from_resource");
+        if !crate::mem::has_room_for_dialog(dialog_id.get()) {
+            return None;
+        }
         let dialog = unsafe { GetNewDialog(dialog_id.get(), ptr::null_mut(), -1isize as *mut _) };
         if dialog.is_null() {
             None
@@ -337,7 +388,10 @@ impl DialogBox {
     /// number (from 1). The dialog must be visible and in front.
     pub fn wait_for_item(&self) -> i16 {
         let mut item_hit: i16 = 0;
-        unsafe { ModalDialog(ptr::null_mut(), &mut item_hit) };
+        // With std: the console window's text has been seen.
+        #[cfg(all(feature = "std", not(target_os = "aux")))]
+        crate::console::mark_seen();
+        unsafe { ModalDialog(modal_filter(), &mut item_hit) };
         item_hit
     }
 
@@ -351,5 +405,76 @@ impl DialogBox {
 impl Drop for DialogBox {
     fn drop(&mut self) {
         unsafe { DisposeDialog(self.0) };
+    }
+}
+
+/// Sets the texts that an alert's or a dialog's static text shows in place
+/// of `^0`, `^1`, `^2` and `^3` (`ParamText`), for the next alert or
+/// dialog: `texts[0]` is `^0`, and so on; a missing one is empty, and a
+/// fifth or later is left out. Text from Rust becomes a Pascal string first,
+/// on the main thread (`Pstr255::try_from(text)` or `from_str_lossy`).
+///
+/// ```rust,ignore
+/// let name = Pstr255::from_str_lossy(&file_name);
+/// dialogs::param_text(&[&name]);
+/// dialogs::note_alert(SAVED_ALERT);
+/// ```
+#[inline]
+pub fn param_text(texts: &[&crate::strings::pstr]) {
+    crate::main_thread::assert_main("dialogs::param_text");
+    let empty = crate::strings::EMPTY;
+    let text = |i: usize| texts.get(i).copied().unwrap_or(empty).as_ptr();
+    unsafe { sys::ParamText(text(0), text(1), text(2), text(3)) };
+}
+
+// ============================================================================
+// A dialog's items (at the end).
+// ============================================================================
+
+mod item_impls {
+    use super::*;
+
+    impl DialogBox {
+        /// The text of an edit-text or static-text item (`GetDItem`,
+        /// `GetIText`).
+        #[inline]
+        pub fn item_text(&self, item: i16) -> crate::strings::Pstr255 {
+            let mut text = crate::strings::Pstr255::new();
+            let (mut kind, mut handle, mut bounds) = (0i16, ptr::null_mut(), sys::Rect::default());
+            unsafe {
+                sys::GetDialogItem(self.0, item, &mut kind, &mut handle, &mut bounds);
+                if !handle.is_null() {
+                    sys::GetDialogItemText(handle, text.as_mut_ptr());
+                }
+            }
+            text
+        }
+
+        /// Sets the text of an edit-text or static-text item (`SetIText`).
+        #[inline]
+        pub fn set_item_text(&self, item: i16, text: &crate::strings::pstr) {
+            let (mut kind, mut handle, mut bounds) = (0i16, ptr::null_mut(), sys::Rect::default());
+            unsafe {
+                sys::GetDialogItem(self.0, item, &mut kind, &mut handle, &mut bounds);
+                if !handle.is_null() {
+                    sys::SetDialogItemText(handle, text.as_ptr());
+                }
+            }
+        }
+
+        /// The kind of an item (`GetDItem`: 4 a button, 5 a check box, 8
+        /// static text, 16 edit text, plus 128 when disabled).
+        #[inline]
+        pub fn item_kind(&self, item: i16) -> i16 {
+            let (mut kind, mut handle, mut bounds) = (0i16, ptr::null_mut(), sys::Rect::default());
+            unsafe { sys::GetDialogItem(self.0, item, &mut kind, &mut handle, &mut bounds) };
+            kind
+        }
+
+        /// Draws the dialog's items (`DrawDialog`).
+        #[inline]
+        pub fn draw(&self) {
+            unsafe { sys::DrawDialog(self.0) };
+        }
     }
 }

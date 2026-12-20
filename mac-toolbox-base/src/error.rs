@@ -92,6 +92,7 @@ pub type MemResult<T> = Result<T, MemoryError>;
 /// Note that successful calls typically clear this value to 0.
 #[inline]
 pub fn last_mem_error() -> MemoryError {
+    crate::main_thread::assert_main("error::last_mem_error");
     let err = unsafe { mac_toolbox_sys::MemError() };
     MemoryError::from_os_err(err)
 }
@@ -144,3 +145,10 @@ impl fmt::Display for OsError {
 
 /// The result of a call that can fail with an [`OsError`].
 pub type OsResult<T> = Result<T, OsError>;
+
+// With std, the framework's errors are `std::error::Error`s (`?` into a
+// `Box<dyn Error>`, for example).
+#[cfg(feature = "std")]
+impl std::error::Error for MemoryError {}
+#[cfg(feature = "std")]
+impl std::error::Error for OsError {}

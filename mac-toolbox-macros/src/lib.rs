@@ -8,6 +8,12 @@ use proc_macro::TokenStream;
 use quote::{format_ident, quote};
 use syn::{parse_macro_input, ItemFn, ItemStruct, LitStr, Meta, ReturnType, Type};
 
+// Where the output finds the framework when the program depends on the
+// `mac-toolbox` facade alone (shared with the other two macro crates).
+#[allow(dead_code)]
+#[path = "../../mac-toolbox-rsrc-macros/src/root.rs"]
+mod root;
+
 
 // ============================================================================
 // Panic Alert Resources
@@ -23,13 +29,14 @@ const ALERT_POSITION_MAIN_SCREEN: u16 = 0x300A;
 /// Generate ALRT binary data for the panic handler.
 fn generate_panic_alrt_binary() -> Vec<u8> {
     let mut data = Vec::with_capacity(14);
-    // Alert dimensions: 360px wide, 130px tall
-    // Position at 0,0 - we'll use auto-positioning via extended ALRT format.
-    // The extended format adds 2 bytes for positioning code after the standard 12 bytes.
-    data.extend_from_slice(&0i16.to_be_bytes()); // top
-    data.extend_from_slice(&0i16.to_be_bytes()); // left
-    data.extend_from_slice(&130i16.to_be_bytes()); // bottom (height)
-    data.extend_from_slice(&360i16.to_be_bytes()); // right (width)
+    // Alert dimensions: 360px wide, 130px tall, placed on a 512 x 342
+    // screen: centred, a third of the way down, below the menu bar. Before
+    // System 7 that rectangle is where the alert is drawn (the position word
+    // after it is System 7's, which then centres it on the main screen).
+    data.extend_from_slice(&60i16.to_be_bytes()); // top
+    data.extend_from_slice(&76i16.to_be_bytes()); // left
+    data.extend_from_slice(&190i16.to_be_bytes()); // bottom
+    data.extend_from_slice(&436i16.to_be_bytes()); // right
     data.extend_from_slice(&PANIC_ALERT_ID.to_be_bytes()); // DITL ID
     data.extend_from_slice(&0x5555u16.to_be_bytes()); // Stages: beep + bold button 1
     // Extended ALRT: positioning code (System 7+)
@@ -152,11 +159,17 @@ fn is_result_type(ret: &ReturnType) -> bool {
 ///
 /// - `#[mac_main]` - Default, no global allocator (use handle-based types)
 /// - `#[mac_main(with_alloc)]` - Enables global allocator for `alloc` crate types (`Vec`, `Box`, `String`)
-/// - `#[mac_main(std)]` - For a program that uses Rust's standard library (no `#![no_std]`,
-///   no `#![no_main]`; the framework crates with their feature `std`): an ordinary `fn main`
-///   that std's start-up calls, with no panic handler and no allocator (std has both). With
-///   the feature `panic_alert` it installs a panic hook that shows the alert. Returning from
-///   `main` ends the program through `exit_to_shell`, as without std.
+/// - `#[mac_main(stack = 20 * 1024)]` - 68k: the main stack's size in bytes, set before `main`
+///   (`SetApplLimit`, `mac_toolbox_core::mem::set_stack_size`). Without it the stack is
+///   `mem::default_stack_size()`: 12 KB on a Macintosh with 128 KB, else 16 KB, or what the
+///   System gives when that is more (24 KB with Color QuickDraw). Combines with `with_alloc`.
+/// - `#[mac_main(std)]` - **No longer needed.** A program that uses Rust's standard library
+///   (no `#![no_std]`, no `#![no_main]`; the framework crates with their feature `std`) writes
+///   an ordinary `fn main`, which std's start-up calls; the framework does the rest by itself
+///   (the panic alert's hook is installed before `main`, A/UX's environment is entered when the
+///   Toolbox is started, and the `at_exit` hooks run when `main` returns or the program calls
+///   `std::process::exit`). The attribute is still accepted, and gives the function back as it
+///   is: `#[mac_main(std)] fn main() { .. }` is `fn main() { .. }`.
 ///
 /// # Example (default - handle-based types)
 ///
@@ -234,6 +247,15 @@ fn is_result_type(ret: &ReturnType) -> bool {
 /// ```
 #[proc_macro_attribute]
 pub fn mac_main(attr: TokenStream, input: TokenStream) -> TokenStream {
+    mac_main_impl(attr, input, None)
+}
+
+/// `#[mac_main]`. `facade` is the root of the `mac-toolbox` facade's hidden
+/// module when the program depends on the facade: the panic handler and the
+/// std prologue are then the facade's (chosen by the facade's feature
+/// `panic_alert`, not by one of the program's own), and the caller rewrites
+/// the paths. Without it the output is that of `#[mac_main]` as it always was.
+fn mac_main_impl(attr: TokenStream, input: TokenStream, facade: Option<&proc_macro2::TokenStream>) -> TokenStream {
     let item_fn = parse_macro_input!(input as ItemFn);
     let fn_name = &item_fn.sig.ident;
     let block = &item_fn.block;
@@ -242,7 +264,8 @@ pub fn mac_main(attr: TokenStream, input: TokenStream) -> TokenStream {
     // Check if main returns Result
     let returns_result = is_result_type(ret_type);
 
-    // The attribute: `with_alloc`, `std`, or nothing.
+    // The attribute: `with_alloc`, `std`, `stack = BYTES`, or nothing.
+    let mut stack: Option<syn::Expr> = None;
     let (with_alloc, with_std) = if attr.is_empty() {
         (false, false)
     } else {
@@ -254,14 +277,20 @@ pub fn mac_main(attr: TokenStream, input: TokenStream) -> TokenStream {
             match meta {
                 Meta::Path(path) if path.is_ident("with_alloc") => flags.0 = true,
                 Meta::Path(path) if path.is_ident("std") => flags.1 = true,
+                Meta::NameValue(nv) if nv.path.is_ident("stack") => stack = Some(nv.value.clone()),
                 _ => {
-                    return syn::Error::new_spanned(meta, "expected `with_alloc` or `std`")
+                    return syn::Error::new_spanned(meta, "expected `with_alloc`, `std` or `stack = BYTES`")
                         .to_compile_error()
                         .into()
                 }
             }
         }
         flags
+    };
+    // 0: the framework's default for the machine (`mem::default_stack_size`).
+    let stack = match stack {
+        Some(e) => quote! { (#e) as usize },
+        None => quote! { 0usize },
     };
     if with_alloc && with_std {
         return syn::Error::new_spanned(
@@ -274,6 +303,14 @@ pub fn mac_main(attr: TokenStream, input: TokenStream) -> TokenStream {
 
     let allocator_code = if with_alloc {
         quote! {
+            // With std (mac-toolbox-base's feature, which every crate of the
+            // program shares) std's allocator is the global allocator.
+            ::mac_toolbox_core::__with_std! {
+                compile_error!(
+                    "`#[mac_main(with_alloc)]` is for programs without std: with the feature `std` the global allocator is std's (the C library's malloc), on every thread. Leave out `with_alloc`; a std program's `main` is a plain `fn main` without `#[mac_main]`"
+                );
+            }
+
             // ====================================================================
             // Allocator support (for `alloc` crate - Vec, Box, String, etc.)
             // Uses Mac OS Memory Manager via NewPtr/DisposePtr
@@ -436,7 +473,9 @@ pub fn mac_main(attr: TokenStream, input: TokenStream) -> TokenStream {
     // Generate panic handler - feature check happens in the GENERATED code,
     // not at proc-macro compile time. This allows the user's crate features
     // to control the behavior.
-    let panic_handler = quote! {
+    let panic_handler = if let Some(root) = facade {
+        quote! { #root::panic_handler! {} }
+    } else { quote! {
         // Panic handler: The cfg check happens at the user crate's compile time
         #[cfg(feature = "panic_alert")]
         #[panic_handler]
@@ -467,26 +506,18 @@ pub fn mac_main(attr: TokenStream, input: TokenStream) -> TokenStream {
         fn _panic(_: &::core::panic::PanicInfo) -> ! {
             ::mac_toolbox_core::processes::exit_to_shell()
         }
-    };
+    } };
 
-    // With std, the entry point is std's: the C library's start-up calls the
-    // `main` that rustc makes, which runs this ordinary `fn main` after std's
-    // own start-up. std has the panic handler and the global allocator; with
-    // the feature `panic_alert` a panic hook shows the alert instead of
-    // std's message.
+    // With std the attribute is no longer needed, and gives the function
+    // back as it is: the entry point is std's (the C library's start-up calls
+    // the `main` that rustc makes, which runs this ordinary `fn main`), std
+    // has the panic handler and the global allocator, and the framework does
+    // what this used to write (mac-toolbox-base: `panic_alert` installs the
+    // alert's hook before `main`, `init::init_graf` enters A/UX's
+    // environment, `processes::at_exit` hooks run at the C library's `exit`;
+    // the alert's resources are defined there too).
     if with_std {
-        let output = quote! {
-            fn main() {
-                #[cfg(feature = "panic_alert")]
-                ::mac_toolbox_core::panic::install_alert_hook();
-                ::mac_toolbox_core::processes::enter();
-                #main_call
-                ::mac_toolbox_core::processes::exit_to_shell()
-            }
-
-            #panic_resources
-        };
-        return TokenStream::from(output);
+        return TokenStream::from(quote! { #item_fn });
     }
 
     // The program's entry point is `main`, as in C:
@@ -495,10 +526,29 @@ pub fn mac_main(attr: TokenStream, input: TokenStream) -> TokenStream {
     //   after relocating the program.
     // - A/UX: its start-up code (maccrt0.o) calls it after `InitMac`, with
     //   argc, argv and envp, which are not looked at here.
+    // With std (mac-toolbox-base's feature, which every crate of the program
+    // shares) the attribute without `std` is a mistake: say so, before the
+    // errors that follow from it (`exit_to_shell` is private, a second panic
+    // handler). `with_alloc` has its own message above.
+    let std_check = if with_alloc {
+        quote! {}
+    } else {
+        quote! {
+            ::mac_toolbox_core::__with_std! {
+                compile_error!(
+                    "`#[mac_main]` is for programs without std: with the feature `std` a program's `main` is a plain `fn main` without `#[mac_main]` (std has the entry point, the panic handler and the allocator)"
+                );
+            }
+        }
+    };
+
     let output = quote! {
+        #std_check
+
         #[no_mangle]
         pub extern "C" fn main() -> ! {
             ::mac_toolbox_core::processes::enter();
+            ::mac_toolbox_core::__at_start(#stack);
             #main_call
             ::mac_toolbox_core::processes::exit_to_shell()
         }
@@ -531,168 +581,17 @@ pub fn mac_main_alloc(_attr: TokenStream, input: TokenStream) -> TokenStream {
 // p! macro - Compile-time Pascal string literals
 // ============================================================================
 
-/// Unicode to MacRoman lookup table for the proc macro.
-///
-/// Contains (Unicode code point, MacRoman byte) pairs, sorted by code point.
-const UNICODE_TO_MACROMAN: &[(char, u8)] = &[
-    // Non-breaking space
-    ('\u{00A0}', 0xCA),
-    // Latin characters with diacritics
-    ('¡', 0xC1),
-    ('¢', 0xA2),
-    ('£', 0xA3),
-    ('¥', 0xB4),
-    ('§', 0xA4),
-    ('¨', 0xAC),
-    ('©', 0xA9),
-    ('ª', 0xBB),
-    ('«', 0xC7),
-    ('¬', 0xC2),
-    ('®', 0xA8),
-    ('¯', 0xF8),
-    ('°', 0xA1),
-    ('±', 0xB1),
-    ('´', 0xAB),
-    ('µ', 0xB5),
-    ('¶', 0xA6),
-    ('·', 0xE1),
-    ('¸', 0xFC),
-    ('º', 0xBC),
-    ('»', 0xC8),
-    ('¿', 0xC0),
-    ('À', 0xCB),
-    ('Á', 0xE7),
-    ('Â', 0xE5),
-    ('Ã', 0xCC),
-    ('Ä', 0x80),
-    ('Å', 0x81),
-    ('Æ', 0xAE),
-    ('Ç', 0x82),
-    ('È', 0xE9),
-    ('É', 0x83),
-    ('Ê', 0xE6),
-    ('Ë', 0xE8),
-    ('Ì', 0xED),
-    ('Í', 0xEA),
-    ('Î', 0xEB),
-    ('Ï', 0xEC),
-    ('Ñ', 0x84),
-    ('Ò', 0xF1),
-    ('Ó', 0xEE),
-    ('Ô', 0xEF),
-    ('Õ', 0xCD),
-    ('Ö', 0x85),
-    ('Ø', 0xAF),
-    ('Ù', 0xF4),
-    ('Ú', 0xF2),
-    ('Û', 0xF3),
-    ('Ü', 0x86),
-    ('ß', 0xA7),
-    ('à', 0x88),
-    ('á', 0x87),
-    ('â', 0x89),
-    ('ã', 0x8B),
-    ('ä', 0x8A),
-    ('å', 0x8C),
-    ('æ', 0xBE),
-    ('ç', 0x8D),
-    ('è', 0x8F),
-    ('é', 0x8E),
-    ('ê', 0x90),
-    ('ë', 0x91),
-    ('ì', 0x93),
-    ('í', 0x92),
-    ('î', 0x94),
-    ('ï', 0x95),
-    ('ñ', 0x96),
-    ('ò', 0x98),
-    ('ó', 0x97),
-    ('ô', 0x99),
-    ('õ', 0x9B),
-    ('ö', 0x9A),
-    ('÷', 0xD6),
-    ('ø', 0xBF),
-    ('ù', 0x9D),
-    ('ú', 0x9C),
-    ('û', 0x9E),
-    ('ü', 0x9F),
-    ('ÿ', 0xD8),
-    ('Ÿ', 0xD9),
-    // Latin Extended-A
-    ('Œ', 0xCE),
-    ('œ', 0xCF),
-    // Latin Extended-B
-    ('ƒ', 0xC4),
-    // Spacing Modifier Letters
-    ('ˆ', 0xF6),
-    ('˘', 0xF9),
-    ('˙', 0xFA),
-    ('˚', 0xFB),
-    ('˛', 0xFE),
-    ('˜', 0xF7),
-    ('˝', 0xFD),
-    // Greek
-    ('π', 0xB9),
-    ('Ω', 0xBD),
-    // General Punctuation
-    ('–', 0xD0),
-    ('—', 0xD1),
-    ('\u{2018}', 0xD4),
-    ('\u{2019}', 0xD5),
-    ('‚', 0xE2),
-    ('"', 0xD2),
-    ('"', 0xD3),
-    ('„', 0xE3),
-    ('†', 0xA0),
-    ('‡', 0xE0),
-    ('•', 0xA5),
-    ('…', 0xC9),
-    ('‰', 0xE4),
-    ('‹', 0xDC),
-    ('›', 0xDD),
-    // Currency
-    ('€', 0xDB),
-    // Letterlike Symbols
-    ('™', 0xAA),
-    // Mathematical Operators
-    ('∂', 0xB6),
-    ('∆', 0xC6),
-    ('∏', 0xB8),
-    ('∑', 0xB7),
-    ('√', 0xC3),
-    ('∞', 0xB0),
-    ('∫', 0xBA),
-    ('≈', 0xC5),
-    ('≠', 0xAD),
-    ('≤', 0xB2),
-    ('≥', 0xB3),
-    // Geometric Shapes
-    ('◊', 0xD7),
-    // Ligatures
-    ('\u{FB01}', 0xDE),
-    ('\u{FB02}', 0xDF),
-    // Apple logo (Private Use Area)
-    ('\u{F8FF}', 0xF0),
-    // Dotless i
-    ('ı', 0xF5),
-    // Caron
-    ('ˇ', 0xFF),
-    // Fraction slash
-    ('⁄', 0xDA),
-];
+/// The Mac OS Roman table: mac-toolbox-base's own `encoding.rs`, compiled
+/// here too, so that `p!` and `m!` encode as the run-time conversions do
+/// (`Pstr255::try_from`, `to_macroman`). One table for every crate; a test
+/// below checks all 128 characters above ASCII both ways.
+#[path = "../../mac-toolbox-base/src/encoding.rs"]
+#[allow(dead_code)]
+mod encoding;
 
 /// Convert a Unicode character to MacRoman byte (compile-time).
 fn char_to_macroman(c: char) -> Option<u8> {
-    let code = c as u32;
-    // Fast path: ASCII
-    if code < 0x80 {
-        return Some(code as u8);
-    }
-    // Binary search the lookup table
-    match UNICODE_TO_MACROMAN.binary_search_by_key(&c, |&(ch, _)| ch) {
-        Ok(idx) => Some(UNICODE_TO_MACROMAN[idx].1),
-        Err(_) => None,
-    }
+    encoding::char_to_macroman(c)
 }
 
 /// Creates a Pascal string literal at compile time.
@@ -1029,4 +928,78 @@ pub fn manager(attr: TokenStream, input: TokenStream) -> TokenStream {
     };
 
     output.into()
+}
+
+// ============================================================================
+// Entry points for the `mac-toolbox` facade
+// ============================================================================
+//
+// The macros above again, for a program that depends on the `mac-toolbox`
+// facade alone: the same output with its paths rewritten to the facade's
+// hidden module (see `root.rs` in mac-toolbox-rsrc-macros). The facade
+// re-exports them under the ordinary names; they are not for use by name.
+
+/// `#[mac_main]` of the facade: `#[mac_main(crate = path, with_alloc | std)]`.
+/// The panic alert follows the facade's feature `panic_alert`.
+#[doc(hidden)]
+#[proc_macro_attribute]
+pub fn __facade_mac_main(attr: TokenStream, input: TokenStream) -> TokenStream {
+    root::facade_attribute(attr.into(), input.into(), |root, attr, item| {
+        mac_main_impl(attr.into(), item.into(), Some(root)).into()
+    })
+    .into()
+}
+
+/// `#[manager]` of the facade (feature `app`).
+#[doc(hidden)]
+#[proc_macro_attribute]
+pub fn __facade_manager(attr: TokenStream, input: TokenStream) -> TokenStream {
+    root::facade_attribute(attr.into(), input.into(), |_, attr, item| manager(attr.into(), item.into()).into()).into()
+}
+
+/// `p!` of the facade, which writes `__facade_p!(($crate::__private) "text")`.
+#[doc(hidden)]
+#[proc_macro]
+pub fn __facade_p(input: TokenStream) -> TokenStream {
+    match root::split_root_group(input.into()) {
+        Ok((root, rest)) => root::rebase(p(rest.into()).into(), &root).into(),
+        Err(e) => e.to_compile_error().into(),
+    }
+}
+
+/// `m!` of the facade, as `__facade_p`.
+#[doc(hidden)]
+#[proc_macro]
+pub fn __facade_m(input: TokenStream) -> TokenStream {
+    match root::split_root_group(input.into()) {
+        Ok((root, rest)) => root::rebase(m(rest.into()).into(), &root).into(),
+        Err(e) => e.to_compile_error().into(),
+    }
+}
+
+#[cfg(test)]
+mod macroman_tests {
+    use super::{char_to_macroman, encoding};
+
+    /// Every byte from 0x80 up: base's character for it comes back as the same
+    /// byte through the macros' conversion, and the macros' byte for each of
+    /// base's characters reads back as that character.
+    #[test]
+    fn the_macros_table_is_base_table() {
+        for byte in 0x80..=0xFFu8 {
+            let ch = encoding::MACROMAN_TO_UNICODE[byte as usize];
+            assert_eq!(char_to_macroman(ch), Some(byte), "{ch:?}");
+        }
+        for &(ch, byte) in encoding::UNICODE_TO_MACROMAN {
+            assert_eq!(encoding::macroman_to_char(byte), ch);
+            assert_eq!(char_to_macroman(ch), Some(byte));
+        }
+        // The curly quotes and the euro sign, which the macros' own table had
+        // as straight quotes (unreachable) or not at all.
+        assert_eq!(char_to_macroman('\u{201C}'), Some(0xD2));
+        assert_eq!(char_to_macroman('\u{201D}'), Some(0xD3));
+        assert_eq!(char_to_macroman('\u{20AC}'), Some(0xDB));
+        assert_eq!(char_to_macroman('"'), Some(b'"'));
+        assert_eq!(char_to_macroman('\u{2713}'), None);
+    }
 }

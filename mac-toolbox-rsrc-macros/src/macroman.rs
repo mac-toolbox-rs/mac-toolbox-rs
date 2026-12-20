@@ -1,85 +1,16 @@
 //! Text for resources: the Mac's own character set, MacRoman.
 
+/// The Mac OS Roman table: mac-toolbox-base's own `encoding.rs`, compiled
+/// here too (and, through this file, in mac-toolbox-gui-macros), so that a
+/// resource's text is encoded as the run-time conversions encode it. One
+/// table for every crate; the test below checks it.
+#[path = "../../mac-toolbox-base/src/encoding.rs"]
+#[allow(dead_code)]
+mod table;
+
 /// Convert a Unicode character to MacRoman encoding.
 pub fn char_to_macroman(c: char) -> Option<u8> {
-    let code = c as u32;
-    if code < 0x80 {
-        return Some(code as u8);
-    }
-
-    const UNICODE_TO_MACROMAN: &[(char, u8)] = &[
-        ('\u{00A0}', 0xCA),
-        ('¡', 0xC1),
-        ('¢', 0xA2),
-        ('£', 0xA3),
-        ('¥', 0xB4),
-        ('§', 0xA4),
-        ('¨', 0xAC),
-        ('©', 0xA9),
-        ('ª', 0xBB),
-        ('«', 0xC7),
-        ('¬', 0xC2),
-        ('®', 0xA8),
-        ('°', 0xA1),
-        ('±', 0xB1),
-        ('µ', 0xB5),
-        ('¶', 0xA6),
-        ('»', 0xC8),
-        ('¿', 0xC0),
-        ('Ä', 0x80),
-        ('Å', 0x81),
-        ('Æ', 0xAE),
-        ('Ç', 0x82),
-        ('É', 0x83),
-        ('Ñ', 0x84),
-        ('Ö', 0x85),
-        ('Ü', 0x86),
-        ('ß', 0xA7),
-        ('à', 0x88),
-        ('á', 0x87),
-        ('â', 0x89),
-        ('ã', 0x8B),
-        ('ä', 0x8A),
-        ('å', 0x8C),
-        ('æ', 0xBE),
-        ('ç', 0x8D),
-        ('è', 0x8F),
-        ('é', 0x8E),
-        ('ê', 0x90),
-        ('ë', 0x91),
-        ('ì', 0x93),
-        ('í', 0x92),
-        ('î', 0x94),
-        ('ï', 0x95),
-        ('ñ', 0x96),
-        ('ò', 0x98),
-        ('ó', 0x97),
-        ('ô', 0x99),
-        ('õ', 0x9B),
-        ('ö', 0x9A),
-        ('ù', 0x9D),
-        ('ú', 0x9C),
-        ('û', 0x9E),
-        ('ü', 0x9F),
-        ('†', 0xA0),
-        ('•', 0xA5),
-        ('™', 0xAA),
-        ('…', 0xC9),
-        ('–', 0xD0),
-        ('—', 0xD1),
-        ('"', 0xD2),
-        ('"', 0xD3),
-        ('\u{2018}', 0xD4),
-        ('\u{2019}', 0xD5),
-        ('\u{F8FF}', 0xF0), // Apple logo
-    ];
-
-    for &(ch, byte) in UNICODE_TO_MACROMAN {
-        if ch == c {
-            return Some(byte);
-        }
-    }
-    None
+    table::char_to_macroman(c)
 }
 
 /// A string as MacRoman bytes. A character MacRoman does not have is an
@@ -94,3 +25,22 @@ pub fn encode(s: &str) -> Result<Vec<u8>, String> {
         .collect()
 }
 
+#[cfg(test)]
+mod tests {
+    use super::{char_to_macroman, encode, table};
+
+    /// All 128 characters above ASCII, both ways, against base's table.
+    #[test]
+    fn the_resource_table_is_base_table() {
+        for byte in 0x80..=0xFFu8 {
+            let ch = table::MACROMAN_TO_UNICODE[byte as usize];
+            assert_eq!(char_to_macroman(ch), Some(byte), "{ch:?}");
+        }
+        for &(ch, byte) in table::UNICODE_TO_MACROMAN {
+            assert_eq!(table::macroman_to_char(byte), ch);
+            assert_eq!(char_to_macroman(ch), Some(byte));
+        }
+        assert_eq!(encode("\u{201C}12 \u{20AC}\u{201D}"), Ok(vec![0xD2, b'1', b'2', b' ', 0xDB, 0xD3]));
+        assert!(encode("\u{2713}").is_err());
+    }
+}

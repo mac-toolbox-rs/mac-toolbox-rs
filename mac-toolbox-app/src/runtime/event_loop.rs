@@ -6,7 +6,7 @@
 use super::{Application, Command, Event, RawMenuSelection};
 use crate::manager::{AppContext, AppContextBase, ManagerSet};
 use mac_toolbox_core::events::{event_mask, wait_next_event, EventRecord, WindowPart};
-use mac_toolbox_core::processes::exit_to_shell;
+use mac_toolbox_core::processes::__exit_to_shell as exit_to_shell;
 use mac_toolbox_core::sys;
 
 /// Run the application event loop.
@@ -18,7 +18,7 @@ use mac_toolbox_core::sys;
 /// 2. Runs the event loop, dispatching events to [`Application::update`]
 /// 3. Handles menu bar clicks automatically (if MenuManager is installed)
 /// 4. Calls [`Application::exit`] for application cleanup on quit
-/// 5. Shuts down OpenTransport cleanly (if networking is installed)
+/// 5. Shuts down OpenTransport cleanly (if networking is installed; without std)
 /// 6. Calls `exit_to_shell()` when the application quits
 ///
 /// # Arguments
@@ -34,7 +34,19 @@ pub fn run_app<M: ManagerSet, A: Application<M>>(mut app: A, mut ctx: AppContext
         // and WaitNextEvent does not let them.
         #[cfg(feature = "std")]
         mac_toolbox_core::events::yield_to_threads();
-        wait_next_event(event_mask::EVERY_EVENT, &mut raw_event, 1);
+        // One tick, so `idle` runs about 60 times a second; none after a
+        // worker's `main_thread::wake`, so `idle` reads what it sent at once.
+        #[cfg(feature = "std")]
+        let sleep = mac_toolbox_core::main_thread::loop_sleep_ticks(1);
+        #[cfg(not(feature = "std"))]
+        let sleep = 1;
+        // With tasks: a pass (completions wake their tasks, woken tasks are
+        // polled), then no sleep if it polled one, else none past the next timer.
+        #[cfg(feature = "async")]
+        let sleep = if mac_toolbox_async::runtime::poll() { 0 } else { mac_toolbox_async::runtime::sleep_ticks(sleep) };
+        wait_next_event(event_mask::EVERY_EVENT, &mut raw_event, sleep);
+        #[cfg(feature = "std")]
+        mac_toolbox_core::main_thread::take_wake();
 
         // Convert raw event to our extended Event enum
         let event = parse_event(&raw_event, has_menus, &mut ctx.base);
@@ -67,6 +79,10 @@ pub fn run_app<M: ManagerSet, A: Application<M>>(mut app: A, mut ctx: AppContext
 
     // Give the application a chance to clean up (close connections, save state, etc.)
     app.exit(&mut ctx);
+
+    // The tasks: dropped, their timers taken out, their calls in flight waited for.
+    #[cfg(feature = "async")]
+    mac_toolbox_async::runtime::shutdown();
 
     // Shut down the managers that need it (Open Transport, if the application uses it)
     M::shutdown_all();

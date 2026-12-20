@@ -50,6 +50,7 @@ impl TcpStream {
     /// - `OTError::HostUnreachable` - The remote host is unreachable
     /// - `OTError::TimedOut` - The connection attempt timed out
     pub fn connect(addr: SocketAddrV4) -> OTResult<Self> {
+        crate::main_thread::assert_main("net::TcpStream::connect");
         let endpoint = Endpoint::open_tcp()?;
 
         // Bind to any local address
@@ -316,6 +317,7 @@ impl TcpListener {
 
     /// Bind with a specific backlog (queue length).
     pub fn bind_with_backlog(addr: SocketAddrV4, qlen: u32) -> OTResult<Self> {
+        crate::main_thread::assert_main("net::TcpListener::bind");
         let endpoint = Endpoint::open_tcp()?;
 
         // Bind to the specified address with listen queue

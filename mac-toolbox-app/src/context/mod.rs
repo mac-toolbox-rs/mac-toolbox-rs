@@ -12,7 +12,8 @@
 //! - [`Menus`] - Menu bar setup (requires [`MenuManager`])
 //! - [`Dialogs`] - Modal dialogs and alerts (requires [`DialogManager`])
 //! - [`Text`] - TextEdit field creation (requires [`TextEdit`])
-//! - [`Network`] - TCP, UDP, DNS networking (requires [`OpenTransport`])
+//! - `Network` - TCP, UDP, DNS networking (requires `OpenTransport`; without std only:
+//!   a program with the feature `std` uses `std::net`)
 //!
 //! # Example
 //!
@@ -38,12 +39,13 @@
 //! [`MenuManager`]: crate::manager::MenuManager
 //! [`DialogManager`]: crate::manager::DialogManager
 //! [`TextEdit`]: crate::manager::TextEdit
-//! [`OpenTransport`]: crate::manager::OpenTransport
 
 mod core;
 mod dialogs;
 mod menus;
-mod network;
+mac_toolbox_core::__with_net! {
+    mod network;
+}
 mod text;
 mod windows;
 
@@ -53,7 +55,9 @@ pub use crate::manager::{AppContext, AppContextBase};
 // Re-export subsystem types
 pub use dialogs::Dialogs;
 pub use menus::Menus;
-pub use network::Network;
+mac_toolbox_core::__with_net! {
+    pub use network::Network;
+}
 pub use text::Text;
 pub use windows::Windows;
 

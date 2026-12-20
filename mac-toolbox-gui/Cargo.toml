@@ -13,12 +13,19 @@ default = []
 # Enable panic alert: display a stop alert with panic message before exiting
 panic_alert = ["mac-toolbox-core/panic_alert"]
 # The program also uses Rust's standard library: `run_app!` and `run_dialog!`
-# write `#[mac_main(std)]`, and the event loop lets std's threads run and
+# write an ordinary `fn main`, and the event loop lets std's threads run and
 # redraws the console window (see mac-toolbox-base's `console`).
-std = ["mac-toolbox-core/std"]
+std = ["mac-toolbox-core/std", "mac-toolbox-async?/std"]
+# Async tasks in a window (`ui.spawn`, `Task`, `Shared`, `App::start`) over
+# mac-toolbox-async, re-exported as `aio`; the event loop is their executor.
+# Without std the program needs an allocator: `run_app!(App, with_alloc)`.
+# Off by default: a program without it links none of it.
+async = ["dep:mac-toolbox-async", "mac-toolbox-async/alloc"]
 
 [dependencies]
 mac-toolbox-gui-macros = { path = "../mac-toolbox-gui-macros" }
+# Also built for the development computer (a fake clock), for the scripts.
+mac-toolbox-async = { path = "../mac-toolbox-async", optional = true }
 
 # The Toolbox itself is only there on a Mac. Built for the development
 # computer, the crate calls a pretend Toolbox instead (src/toolbox/host.rs),

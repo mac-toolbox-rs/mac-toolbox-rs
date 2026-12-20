@@ -193,86 +193,34 @@ where
     ///
     /// # Panics
     ///
-    /// Panics if the handle cannot be resized when rehashing is needed.
+    /// Panics when the entry cannot be stored: the table is full and there
+    /// is no memory to grow it. [`try_insert`](Self::try_insert) gives an
+    /// `Err` instead.
+    #[track_caller]
     pub fn insert(&mut self, key: K, value: V) -> Option<V> {
         self.try_insert(key, value).expect("Failed to insert into HHashMap")
     }
 
     /// Try to insert a key-value pair into the map.
     ///
-    /// Returns `Ok(Some(old_value))` if the key existed, `Ok(None)` if new,
-    /// or `Err` if rehashing failed.
+    /// Returns `Ok(Some(old_value))` if the key existed, `Ok(None)` if new.
+    /// The table grows when it is three quarters full; when there is no
+    /// memory for that, the entry still goes into a free bucket of the table
+    /// as it is. `Err` (and the map unchanged) only when the entry could not
+    /// be stored: no free bucket and no memory to grow.
     pub fn try_insert(&mut self, key: K, value: V) -> Result<Option<V>, HandleError> {
-        // Check if we need to rehash
-        let threshold = self.capacity.get() * LOAD_FACTOR_NUMERATOR / LOAD_FACTOR_DENOMINATOR;
-        if self.len.get() >= threshold {
-            self.rehash()?;
-        }
-
-        let capacity = self.capacity.get();
-        let mut index = self.bucket_index(&key);
-        let mut tombstone_index: Option<usize> = None;
-
+        let grown = if self.needs_grow() { self.rehash() } else { Ok(()) };
         let ptr = self.raw.lock() as *mut Bucket<K, V>;
-
-        // Linear probing
-        for _ in 0..capacity {
-            let bucket = unsafe { &mut *ptr.add(index) };
-
-            match bucket {
-                Bucket::Empty => {
-                    // Insert at tombstone if we found one, otherwise here
-                    let insert_index = tombstone_index.unwrap_or(index);
-                    unsafe {
-                        ptr::write(
-                            ptr.add(insert_index),
-                            Bucket::Occupied { key, value },
-                        );
-                    }
-                    self.len.set(self.len.get() + 1);
-                    self.raw.unlock();
-                    return Ok(None);
-                }
-                Bucket::Tombstone => {
-                    // Remember first tombstone for potential insertion
-                    if tombstone_index.is_none() {
-                        tombstone_index = Some(index);
-                    }
-                }
-                Bucket::Occupied {
-                    key: ref existing_key,
-                    value: ref mut existing_value,
-                } => {
-                    if existing_key == &key {
-                        // Key exists, update value
-                        let old = *existing_value;
-                        *existing_value = value;
-                        self.raw.unlock();
-                        return Ok(Some(old));
-                    }
-                }
-            }
-
-            index = (index + 1) & (capacity - 1);
-        }
-
-        // If we get here and have a tombstone, use it
-        if let Some(tombstone_idx) = tombstone_index {
-            unsafe {
-                ptr::write(
-                    ptr.add(tombstone_idx),
-                    Bucket::Occupied { key, value },
-                );
-            }
-            self.len.set(self.len.get() + 1);
-            self.raw.unlock();
-            return Ok(None);
-        }
-
+        let placed = unsafe { place(ptr, self.capacity.get(), &self.len, key, value) };
         self.raw.unlock();
+        stored(placed, grown)
+    }
 
-        // This shouldn't happen with proper load factor management
-        Err(HandleError::OutOfMemory)
+    /// Whether the table is at its load factor (three quarters full), so
+    /// that an insert first grows it.
+    #[inline]
+    fn needs_grow(&self) -> bool {
+        self.len.get() >= self.capacity.get() * LOAD_FACTOR_NUMERATOR / LOAD_FACTOR_DENOMINATOR
     }
 
     /// Get the value associated with a key.
@@ -376,50 +324,48 @@ where
     }
 
     /// Rehash the map to a larger capacity.
+    ///
+    /// Allocates the larger bucket array as a second handle and moves every
+    /// entry across, so no entry is lost however many there are, and the
+    /// stack holds no copy of the entries. If the new handle cannot be
+    /// allocated the map is left exactly as it was and `Err` is returned.
     fn rehash(&mut self) -> Result<(), HandleError> {
         let old_capacity = self.capacity.get();
-        let new_capacity = old_capacity * 2;
-        let new_size = new_capacity * mem::size_of::<Bucket<K, V>>();
+        let new_capacity = old_capacity
+            .checked_mul(2)
+            .ok_or(HandleError::OutOfMemory)?;
+        let new_size = new_capacity
+            .checked_mul(mem::size_of::<Bucket<K, V>>())
+            .ok_or(HandleError::OutOfMemory)?;
+        let new_raw = RawHandle::try_new(new_size)?;
 
-        // Collect existing entries
-        let ptr = self.raw.lock() as *const Bucket<K, V>;
-        let mut entries = [(None, None); 256]; // Temporary buffer
-        let mut entry_count = 0;
-
-        for i in 0..old_capacity {
-            let bucket = unsafe { &*ptr.add(i) };
-            if let Bucket::Occupied { key, value } = bucket {
-                if entry_count < entries.len() {
-                    entries[entry_count] = (Some(*key), Some(*value));
-                    entry_count += 1;
-                }
-            }
-        }
-        self.raw.unlock();
-
-        // Resize the handle
-        self.raw.resize(new_size)?;
-        self.capacity.set(new_capacity);
-
-        // Reinitialize all buckets to Empty
-        let ptr = self.raw.lock() as *mut Bucket<K, V>;
+        // Both blocks are locked while entries are copied: nothing here
+        // allocates, so neither can move, but locking keeps that true.
+        let src = self.raw.lock() as *const Bucket<K, V>;
+        let dst = new_raw.lock() as *mut Bucket<K, V>;
         for i in 0..new_capacity {
-            unsafe {
-                ptr::write(ptr.add(i), Bucket::Empty);
+            unsafe { ptr::write(dst.add(i), Bucket::Empty) };
+        }
+        let mask = new_capacity - 1;
+        let mut count = 0;
+        for i in 0..old_capacity {
+            if let Bucket::Occupied { key, value } = unsafe { ptr::read(src.add(i)) } {
+                let mut index = key.hhash() as usize & mask;
+                // The new array is at most half full, so an empty bucket is found.
+                while let Bucket::Occupied { .. } = unsafe { &*dst.add(index) } {
+                    index = (index + 1) & mask;
+                }
+                unsafe { ptr::write(dst.add(index), Bucket::Occupied { key, value }) };
+                count += 1;
             }
         }
+        new_raw.unlock();
         self.raw.unlock();
 
-        // Reset length (will be incremented by inserts)
-        self.len.set(0);
-
-        // Reinsert all entries
-        for i in 0..entry_count {
-            if let (Some(key), Some(value)) = entries[i] {
-                self.try_insert(key, value)?;
-            }
-        }
-
+        // The old bucket array is disposed when `_old` drops.
+        let _old = mem::replace(&mut self.raw, new_raw);
+        self.capacity.set(new_capacity);
+        self.len.set(count);
         Ok(())
     }
 
@@ -591,64 +537,37 @@ where
         self.get(key).is_some()
     }
 
-    /// Insert a key-value pair.
+    /// Insert a key-value pair, as [`HHashMap::insert`]: the old value of
+    /// the key, or `None` for a new key. The table grows as it does there;
+    /// the guard's view follows it.
     ///
-    /// Note: This does NOT handle rehashing. For insertions that may
-    /// trigger rehashing, use `HHashMap::insert` directly.
+    /// # Panics
+    ///
+    /// Panics when the entry cannot be stored (the table is full and there
+    /// is no memory to grow it). [`try_insert`](Self::try_insert) gives an
+    /// `Err` instead.
+    #[track_caller]
     pub fn insert(&mut self, key: K, value: V) -> Option<V> {
-        let capacity = self.map.capacity.get();
-        let hash = key.hhash() as usize;
-        let mut index = hash & (capacity - 1);
-        let mut tombstone_index: Option<usize> = None;
+        self.try_insert(key, value).expect("Failed to insert into HHashMap")
+    }
 
-        for _ in 0..capacity {
-            let bucket = unsafe { &mut *self.ptr.add(index) };
-
-            match bucket {
-                Bucket::Empty => {
-                    let insert_index = tombstone_index.unwrap_or(index);
-                    unsafe {
-                        ptr::write(
-                            self.ptr.add(insert_index),
-                            Bucket::Occupied { key, value },
-                        );
-                    }
-                    self.map.len.set(self.map.len.get() + 1);
-                    return None;
-                }
-                Bucket::Tombstone => {
-                    if tombstone_index.is_none() {
-                        tombstone_index = Some(index);
-                    }
-                }
-                Bucket::Occupied {
-                    key: ref existing_key,
-                    value: ref mut existing_value,
-                } => {
-                    if existing_key == &key {
-                        let old = *existing_value;
-                        *existing_value = value;
-                        return Some(old);
-                    }
-                }
-            }
-
-            index = (index + 1) & (capacity - 1);
-        }
-
-        // Use tombstone if available
-        if let Some(tombstone_idx) = tombstone_index {
-            unsafe {
-                ptr::write(
-                    self.ptr.add(tombstone_idx),
-                    Bucket::Occupied { key, value },
-                );
-            }
-            self.map.len.set(self.map.len.get() + 1);
-            return None;
-        }
-
-        None
+    /// Try to insert a key-value pair, as [`HHashMap::try_insert`]: `Err`,
+    /// and the map unchanged, only when the entry could not be stored.
+    ///
+    /// When the table grows, the handle is unlocked for it (another handle
+    /// takes its place), then the new one is locked and the guard's pointer
+    /// updated, whether or not the grow worked.
+    pub fn try_insert(&mut self, key: K, value: V) -> Result<Option<V>, HandleError> {
+        let grown = if self.map.needs_grow() {
+            self.map.raw.unlock();
+            let grown = self.map.rehash();
+            self.ptr = self.map.raw.lock() as *mut Bucket<K, V>;
+            grown
+        } else {
+            Ok(())
+        };
+        let placed = unsafe { place(self.ptr, self.map.capacity.get(), &self.map.len, key, value) };
+        stored(placed, grown)
     }
 
     /// Remove a key from the map.
@@ -712,5 +631,65 @@ impl<K, V> Drop for HHashMapRefMut<'_, K, V> {
     #[inline]
     fn drop(&mut self) {
         self.map.raw.unlock();
+    }
+}
+
+// ============================================================================
+// Inserting, for the map and its locked view. At the end (see the crate's
+// note on panic locations).
+// ============================================================================
+
+/// Puts `key` and `value` into the bucket array at `ptr` (`capacity`
+/// buckets, `len` occupied): over the old value of the same key (`Some(Some(old))`),
+/// else into the first tombstone or empty bucket on the probe path
+/// (`Some(None)`, and `len` counts it). `None` when every bucket holds
+/// another key: nothing is stored.
+///
+/// # Safety
+///
+/// `ptr` points to `capacity` initialized buckets, locked for the call.
+#[inline]
+unsafe fn place<K: HHash + Eq + Copy, V: Copy>(
+    ptr: *mut Bucket<K, V>,
+    capacity: usize,
+    len: &Cell<usize>,
+    key: K,
+    value: V,
+) -> Option<Option<V>> {
+    let mask = capacity - 1;
+    let mut index = key.hhash() as usize & mask;
+    let mut free: Option<usize> = None;
+    for _ in 0..capacity {
+        match unsafe { &mut *ptr.add(index) } {
+            Bucket::Empty => {
+                free = Some(free.unwrap_or(index));
+                break;
+            }
+            Bucket::Tombstone => {
+                if free.is_none() {
+                    free = Some(index);
+                }
+            }
+            Bucket::Occupied { key: existing, value: old } => {
+                if *existing == key {
+                    return Some(Some(core::mem::replace(old, value)));
+                }
+            }
+        }
+        index = (index + 1) & mask;
+    }
+    let at = free?;
+    unsafe { ptr::write(ptr.add(at), Bucket::Occupied { key, value }) };
+    len.set(len.get() + 1);
+    Some(None)
+}
+
+/// The result of an insert: what `place` gave, or, when nothing could be
+/// stored, the error of the grow that failed (out of memory).
+#[inline]
+fn stored<V>(placed: Option<Option<V>>, grown: Result<(), HandleError>) -> Result<Option<V>, HandleError> {
+    match placed {
+        Some(old) => Ok(old),
+        None => Err(grown.err().unwrap_or(HandleError::OutOfMemory)),
     }
 }
