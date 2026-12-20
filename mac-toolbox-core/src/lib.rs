@@ -103,9 +103,9 @@
 //! use mac_toolbox_core::collections::HVec;
 //!
 //! // Single value in relocatable memory
-//! let h = Handle::new(42u32);
+//! let mut h = Handle::new(42u32);
 //! {
-//!     let guard = h.lock();  // immutable access
+//!     let guard = h.lock();  // locked where it is; its state put back after
 //!     assert_eq!(*guard, 42);
 //! }
 //! h.with_mut(|val| *val = 100);  // mutable access

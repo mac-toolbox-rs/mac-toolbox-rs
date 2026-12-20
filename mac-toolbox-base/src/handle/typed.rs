@@ -2,7 +2,6 @@
 
 use core::marker::PhantomData;
 use core::mem;
-use core::ops::{Deref, DerefMut};
 use core::ptr;
 
 use super::raw::{HandleError, HandleState, RawHandle};
@@ -14,21 +13,23 @@ use super::raw::{HandleError, HandleState, RawHandle};
 ///
 /// # Locking
 ///
-/// The handle must be locked before its contents can be accessed. Use `lock()`
-/// or `lock_high()` to get a guard that provides access to the data.
+/// The contents are reached through a guard: `lock()` / `lock_mut()` lock
+/// the block where it is (a short access), `lock_high()` /
+/// `lock_high_mut()` move it high first (a long lock). Each takes the handle
+/// by `&mut` and puts its state back when dropped; see `Locked`.
 ///
 /// # Example
 ///
 /// ```rust,ignore
 /// use mac_toolbox::handle::Handle;
 ///
-/// let h = Handle::new(42u32);
+/// let mut h = Handle::new(42u32);
 ///
 /// // Lock and access
 /// {
 ///     let guard = h.lock();
 ///     assert_eq!(*guard, 42);
-/// } // Automatically unlocked
+/// } // its state is put back here
 ///
 /// // Convenience methods
 /// let doubled = h.with(|val| *val * 2);
@@ -58,12 +59,11 @@ impl<T> Handle<T> {
         let size = mem::size_of::<T>();
         let raw = RawHandle::try_new(size)?;
 
-        // Lock, write the value, unlock
-        let ptr = raw.lock();
+        // Nothing between reading the master pointer and the write can move
+        // the block (only a Memory Manager call does): no lock is needed.
         unsafe {
-            ptr::write(ptr as *mut T, value);
+            ptr::write(raw.master_ptr() as *mut T, value);
         }
-        raw.unlock();
 
         Ok(Handle {
             raw,
@@ -154,118 +154,20 @@ impl<T> Handle<T> {
         self.raw.is_purged()
     }
 
-    /// Locks the handle (moved high first when `high`) and returns its data,
-    /// or `None`, with the handle left as it was, when it has been purged.
+    /// The value's address now, unlocked, or `None` when the handle is
+    /// purged. Valid only until the next call that can move memory.
     #[inline]
-    fn locked_ptr(&self, high: bool) -> Option<*mut T> {
-        if self.raw.is_purged() {
-            return None;
+    fn data(&self) -> Option<*mut T> {
+        if core::mem::size_of::<T>() == 0 {
+            return Some(ptr::NonNull::dangling().as_ptr());
         }
-        let ptr = if high { self.raw.lock_high() } else { self.raw.lock() };
-        if ptr.is_null() {
-            self.raw.unlock();
-            return None;
-        }
-        Some(ptr as *mut T)
-    }
-
-    /// [`locked_ptr`](Self::locked_ptr), panicking on a purged handle: a
-    /// purged handle has no contents, and its master pointer is nil.
-    #[inline]
-    #[track_caller]
-    fn locked_ptr_or_panic(&self, high: bool) -> *mut T {
-        match self.locked_ptr(high) {
-            Some(ptr) => ptr,
-            None => panic!("Handle: the handle was purged"),
-        }
-    }
-
-    /// Lock the handle and return an immutable reference to its contents.
-    ///
-    /// The handle is automatically unlocked when the guard is dropped.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the handle has been purged (see
-    /// [`make_purgeable`](Self::make_purgeable)); [`try_lock`](Self::try_lock)
-    /// returns `None` instead.
-    #[inline]
-    #[track_caller]
-    pub fn lock(&self) -> HandleRef<'_, T> {
-        HandleRef {
-            handle: self,
-            ptr: self.locked_ptr_or_panic(false),
-        }
-    }
-
-    /// [`lock`](Self::lock), or `None` if the handle has been purged.
-    #[inline]
-    pub fn try_lock(&self) -> Option<HandleRef<'_, T>> {
-        Some(HandleRef {
-            handle: self,
-            ptr: self.locked_ptr(false)?,
-        })
-    }
-
-    /// Lock the handle and return a mutable reference to its contents.
-    ///
-    /// The handle is automatically unlocked when the guard is dropped.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the handle has been purged;
-    /// [`try_lock_mut`](Self::try_lock_mut) returns `None` instead.
-    #[inline]
-    #[track_caller]
-    pub fn lock_mut(&self) -> HandleRefMut<'_, T> {
-        HandleRefMut {
-            handle: self,
-            ptr: self.locked_ptr_or_panic(false),
-        }
-    }
-
-    /// [`lock_mut`](Self::lock_mut), or `None` if the handle has been purged.
-    #[inline]
-    pub fn try_lock_mut(&self) -> Option<HandleRefMut<'_, T>> {
-        Some(HandleRefMut {
-            handle: self,
-            ptr: self.locked_ptr(false)?,
-        })
-    }
-
-    /// Move the handle high in the heap, then lock it for immutable access.
-    ///
-    /// This is useful for reducing heap fragmentation. The handle is
-    /// moved to the top of the heap before being locked.
-    ///
-    /// Panics if the handle has been purged, like [`lock`](Self::lock).
-    #[inline]
-    #[track_caller]
-    pub fn lock_high(&self) -> HandleRef<'_, T> {
-        HandleRef {
-            handle: self,
-            ptr: self.locked_ptr_or_panic(true),
-        }
-    }
-
-    /// Move the handle high in the heap, then lock it for mutable access.
-    ///
-    /// This is useful for reducing heap fragmentation. The handle is
-    /// moved to the top of the heap before being locked.
-    ///
-    /// Panics if the handle has been purged, like [`lock`](Self::lock).
-    #[inline]
-    #[track_caller]
-    pub fn lock_high_mut(&self) -> HandleRefMut<'_, T> {
-        HandleRefMut {
-            handle: self,
-            ptr: self.locked_ptr_or_panic(true),
-        }
+        let start = unsafe { self.raw.master_ptr() };
+        if start.is_null() { None } else { Some(start as *mut T) }
     }
 
     /// Move the handle high in the heap without locking.
     #[inline]
-    pub fn move_high(&self) {
+    pub fn move_high(&mut self) {
         self.raw.move_high();
     }
 
@@ -275,21 +177,21 @@ impl<T> Handle<T> {
     /// After that the contents are gone: [`lock`](Self::lock),
     /// [`with`](Self::with) and the other accessors panic, and
     /// [`try_lock`](Self::try_lock), [`try_with`](Self::try_with) and
-    /// [`try_with_mut`](Self::try_with_mut) return `None`.
+    /// [`try_with_mut`](Self::try_with_mut) give an error or `None`.
     #[inline]
-    pub fn make_purgeable(&self) {
+    pub fn make_purgeable(&mut self) {
         self.raw.make_purgeable();
     }
 
     /// Mark the handle as non-purgeable.
     #[inline]
-    pub fn make_non_purgeable(&self) {
+    pub fn make_non_purgeable(&mut self) {
         self.raw.make_non_purgeable();
     }
 
     /// Take the value out of the handle, consuming it.
     ///
-    /// Locks the handle, reads the value, and disposes the handle.
+    /// Reads the value and disposes the handle.
     ///
     /// # Panics
     ///
@@ -297,7 +199,8 @@ impl<T> Handle<T> {
     #[inline]
     #[track_caller]
     pub fn into_inner(self) -> T {
-        let ptr = self.locked_ptr_or_panic(false);
+        let Some(ptr) = self.data() else { panic!("Handle: the handle was purged") };
+        // Nothing moves the block between the read and the dispose.
         let value = unsafe { ptr::read(ptr as *const T) };
         // Don't run our Drop - we've already read the value
         let raw_ptr = self.raw.as_raw();
@@ -308,14 +211,13 @@ impl<T> Handle<T> {
         value
     }
 
-    /// Apply a function to the locked contents.
-    ///
-    /// This is a convenience method that handles locking/unlocking.
+    /// Apply a function to the contents, the block locked where it is while
+    /// `f` runs (its state is put back after). Takes `&self`: calls nest.
     ///
     /// # Example
     ///
     /// ```rust,ignore
-    /// let h = Handle::new(42u32)?;
+    /// let h = Handle::new(42u32);
     /// let doubled = h.with(|val| *val * 2);
     /// ```
     ///
@@ -327,8 +229,10 @@ impl<T> Handle<T> {
     where
         F: FnOnce(&T) -> R,
     {
-        let guard = self.lock();
-        f(&*guard)
+        match self.try_with(f) {
+            Some(r) => r,
+            None => panic!("Handle: the handle was purged"),
+        }
     }
 
     /// [`with`](Self::with), or `None` (without calling `f`) if the handle
@@ -338,8 +242,12 @@ impl<T> Handle<T> {
     where
         F: FnOnce(&T) -> R,
     {
-        let guard = self.try_lock()?;
-        Some(f(&*guard))
+        if self.is_purged() && core::mem::size_of::<T>() != 0 {
+            return None;
+        }
+        // Safety: a loaded `Handle<T>` holds an initialized `T`; `f` can
+        // reach only `&self` methods, none of which changes the handle.
+        Some(unsafe { super::with_slice::<T, R>(self.raw.as_raw(), 1, |v| f(&v[0])) })
     }
 
     /// Apply a mutating function to the locked contents.
@@ -347,7 +255,7 @@ impl<T> Handle<T> {
     /// # Example
     ///
     /// ```rust,ignore
-    /// let h = Handle::new(42u32)?;
+    /// let mut h = Handle::new(42u32);
     /// h.with_mut(|val| *val *= 2);
     /// ```
     ///
@@ -355,7 +263,7 @@ impl<T> Handle<T> {
     /// [`try_with_mut`](Self::try_with_mut) returns `None` instead.
     #[inline]
     #[track_caller]
-    pub fn with_mut<F, R>(&self, f: F) -> R
+    pub fn with_mut<F, R>(&mut self, f: F) -> R
     where
         F: FnOnce(&mut T) -> R,
     {
@@ -366,11 +274,11 @@ impl<T> Handle<T> {
     /// [`with_mut`](Self::with_mut), or `None` (without calling `f`) if the
     /// handle has been purged.
     #[inline]
-    pub fn try_with_mut<F, R>(&self, f: F) -> Option<R>
+    pub fn try_with_mut<F, R>(&mut self, f: F) -> Option<R>
     where
         F: FnOnce(&mut T) -> R,
     {
-        let mut guard = self.try_lock_mut()?;
+        let mut guard = self.try_lock_mut().ok()?;
         Some(f(&mut *guard))
     }
 
@@ -379,15 +287,18 @@ impl<T> Handle<T> {
     /// # Example
     ///
     /// ```rust,ignore
-    /// let h = Handle::new(42u32)?;
+    /// let mut h = Handle::new(42u32);
     /// let old = h.replace(100);
     /// assert_eq!(old, 42);
     /// ```
+    ///
+    /// Panics if the handle has been purged.
     #[inline]
     #[track_caller]
-    pub fn replace(&self, value: T) -> T {
-        let mut guard = self.lock_mut();
-        mem::replace(&mut *guard, value)
+    pub fn replace(&mut self, value: T) -> T {
+        let Some(ptr) = self.data() else { panic!("Handle: the handle was purged") };
+        // Nothing between reading the master pointer and the swap moves the block.
+        unsafe { mem::replace(&mut *ptr, value) }
     }
 
     /// Take the value, leaving `Default::default()` in its place.
@@ -395,12 +306,13 @@ impl<T> Handle<T> {
     /// # Example
     ///
     /// ```rust,ignore
-    /// let h = Handle::new(42u32)?;
+    /// let mut h = Handle::new(42u32);
     /// let val = h.take();
     /// // h now contains 0
     /// ```
     #[inline]
-    pub fn take(&self) -> T
+    #[track_caller]
+    pub fn take(&mut self) -> T
     where
         T: Default,
     {
@@ -409,34 +321,29 @@ impl<T> Handle<T> {
 
     /// Swap the contents of two handles.
     ///
-    /// Both handles are locked during the swap.
-    ///
     /// Panics if either handle has been purged.
     #[inline]
     #[track_caller]
-    pub fn swap(&self, other: &Handle<T>) {
-        let guard1 = self.lock_mut();
-        let ptr2 = other.locked_ptr_or_panic(false);
-        unsafe {
-            ptr::swap(guard1.ptr, ptr2);
+    pub fn swap(&mut self, other: &mut Handle<T>) {
+        match (self.data(), other.data()) {
+            // Nothing between reading the master pointers and the swap moves
+            // either block; two `&mut` are two handles.
+            (Some(a), Some(b)) => unsafe { ptr::swap(a, b) },
+            _ => panic!("Handle: the handle was purged"),
         }
-        other.raw.unlock();
-        // guard1 drops here, unlocking self
     }
 }
 
 impl<T> Drop for Handle<T> {
     #[inline]
     fn drop(&mut self) {
-        // Only drop contents if not purged
+        // Only drop contents if not purged. The block is locked for the
+        // contents' drop, which may allocate; it is disposed of next.
         if !self.raw.is_purged() {
-            let ptr = self.raw.lock();
             unsafe {
+                let ptr = self.raw.lock_raw();
                 ptr::drop_in_place(ptr as *mut T);
             }
-            // Unlock not strictly necessary since we're about to dispose,
-            // but keep it clean
-            self.raw.unlock();
         }
         // RawHandle::drop will be called automatically
     }
@@ -444,86 +351,3 @@ impl<T> Drop for Handle<T> {
 
 // Not Send and not Sync: the Memory Manager is the main thread's (crate::main_thread).
 impl<T> !Send for Handle<T> {}
-
-/// An immutable reference to locked handle data.
-///
-/// This is similar to `Ref` from `RefCell`. When this guard is dropped,
-/// the handle is automatically unlocked.
-///
-/// Use `lock()` to obtain a `HandleRef`, or `lock_mut()` for mutable access.
-pub struct HandleRef<'a, T> {
-    handle: &'a Handle<T>,
-    ptr: *const T,
-}
-
-impl<'a, T> HandleRef<'a, T> {
-    /// Get a raw pointer to the data.
-    #[inline]
-    pub fn as_ptr(&self) -> *const T {
-        self.ptr
-    }
-}
-
-impl<T> Deref for HandleRef<'_, T> {
-    type Target = T;
-
-    #[inline]
-    fn deref(&self) -> &T {
-        unsafe { &*self.ptr }
-    }
-}
-
-impl<T> Drop for HandleRef<'_, T> {
-    #[inline]
-    fn drop(&mut self) {
-        self.handle.raw.unlock();
-    }
-}
-
-/// A mutable reference to locked handle data.
-///
-/// This is similar to `RefMut` from `RefCell`. When this guard is dropped,
-/// the handle is automatically unlocked.
-///
-/// Use `lock_mut()` to obtain a `HandleRefMut`.
-pub struct HandleRefMut<'a, T> {
-    handle: &'a Handle<T>,
-    ptr: *mut T,
-}
-
-impl<'a, T> HandleRefMut<'a, T> {
-    /// Get a raw pointer to the data.
-    #[inline]
-    pub fn as_ptr(&self) -> *const T {
-        self.ptr
-    }
-
-    /// Get a raw mutable pointer to the data.
-    #[inline]
-    pub fn as_mut_ptr(&mut self) -> *mut T {
-        self.ptr
-    }
-}
-
-impl<T> Deref for HandleRefMut<'_, T> {
-    type Target = T;
-
-    #[inline]
-    fn deref(&self) -> &T {
-        unsafe { &*self.ptr }
-    }
-}
-
-impl<T> DerefMut for HandleRefMut<'_, T> {
-    #[inline]
-    fn deref_mut(&mut self) -> &mut T {
-        unsafe { &mut *self.ptr }
-    }
-}
-
-impl<T> Drop for HandleRefMut<'_, T> {
-    #[inline]
-    fn drop(&mut self) {
-        self.handle.raw.unlock();
-    }
-}

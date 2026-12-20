@@ -413,24 +413,45 @@ The Toolbox's text is Mac OS Roman, one byte a character, 255 at most in a Pasca
 `std` the feature `utf8` is on, so every Mac OS Roman character converts both ways. The full list
 is in `strings::toolbox_interop`; `mac-toolbox/examples/interop_window.rs` uses each one.
 
-### Handles and threads: lend or pin
+### Locking handles
+
+Handles (`RawHandle`, `Handle<T>`, `HVec<T>`, the string types, `HHashMap`, resources) are the
+Memory Manager's relocatable blocks: they can move whenever memory is allocated. To use the bytes
+in place, lock the block with a guard:
+
+- `lock()` / `lock_mut()` (and `try_` forms) lock the block where it is (`HLock`), for short
+  access that allocates nothing while the guard lives.
+- `lock_high()` / `lock_high_mut()` first move the block to the top of the application heap
+  (`MoveHHi`), then lock it, for a lock that lives long, that is held while memory is allocated, or
+  that lends the data to threads. Apple's advice: move high only then, because compaction slides
+  unlocked blocks back down, so moving high before every short lock copies the block each time.
+
+Each guard saves the block's state (`HGetState`) and puts it back when it drops (`HSetState`), so
+an outer lock, a purgeable flag or a lock by the Toolbox survives it. The guards take `&mut` of the
+handle (or collection), so while one lives the borrow checker refuses a second `lock_mut`,
+`resize`, `push`, `make_purgeable`, `set_flags`, `move_high` and dropping the handle. `with`
+(`with_bytes` for a `RawHandle`) lends the contents to a closure through `&self` and can nest.
+`Hrc` is shared, so its guards count: the first locks, the last puts the state back, and a
+`lock_mut` beside another guard panics (`try_lock_mut` gives `None`), as `RefCell` does. The raw
+`unsafe fn lock_raw` / `unlock_raw` are for code that hands a master pointer to the Toolbox.
+(`lock` replaced an older `lock` API whose guards always unlocked on drop, and `lock_high` was
+called `lend` before 2026-12-19.)
+
+### Handles and threads: lock high or pin
 
 **Pool memory or handles.** With `std`, `Vec`, `Box` and `String` come from the C library's
 `malloc` (the pool): fixed blocks, any thread may use them, and they are the right thing for most
-data. Handles (`RawHandle`, `Handle<T>`, `HVec<T>`, resources) are the Memory Manager's
-relocatable blocks: the main thread owns them (they are not `Send`), they can move whenever memory
-is allocated, and they are what the Toolbox takes and gives. A large buffer (`RawHandle::try_new_large`)
-comes from temporary memory when the system has it (System 7 and later; the application heap
-otherwise), so it does not need a bigger `SIZE` partition. There are two ways to let threads work
-on a handle's bytes:
+data. Handles are the main thread's (they are not `Send`), and they are what the Toolbox takes and
+gives. A large buffer (`RawHandle::try_new_large`) comes from temporary memory when the system has
+it (System 7 and later; the application heap otherwise), so it does not need a bigger `SIZE`
+partition. There are two ways to let threads work on a handle's bytes:
 
-- **Lend** (borrow, scoped): `lend()` / `lend_mut()` on `RawHandle`, `Handle<T>` and `HVec<T>`.
-  The guard moves the block high and locks it, and dereferences to a slice that
-  `std::thread::scope` workers can borrow. The guard and the handle stay on the main thread. It
-  takes `&mut` of the handle, so the borrow checker stops anything that would resize, unlock,
-  purge or dispose of it while the guard lives. The scope ends the workers before the guard
-  unlocks. A resource's own handle belongs to the Resource Manager and is not lent:
-  `Resource::to_handle()` copies its data into a handle the program owns, to lend or pin.
+- **Lock high** (borrow, scoped): `lock_high()` / `lock_high_mut()` on `RawHandle`, `Handle<T>`
+  and `HVec<T>`. The guard dereferences to a slice that `std::thread::scope` workers can borrow.
+  The guard and the handle stay on the main thread (the guard is neither `Send` nor `Sync`). The
+  scope ends the workers before the guard puts the state back. A resource's own handle belongs to
+  the Resource Manager and is not locked this way: `Resource::to_handle()` copies its data into a
+  handle the program owns, to lock or pin.
 - **Pin** (hand over): `pin()` consumes a `RawHandle`, `HVec<T>` or `Handle<T>` (`T: Send +
   'static`) and gives a `Pinned<[u8]>`, `Pinned<[T]>` or `Pinned<T>`. It moves the block high,
   locks it and makes it unpurgeable. `Pinned` is `Send` (and `Sync` when `T` is), has a fixed
@@ -444,7 +465,7 @@ on a handle's bytes:
   Process Manager frees its temporary memory.
 
 **Lock high, briefly.** A locked block in the middle of the heap splits the free space, and later
-allocations may fail. Lend for the length of one job; pin only while a worker really holds the
+allocations may fail. Lock for the length of one job; pin only while a worker really holds the
 data. Both move the block to the top of the heap first (`MoveHHi`; not for temporary memory,
 which is in another heap), so a lock leaves the rest of the heap free to compact.
 `mac-toolbox/examples/pin_lend.rs` does all three (four scoped workers, a pinned buffer handed to a

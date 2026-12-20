@@ -47,19 +47,22 @@ fn main() {
         let kept = h.with_bytes(|b| b.len() == 3000 && b[..1000].iter().enumerate().all(|(i, &x)| x == i as u8));
         report.check(resized && kept, "handle resize", format_args!("1000 -> {} bytes, data kept {}", h.size(), kept));
 
-        // Lock state: lock, the flags say locked; unlock, they do not.
-        h.lock();
-        let locked = h.is_locked();
-        h.unlock();
+        // Lock state: a lock (here `with_bytes`'s) sets the flag, and puts
+        // back the state it found: nested, the inner one leaves the outer
+        // one's lock; after both, the block is unlocked again.
+        let locked = h.with_bytes(|_| {
+            h.with_bytes(|_| ());
+            h.is_locked()
+        });
         let unlocked = !h.is_locked();
         report.check(locked && unlocked, "lock flags", format_args!("locked {} then unlocked {}", locked, unlocked));
 
         // Lock high (MoveHHi where the ROM has it), and the state restored.
         let before = h.get_flags();
-        h.lock_high();
-        let high_locked = h.is_locked();
-        h.set_flags(before);
-        report.check(high_locked && !h.is_locked(), "lock high", format_args!("locked {}, flags restored", high_locked));
+        let at = h.with_bytes(|b| b.as_ptr() as usize);
+        let high_at = h.lock_high().as_ptr() as *const u8 as usize;
+        let not_lower = high_at >= at;
+        report.check(not_lower && h.get_flags() == before, "lock high", format_args!("not lower {}, flags restored", not_lower));
 
         // Purgeable flag.
         h.make_purgeable();
@@ -71,7 +74,7 @@ fn main() {
 
     // --- Purging: a purgeable handle is emptied by PurgeMem ---
     match RawHandle::try_new(8000) {
-        Ok(h) => {
+        Ok(mut h) => {
             h.make_purgeable();
             mem::purge_mem(usize::MAX / 2);
             report.check(h.is_purged(), "purge", format_args!("purgeable 8000-byte block purged {}", h.is_purged()));
@@ -80,7 +83,7 @@ fn main() {
     }
 
     // --- A typed handle ---
-    let typed = Handle::new([7u32; 16]);
+    let mut typed = Handle::new([7u32; 16]);
     typed.with_mut(|v| v[15] = 99);
     let sum: u32 = typed.with(|v| v.iter().sum());
     let high = typed.lock_high()[15];

@@ -19,7 +19,7 @@ use mac_toolbox_macros::mac_main;
 #[mac_main]
 fn main() {
     // Test 1: Single value in a handle
-    let h = Handle::new(42u32);
+    let mut h = Handle::new(42u32);
     // Lock the handle to access its contents
     {
         let guard = h.lock();
@@ -28,14 +28,14 @@ fn main() {
             delay(15);
         }
     }
-    // Handle automatically unlocked when guard is dropped
+    // The handle's state is put back when the guard is dropped
 
     // Modify the value using lock_mut
     h.with_mut(|val| *val = 100);
 
     // Verify modification
     {
-        let guard = h.lock_high(); // Lock high in heap
+        let guard = h.lock_high(); // Moved high in the heap, then locked
         if *guard == 100 {
             sys_beep(5); // Success beep
             delay(15);
@@ -43,8 +43,8 @@ fn main() {
     }
     // Handle disposed when h goes out of scope
 
-    // Test 2: HVec using hvec! macro (single lock/unlock cycle)
-    let hv = hvec![1i32, 2, 3];
+    // Test 2: HVec using hvec! macro (one allocation)
+    let mut hv = hvec![1i32, 2, 3];
     // Lock and iterate
     {
         let guard = hv.lock();
@@ -60,7 +60,7 @@ fn main() {
     }
 
     // Test 3: HVec with repeated value
-    let hv = hvec![7i32; 5];
+    let mut hv = hvec![7i32; 5];
     {
         let guard = hv.lock();
         if guard.len() == 5 && guard[0] == 7 && guard[4] == 7 {

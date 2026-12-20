@@ -38,7 +38,7 @@
 //! through `abort` the same way. Likewise `mem::forget` of a `Pinned` leaks
 //! its block, locked, until the program ends (safe, as for a `Box`).
 //!
-//! **Lend or pin?** Lend ([`super::Lent`]) for work that ends before the
+//! **Lend or pin?** Lend (`lock_high`, [`super::Locked`]) for work that ends before the
 //! main thread goes on (a parallel pass in `std::thread::scope`): it needs
 //! nothing back. Pin for a worker that keeps the block while the window
 //! stays live: the result comes back over a channel, the `Pinned` with it.

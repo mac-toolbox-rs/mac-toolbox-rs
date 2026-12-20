@@ -24,7 +24,7 @@ use core::cell::Cell;
 use core::ops::Deref;
 use core::ptr;
 
-use crate::handle::{HandleError, RawHandle};
+use crate::handle::{HandleError, Hold, RawHandle};
 use crate::strings::{mstr, pstr};
 
 #[cfg(feature = "utf8")]
@@ -65,8 +65,7 @@ const DEFAULT_CAPACITY: usize = 64;
 /// ```
 pub struct MacString {
     raw: RawHandle,
-    /// Length stored in a Cell to allow mutation through shared references
-    /// (needed for guards to modify length while holding &MacString)
+    /// The length in bytes.
     len: Cell<usize>,
 }
 
@@ -148,11 +147,10 @@ impl MacString {
         let s = Self::try_with_capacity(bytes.len().max(DEFAULT_CAPACITY))?;
 
         if !bytes.is_empty() {
-            let ptr = s.raw.lock();
+            // Nothing moves the block between reading its address and the copy.
             unsafe {
-                ptr::copy_nonoverlapping(bytes.as_ptr(), ptr as *mut u8, bytes.len());
+                ptr::copy_nonoverlapping(bytes.as_ptr(), s.data(), bytes.len());
             }
-            s.raw.unlock();
             s.len.set(bytes.len());
         }
 
@@ -209,9 +207,10 @@ impl MacString {
         let string = Self::try_with_capacity(char_count.max(DEFAULT_CAPACITY))?;
 
         if char_count > 0 {
-            let ptr = string.raw.lock();
+            // Nothing in the loop calls the Memory Manager (the encoding is a
+            // table lookup), so the block stays where it is without a lock.
             unsafe {
-                let base = ptr as *mut u8;
+                let base = string.data();
                 let mut pos = 0;
                 for c in s.chars() {
                     let byte = char_to_macroman(c).unwrap_or(b'?');
@@ -219,7 +218,6 @@ impl MacString {
                     pos += 1;
                 }
             }
-            string.raw.unlock();
             string.len.set(char_count);
         }
 
@@ -259,48 +257,51 @@ impl MacString {
         self.raw.size()
     }
 
-    /// Lock the handle and return an immutable reference to its contents.
-    ///
-    /// The handle is automatically unlocked when the guard is dropped.
+    /// The block's start now, unlocked: valid only until the next call that
+    /// can move memory (only a Memory Manager call moves a block).
     #[inline]
-    pub fn lock(&self) -> MacStringRef<'_> {
-        let ptr = self.raw.lock();
-        MacStringRef {
-            string: self,
-            ptr: ptr as *const u8,
-        }
+    fn data(&self) -> *mut u8 {
+        unsafe { self.raw.master_ptr() }
     }
 
-    /// Lock the handle and return a mutable reference to its contents.
-    ///
-    /// The handle is automatically unlocked when the guard is dropped.
+    /// Locks the block (moving it high first when `high`).
+    #[inline]
+    fn hold(&mut self, high: bool) -> (Hold, *mut u8) {
+        // Safety: the handle is valid and never purgeable, and `&mut self`
+        // (which the guard keeps) keeps every other use of it away.
+        unsafe { Hold::take(self.raw.as_raw(), high) }
+    }
+
+    /// Locks the block where it is and gives a guard that derefs to `&mstr`:
+    /// for a short access that allocates nothing while the guard lives. Its
+    /// state is put back when the guard is dropped.
+    #[inline]
+    pub fn lock(&mut self) -> MacStringRef<'_> {
+        let (hold, ptr) = self.hold(false);
+        MacStringRef { _hold: hold, string: self, ptr }
+    }
+
+    /// Locks the block where it is and gives a guard to change the string.
     #[inline]
     pub fn lock_mut(&mut self) -> MacStringRefMut<'_> {
-        let ptr = self.raw.lock();
-        MacStringRefMut {
-            string: self,
-            ptr: ptr as *mut u8,
-        }
+        let (hold, ptr) = self.hold(false);
+        MacStringRefMut { hold, string: self, ptr, high: false }
     }
 
-    /// Move the handle high in the heap, then lock for immutable access.
+    /// Moves the block high, then locks it for reading: for a long lock, or
+    /// one held while memory is allocated.
     #[inline]
-    pub fn lock_high(&self) -> MacStringRef<'_> {
-        let ptr = self.raw.lock_high();
-        MacStringRef {
-            string: self,
-            ptr: ptr as *const u8,
-        }
+    pub fn lock_high(&mut self) -> MacStringRef<'_> {
+        let (hold, ptr) = self.hold(true);
+        MacStringRef { _hold: hold, string: self, ptr }
     }
 
-    /// Move the handle high in the heap, then lock for mutable access.
+    /// Moves the block high, then locks it for changing (a push that grows
+    /// the block moves it high again).
     #[inline]
     pub fn lock_high_mut(&mut self) -> MacStringRefMut<'_> {
-        let ptr = self.raw.lock_high();
-        MacStringRefMut {
-            string: self,
-            ptr: ptr as *mut u8,
-        }
+        let (hold, ptr) = self.hold(true);
+        MacStringRefMut { hold, string: self, ptr, high: true }
     }
 
     /// Clear the string.
@@ -329,11 +330,10 @@ impl MacString {
             self.grow()?;
         }
 
-        let ptr = self.raw.lock();
+        // Nothing moves the block between reading its address and the write.
         unsafe {
-            ptr::write((ptr as *mut u8).add(len), byte);
+            ptr::write(self.data().add(len), byte);
         }
-        self.raw.unlock();
         self.len.set(len + 1);
         Ok(())
     }
@@ -394,11 +394,11 @@ impl MacString {
         self.reserve(bytes.len())?;
 
         let len = self.len.get();
-        let ptr = self.raw.lock();
+        // Nothing moves the block during the copy (the bytes cannot be this
+        // string's, which is borrowed mutably).
         unsafe {
-            ptr::copy_nonoverlapping(bytes.as_ptr(), (ptr as *mut u8).add(len), bytes.len());
+            ptr::copy_nonoverlapping(bytes.as_ptr(), self.data().add(len), bytes.len());
         }
-        self.raw.unlock();
         self.len.set(len + bytes.len());
         Ok(())
     }
@@ -441,14 +441,17 @@ impl MacString {
         self.raw.resize(new_cap)
     }
 
-    /// Apply a function to the string contents while locked.
+    /// Apply a function to the string contents, the block locked where it is
+    /// while `f` runs (its state is put back after). Takes `&self`: calls
+    /// nest.
     #[inline]
     pub fn with<F, R>(&self, f: F) -> R
     where
         F: FnOnce(&mstr) -> R,
     {
-        let guard = self.lock();
-        f(&*guard)
+        // Safety: the block holds `len` bytes; `f` can reach only `&self`
+        // methods, none of which changes the string.
+        unsafe { crate::handle::with_slice(self.raw.as_raw(), self.len.get(), |bytes: &[u8]| f(mstr::from_bytes(bytes))) }
     }
 
     /// Apply a mutating function to the string contents while locked.
@@ -482,10 +485,10 @@ impl !Send for MacString {} // nor Sync: the Memory Manager is the main thread's
 // MacStringRef - Immutable locked access
 // ============================================================================
 
-/// An immutable reference to locked MacString data.
-///
-/// Derefs to `&[u8]` for easy access to the MacRoman bytes.
+/// A guard to read a `MacString`, the block locked; derefs to `&mstr`.
+/// When dropped it puts the handle's state back.
 pub struct MacStringRef<'a> {
+    _hold: Hold,
     string: &'a MacString,
     ptr: *const u8,
 }
@@ -530,21 +533,19 @@ impl Deref for MacStringRef<'_> {
     }
 }
 
-impl Drop for MacStringRef<'_> {
-    #[inline]
-    fn drop(&mut self) {
-        self.string.raw.unlock();
-    }
-}
 
 // ============================================================================
 // MacStringRefMut - Mutable locked access
 // ============================================================================
 
-/// A mutable reference to locked MacString data.
+/// A guard to change a `MacString`, the block locked. When dropped it puts
+/// the handle's state back.
 pub struct MacStringRefMut<'a> {
+    hold: Hold,
     string: &'a mut MacString,
     ptr: *mut u8,
+    /// Locked high (a grow locks it high again).
+    high: bool,
 }
 
 impl<'a> MacStringRefMut<'a> {
@@ -623,10 +624,14 @@ impl<'a> MacStringRefMut<'a> {
     pub fn try_push(&mut self, byte: u8) -> Result<(), HandleError> {
         let len = self.string.len.get();
         if len >= self.string.capacity() {
-            // Unlock, grow, re-lock and update the pointer even when the grow fails (the guard keeps using it).
-            self.string.raw.unlock();
+            // Put the state back for the grow, then lock again and refresh the
+            // pointer even when the grow fails (the guard keeps using it).
+            self.hold = Hold::NONE;
             let grown = self.string.grow();
-            self.ptr = self.string.raw.lock() as *mut u8; grown?; // one line, so later panic locations keep their line numbers
+            let (hold, ptr) = self.string.hold(self.high);
+            self.hold = hold;
+            self.ptr = ptr;
+            grown?;
         }
 
         unsafe {
@@ -683,12 +688,6 @@ impl core::ops::DerefMut for MacStringRefMut<'_> {
     }
 }
 
-impl Drop for MacStringRefMut<'_> {
-    #[inline]
-    fn drop(&mut self) {
-        self.string.raw.unlock();
-    }
-}
 
 // ============================================================================
 // Iterators
@@ -696,7 +695,7 @@ impl Drop for MacStringRefMut<'_> {
 
 /// Iterator over MacString characters as Unicode.
 ///
-/// This locks the string for the duration of iteration.
+/// This locks the string (where it is) for the duration of iteration.
 #[cfg(feature = "utf8")]
 pub struct MacStringChars<'a> {
     guard: MacStringRef<'a>,
@@ -706,7 +705,7 @@ pub struct MacStringChars<'a> {
 #[cfg(feature = "utf8")]
 impl<'a> MacStringChars<'a> {
     /// Create a new iterator over the string's characters.
-    pub fn new(string: &'a MacString) -> Self {
+    pub fn new(string: &'a mut MacString) -> Self {
         Self {
             guard: string.lock(),
             pos: 0,
@@ -787,7 +786,7 @@ mod interop_impls {
         /// The text in UTF-8 (every Mac OS Roman byte is a character).
         #[inline]
         fn from(string: &MacString) -> Self {
-            crate::strings::from_macroman(string.lock().as_slice())
+            string.with(|text| crate::strings::from_macroman(text.as_bytes()))
         }
     }
 }

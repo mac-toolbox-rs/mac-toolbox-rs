@@ -563,9 +563,9 @@ mod interop_impls {
 }
 
 // ============================================================================
-// A resource's data in a handle of the program's own, to lend or pin (see
-// mac-toolbox-base's `handle::Lent`). In a module of its own, at the end, as
-// above.
+// A resource's data in a handle of the program's own, to lock, lend or pin
+// (see mac-toolbox-base's `handle::Locked`). In a module of its own, at the
+// end, as above.
 // ============================================================================
 
 mod handle_impls {
@@ -580,7 +580,7 @@ mod handle_impls {
         /// loaded or there is no memory for the copy. Main thread only.
         ///
         /// This is how a resource's data goes to threads: lend the copy
-        /// (`lend()`, for `std::thread::scope` workers) or pin it (`pin()`,
+        /// (`lock_high()`, for `std::thread::scope` workers) or pin it (`pin()`,
         /// feature `std`), which the borrow checker guards as for any other
         /// handle. The resource's own handle is never lent: the Resource
         /// Manager owns it, `Resource` is `Copy`, and the Toolbox and other

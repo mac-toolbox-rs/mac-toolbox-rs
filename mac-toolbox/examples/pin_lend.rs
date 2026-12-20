@@ -5,8 +5,8 @@
 //! `RawHandle::try_new_large`) and gives it to threads in the two ways the
 //! framework has, in safe Rust:
 //!
-//! 1. **Lend** (`lend_mut`, `lend`): the main thread locks the handle and
-//!    gets a guard; four `std::thread::scope` workers each take a quarter
+//! 1. **Lend** (`lock_high_mut`, `lock_high`): the main thread locks the
+//!    handle high and gets a guard; four `std::thread::scope` workers each take a quarter
 //!    of the slice, first to fill it, then to checksum it. The borrow
 //!    checker makes them end before the guard unlocks the handle.
 //! 2. **Hand over** (`pin`): the handle becomes a `Pinned<[u8]>`, which is
@@ -185,7 +185,8 @@ mod program {
             let chunk = BUFFER / WORKERS;
             let mut on_threads = 0;
             {
-                let mut lent = buffer.lend_mut();
+                // High: the main thread goes on while the workers run.
+                let mut lent = buffer.lock_high_mut();
                 thread::scope(|s| {
                     for (k, part) in lent.chunks_mut(chunk).enumerate() {
                         // Each worker gets its own `&mut [u8]` quarter.
@@ -205,7 +206,7 @@ mod program {
             } // every worker has ended; the handle's state is put back here
             let mut sums = [0u32; WORKERS];
             {
-                let lent = buffer.lend();
+                let lent = buffer.lock_high();
                 let whole: &[u8] = &lent;
                 thread::scope(|s| {
                     let mut handles = Vec::new();
@@ -309,7 +310,8 @@ mod program {
             // The worker's sum is that of the bytes that came back, and every
             // 61st byte is what the rounds make of the pattern.
             let (here, sampled) = {
-                let lent = buffer.lend();
+                // A short read on the main thread: locked where it is.
+                let lent = buffer.lock();
                 let sampled = (0..BUFFER).step_by(61).all(|i| lent[i] == (0..ROUNDS).fold(pattern(i), round));
                 (checksum(0, &lent), sampled)
             };
@@ -343,7 +345,7 @@ mod program {
                 return;
             };
             let (sum, on_thread) = {
-                let lent = copy.lend();
+                let lent = copy.lock_high();
                 let bytes: &[u8] = &lent;
                 if self.threads {
                     thread::scope(|s| (s.spawn(move || checksum(0, bytes)).join().unwrap_or(0), true))

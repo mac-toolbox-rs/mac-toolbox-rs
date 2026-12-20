@@ -13,15 +13,14 @@
 //! // Create from a Pascal string literal
 //! let s = StringHandle::from_pstr(p!("Hello, World!"));
 //!
-//! // Lock and access as &pstr
-//! let guard = s.lock();
-//! unsafe { SetWTitle(window, guard.as_ptr()); }
+//! // Lend it as &pstr to a closure (or lock it: `s.lock()` takes `&mut`)
+//! s.with(|text| unsafe { SetWTitle(window, text.as_ptr()) });
 //! ```
 
 use core::ops::Deref;
 use core::ptr;
 
-use crate::handle::{HandleError, RawHandle};
+use crate::handle::{HandleError, Hold, RawHandle};
 use crate::strings::pstr;
 
 #[cfg(feature = "utf8")]
@@ -47,7 +46,7 @@ use crate::encoding::{char_to_macroman, macroman_to_char};
 /// use mac_toolbox::collections::StringHandle;
 /// use mac_toolbox::p;
 ///
-/// let s = StringHandle::from_pstr(p!("Hello"));
+/// let mut s = StringHandle::from_pstr(p!("Hello"));
 /// let guard = s.lock();
 /// assert_eq!(guard.len(), 5);
 /// ```
@@ -106,12 +105,11 @@ impl StringHandle {
         let len = s.len();
         let handle = Self::try_with_capacity(len + 1)?;
 
-        let ptr = handle.raw.lock();
+        // Nothing moves the block between reading its address and the copy.
         unsafe {
             // Copy the entire Pascal string (length byte + chars)
-            ptr::copy_nonoverlapping(s.as_raw_bytes().as_ptr(), ptr as *mut u8, len + 1);
+            ptr::copy_nonoverlapping(s.as_raw_bytes().as_ptr(), handle.data(), len + 1);
         }
-        handle.raw.unlock();
 
         Ok(handle)
     }
@@ -137,16 +135,16 @@ impl StringHandle {
 
         let handle = Self::try_with_capacity(bytes.len() + 1)?;
 
-        let ptr = handle.raw.lock();
+        // Nothing moves the block between reading its address and the copy.
         unsafe {
+            let ptr = handle.data();
             // Write length byte
-            ptr::write(ptr as *mut u8, bytes.len() as u8);
+            ptr::write(ptr, bytes.len() as u8);
             // Write character bytes
             if !bytes.is_empty() {
-                ptr::copy_nonoverlapping(bytes.as_ptr(), (ptr as *mut u8).add(1), bytes.len());
+                ptr::copy_nonoverlapping(bytes.as_ptr(), ptr.add(1), bytes.len());
             }
         }
-        handle.raw.unlock();
 
         Ok(handle)
     }
@@ -172,9 +170,10 @@ impl StringHandle {
         let char_count = s.chars().count().min(MAX_LEN);
         let handle = Self::try_with_capacity(char_count + 1)?;
 
-        let ptr = handle.raw.lock();
+        // Nothing in the loop calls the Memory Manager (the encoding is a
+        // table lookup), so the block stays where it is without a lock.
         unsafe {
-            let base = ptr as *mut u8;
+            let base = handle.data();
             let mut pos = 1usize;
             for c in s.chars().take(MAX_LEN) {
                 let byte = char_to_macroman(c).unwrap_or(b'?');
@@ -184,7 +183,6 @@ impl StringHandle {
             // Write length byte
             ptr::write(base, (pos - 1) as u8);
         }
-        handle.raw.unlock();
 
         Ok(handle)
     }
@@ -210,13 +208,17 @@ impl StringHandle {
         Self::try_from_utf8_lossy(s).ok()
     }
 
+    /// The block's start now, unlocked: valid only until the next call that
+    /// can move memory (only a Memory Manager call moves a block).
+    #[inline]
+    fn data(&self) -> *mut u8 {
+        unsafe { self.raw.master_ptr() }
+    }
+
     /// Returns the length of the string in characters.
     #[inline]
     pub fn len(&self) -> usize {
-        let ptr = self.raw.lock();
-        let len = unsafe { *ptr } as usize;
-        self.raw.unlock();
-        len
+        unsafe { *self.data() as usize }
     }
 
     /// Returns true if the string is empty.
@@ -233,66 +235,68 @@ impl StringHandle {
         self.raw.as_raw()
     }
 
-    /// Lock the handle and return an immutable reference.
-    ///
-    /// The returned guard derefs to `&pstr`.
+    /// Locks the block (moving it high first when `high`).
     #[inline]
-    pub fn lock(&self) -> StringHandleRef<'_> {
-        let ptr = self.raw.lock();
-        StringHandleRef {
-            handle: self,
-            ptr: ptr as *const u8,
-        }
+    fn hold(&mut self, high: bool) -> (Hold, *mut u8) {
+        // Safety: the handle is valid and never purgeable, and `&mut self`
+        // (which the guard keeps) keeps every other use of it away.
+        unsafe { Hold::take(self.raw.as_raw(), high) }
     }
 
-    /// Lock the handle and return a mutable reference.
+    /// Locks the block where it is and gives a guard that derefs to
+    /// `&pstr`: for a short access that allocates nothing while the guard
+    /// lives. Its state is put back when the guard is dropped.
+    #[inline]
+    pub fn lock(&mut self) -> StringHandleRef<'_> {
+        let (hold, ptr) = self.hold(false);
+        StringHandleRef { _hold: hold, _handle: self, ptr }
+    }
+
+    /// Locks the block where it is and gives a guard to change the string.
     #[inline]
     pub fn lock_mut(&mut self) -> StringHandleRefMut<'_> {
-        let ptr = self.raw.lock();
-        StringHandleRefMut {
-            handle: self,
-            ptr: ptr as *mut u8,
-        }
+        let (hold, ptr) = self.hold(false);
+        StringHandleRefMut { hold, handle: self, ptr, high: false }
     }
 
-    /// Move the handle high in the heap, then lock for immutable access.
+    /// Moves the block high, then locks it for reading: for a long lock, or
+    /// one held while memory is allocated.
     #[inline]
-    pub fn lock_high(&self) -> StringHandleRef<'_> {
-        let ptr = self.raw.lock_high();
-        StringHandleRef {
-            handle: self,
-            ptr: ptr as *const u8,
-        }
+    pub fn lock_high(&mut self) -> StringHandleRef<'_> {
+        let (hold, ptr) = self.hold(true);
+        StringHandleRef { _hold: hold, _handle: self, ptr }
     }
 
-    /// Move the handle high in the heap, then lock for mutable access.
+    /// Moves the block high, then locks it for changing.
     #[inline]
     pub fn lock_high_mut(&mut self) -> StringHandleRefMut<'_> {
-        let ptr = self.raw.lock_high();
-        StringHandleRefMut {
-            handle: self,
-            ptr: ptr as *mut u8,
-        }
+        let (hold, ptr) = self.hold(true);
+        StringHandleRefMut { hold, handle: self, ptr, high: true }
     }
 
-    /// Apply a function to the string contents while locked.
+    /// Apply a function to the string contents, the block locked where it is
+    /// while `f` runs (its state is put back after). Takes `&self`: calls
+    /// nest.
     #[inline]
     pub fn with<F, R>(&self, f: F) -> R
     where
         F: FnOnce(&pstr) -> R,
     {
-        let guard = self.lock();
-        f(&*guard)
+        // Safety: the block holds the length byte and that many characters;
+        // `f` can reach only `&self` methods, none of which changes it.
+        unsafe {
+            crate::handle::with_slice(self.raw.as_raw(), self.len() + 1, |bytes: &[u8]| {
+                f(pstr::from_bytes_unchecked(bytes))
+            })
+        }
     }
 
     /// Clear the string.
     #[inline]
     pub fn clear(&mut self) {
-        let ptr = self.raw.lock();
         unsafe {
-            ptr::write(ptr as *mut u8, 0);
+            ptr::write(self.data(), 0);
         }
-        self.raw.unlock();
     }
 
     /// Reserve capacity for the string.
@@ -328,11 +332,11 @@ impl !Send for StringHandle {} // nor Sync: the Memory Manager is the main threa
 // StringHandleRef - Immutable locked access
 // ============================================================================
 
-/// An immutable reference to locked StringHandle data.
-///
-/// Derefs to `&pstr` for easy access to Pascal string methods.
+/// A guard to read a `StringHandle`, the block locked; derefs to `&pstr`.
+/// When dropped it puts the handle's state back.
 pub struct StringHandleRef<'a> {
-    handle: &'a StringHandle,
+    _hold: Hold,
+    _handle: &'a StringHandle,
     ptr: *const u8,
 }
 
@@ -370,21 +374,19 @@ impl Deref for StringHandleRef<'_> {
     }
 }
 
-impl Drop for StringHandleRef<'_> {
-    #[inline]
-    fn drop(&mut self) {
-        self.handle.raw.unlock();
-    }
-}
 
 // ============================================================================
 // StringHandleRefMut - Mutable locked access
 // ============================================================================
 
-/// A mutable reference to locked StringHandle data.
+/// A guard to change a `StringHandle`, the block locked. When dropped it
+/// puts the handle's state back.
 pub struct StringHandleRefMut<'a> {
+    hold: Hold,
     handle: &'a mut StringHandle,
     ptr: *mut u8,
+    /// Locked high (a grow locks it high again).
+    high: bool,
 }
 
 impl<'a> StringHandleRefMut<'a> {
@@ -433,12 +435,16 @@ impl<'a> StringHandleRefMut<'a> {
         // May need to resize
         let required = len + 2; // +1 for new char, +1 for length byte
         if required > self.handle.raw.size() {
-            self.handle.raw.unlock();
-            if self.handle.reserve(len + 1).is_err() {
-                self.ptr = self.handle.raw.lock() as *mut u8;
+            // The state is put back for the resize, then the lock taken again
+            // (and the pointer refreshed) whether or not it worked.
+            self.hold = Hold::NONE;
+            let reserved = self.handle.reserve(len + 1);
+            let (hold, ptr) = self.handle.hold(self.high);
+            self.hold = hold;
+            self.ptr = ptr;
+            if reserved.is_err() {
                 return false;
             }
-            self.ptr = self.handle.raw.lock() as *mut u8;
         }
 
         unsafe {
@@ -485,12 +491,6 @@ impl Deref for StringHandleRefMut<'_> {
     }
 }
 
-impl Drop for StringHandleRefMut<'_> {
-    #[inline]
-    fn drop(&mut self) {
-        self.handle.raw.unlock();
-    }
-}
 
 // ============================================================================
 // Iterators
@@ -498,7 +498,7 @@ impl Drop for StringHandleRefMut<'_> {
 
 /// Iterator over StringHandle characters as Unicode.
 ///
-/// This locks the string for the duration of iteration.
+/// This locks the string (where it is) for the duration of iteration.
 #[cfg(feature = "utf8")]
 pub struct StringHandleChars<'a> {
     guard: StringHandleRef<'a>,
@@ -508,7 +508,7 @@ pub struct StringHandleChars<'a> {
 #[cfg(feature = "utf8")]
 impl<'a> StringHandleChars<'a> {
     /// Create a new iterator over the string's characters.
-    pub fn new(handle: &'a StringHandle) -> Self {
+    pub fn new(handle: &'a mut StringHandle) -> Self {
         Self {
             guard: handle.lock(),
             pos: 0,
@@ -600,7 +600,7 @@ mod interop_impls {
         /// The text in UTF-8 (every Mac OS Roman byte is a character).
         #[inline]
         fn from(string: &StringHandle) -> Self {
-            crate::strings::from_macroman(string.lock().as_bytes())
+            string.with(|text| crate::strings::from_macroman(text.as_bytes()))
         }
     }
 }

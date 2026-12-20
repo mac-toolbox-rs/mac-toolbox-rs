@@ -594,8 +594,9 @@ impl TextEditId {
     /// ```
     #[inline]
     pub fn set_text_string(&self, text: &MacString) {
-        let guard = text.lock();
-        self.set_text(&*guard)
+        // `TESetText` copies the text; the string's block stays locked
+        // where it is for the call.
+        text.with(|text| self.set_text(text))
     }
 
     /// Copy the text content into a buffer.

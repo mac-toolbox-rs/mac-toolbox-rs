@@ -136,14 +136,13 @@ impl HandleFlags {
 /// ```rust,ignore
 /// use mac_toolbox::handle::RawHandle;
 ///
-/// let mut h = RawHandle::new(100)?;
+/// let mut h = RawHandle::new(100);
 ///
-/// // Lock before accessing
-/// let ptr = h.lock();
-/// unsafe {
-///     core::ptr::write(ptr as *mut u32, 42);
-/// }
-/// h.unlock();
+/// // Lock (where it is, for a short access) and write through the guard
+/// {
+///     let mut bytes = h.lock_mut();
+///     bytes[..4].copy_from_slice(&42u32.to_be_bytes());
+/// } // its state is put back here
 /// ```
 pub struct RawHandle {
     handle: NonNull<*mut u8>,
@@ -240,82 +239,6 @@ impl RawHandle {
     #[inline]
     pub fn try_new_temp(size: usize) -> Result<Self, HandleError> {
         Self::try_new_with_strategy(size, false, AllocStrategy::Temporary)
-    }
-
-    /// Allocate a new handle and return it already locked.
-    ///
-    /// This is useful for initialization patterns where you need to write
-    /// data immediately after allocation, avoiding a separate lock call.
-    ///
-    /// Returns the handle and a pointer to the locked data. The caller is
-    /// responsible for unlocking the handle when done.
-    ///
-    /// # Panics
-    ///
-    /// Panics if memory allocation fails. Use [`try_new_locked`](Self::try_new_locked) for a fallible version.
-    ///
-    /// # Example
-    ///
-    /// ```rust,ignore
-    /// let (handle, ptr) = RawHandle::new_locked(100);
-    /// unsafe {
-    ///     // Write data...
-    ///     core::ptr::write(ptr as *mut u32, 42);
-    /// }
-    /// handle.unlock();
-    /// ```
-    #[inline]
-    pub fn new_locked(size: usize) -> (Self, *mut u8) {
-        Self::try_new_locked(size).expect("RawHandle::new_locked: allocation failed")
-    }
-
-    /// Try to allocate a new handle and return it already locked.
-    #[inline]
-    pub fn try_new_locked(size: usize) -> Result<(Self, *mut u8), HandleError> {
-        Self::try_new_locked_with_strategy(size, false, AllocStrategy::Application)
-    }
-
-    /// Allocate a new zero-filled handle and return it already locked.
-    ///
-    /// # Panics
-    ///
-    /// Panics if memory allocation fails.
-    #[inline]
-    pub fn new_clear_locked(size: usize) -> (Self, *mut u8) {
-        Self::try_new_clear_locked(size).expect("RawHandle::new_clear_locked: allocation failed")
-    }
-
-    /// Try to allocate a new zero-filled handle and return it already locked.
-    #[inline]
-    pub fn try_new_clear_locked(size: usize) -> Result<(Self, *mut u8), HandleError> {
-        Self::try_new_locked_with_strategy(size, true, AllocStrategy::Application)
-    }
-
-    /// Allocate a new handle with the specified strategy and return it already locked.
-    ///
-    /// # Panics
-    ///
-    /// Panics if memory allocation fails.
-    #[inline]
-    pub fn new_locked_with_strategy(
-        size: usize,
-        clear: bool,
-        strategy: AllocStrategy,
-    ) -> (Self, *mut u8) {
-        Self::try_new_locked_with_strategy(size, clear, strategy)
-            .expect("RawHandle::new_locked_with_strategy: allocation failed")
-    }
-
-    /// Try to allocate a new handle with the specified strategy and return it already locked.
-    #[inline]
-    pub fn try_new_locked_with_strategy(
-        size: usize,
-        clear: bool,
-        strategy: AllocStrategy,
-    ) -> Result<(Self, *mut u8), HandleError> {
-        let handle = Self::try_new_with_strategy(size, clear, strategy)?;
-        let ptr = handle.lock();
-        Ok((handle, ptr))
     }
 
     /// Allocate a new handle with the specified allocation strategy.
@@ -444,40 +367,57 @@ impl RawHandle {
         HandleError::check()
     }
 
-    /// Lock the handle, preventing relocation.
+    /// Locks the block where it is (`HLock`) and gives its start, with no
+    /// guard: for FFI glue that keeps a block locked for a Toolbox manager
+    /// (a driver's buffer, say). Safe code locks with a guard instead
+    /// ([`lock`](Self::lock) and the rest), which puts the state back.
     ///
-    /// Returns the current pointer to the data.
-    #[inline]
-    pub fn lock(&self) -> *mut u8 {
-        unsafe {
-            sys::HLock(self.as_raw());
-            *self.handle.as_ptr()
-        }
-    }
-
-    /// Unlock the handle, allowing relocation.
-    #[inline]
-    pub fn unlock(&self) {
-        unsafe {
-            sys::HUnlock(self.as_raw());
-        }
-    }
-
-    /// Move the handle high in the heap, then lock it.
+    /// # Safety
     ///
-    /// This is the preferred way to lock handles for extended use,
-    /// as it reduces heap fragmentation.
+    /// The pointer is valid until the block is unlocked, resized or disposed
+    /// of; the caller keeps track of that. Nothing may be borrowing the
+    /// block's contents through a guard or a `with_bytes` closure when the
+    /// block is later unlocked with [`unlock_raw`](Self::unlock_raw).
     #[inline]
-    pub fn lock_high(&self) -> *mut u8 {
-        unsafe {
-            crate::compat::h_lock_hi(self.as_raw());
-            *self.handle.as_ptr()
-        }
+    pub unsafe fn lock_raw(&self) -> *mut u8 {
+        sys::HLock(self.as_raw());
+        *self.handle.as_ptr()
     }
 
-    /// Move the handle high in the heap without locking.
+    /// [`lock_raw`](Self::lock_raw), moving the block high first when it is
+    /// in the application heap (`HLockHi`; `MoveHHi` is skipped on the 64K
+    /// ROM): for a block that stays locked a long time.
+    ///
+    /// # Safety
+    ///
+    /// As [`lock_raw`](Self::lock_raw); the block may move (the move comes
+    /// before the lock), so no pointer into it may be in use.
     #[inline]
-    pub fn move_high(&self) {
+    pub unsafe fn lock_high_raw(&self) -> *mut u8 {
+        if sys::HandleZone(self.as_raw()) == sys::ApplicationZone() {
+            crate::compat::move_hhi(self.as_raw());
+        }
+        sys::HLock(self.as_raw());
+        *self.handle.as_ptr()
+    }
+
+    /// Unlocks the block (`HUnlock`), whatever locked it.
+    ///
+    /// # Safety
+    ///
+    /// Nothing may be using a pointer into the block after this (the next
+    /// allocation may move it): no guard of this handle and no closure of
+    /// `with_bytes` may be alive, and no pointer from
+    /// [`lock_raw`](Self::lock_raw) may be used again.
+    #[inline]
+    pub unsafe fn unlock_raw(&self) {
+        sys::HUnlock(self.as_raw());
+    }
+
+    /// Moves the block high in the heap (`MoveHHi`) without locking it.
+    /// Takes `&mut self`: no guard can be alive.
+    #[inline]
+    pub fn move_high(&mut self) {
         unsafe {
             crate::compat::move_hhi(self.as_raw());
         }
@@ -512,8 +452,10 @@ impl RawHandle {
     /// Make the handle purgeable.
     ///
     /// Purgeable handles may have their data discarded under memory pressure.
+    /// Takes `&mut self`: no guard can be alive (a locked block is not
+    /// purged, but its state would be put back purgeable).
     #[inline]
-    pub fn make_purgeable(&self) {
+    pub fn make_purgeable(&mut self) {
         unsafe {
             sys::HPurge(self.as_raw());
         }
@@ -521,7 +463,7 @@ impl RawHandle {
 
     /// Make the handle non-purgeable.
     #[inline]
-    pub fn make_non_purgeable(&self) {
+    pub fn make_non_purgeable(&mut self) {
         unsafe {
             sys::HNoPurge(self.as_raw());
         }
@@ -548,8 +490,9 @@ impl RawHandle {
     ///
     /// Restores the lock, purgeable, and resource status of the handle.
     /// Typically used with `get_flags` to save and restore handle state.
+    /// Takes `&mut self`: no guard can be alive (one could be unlocked).
     #[inline]
-    pub fn set_flags(&self, flags: HandleFlags) {
+    pub fn set_flags(&mut self, flags: HandleFlags) {
         unsafe {
             crate::compat::h_set_state(self.as_raw(), flags.to_raw());
         }
@@ -628,39 +571,24 @@ mod interop_impls {
             Ok(handle)
         }
 
-        /// Calls `f` with the handle's bytes, the block kept from moving while
-        /// `f` runs (its locked state is put back after). A purged handle is
-        /// given as no bytes.
+        /// Calls `f` with the handle's bytes, the block locked where it is
+        /// while `f` runs (its state is put back after). A purged handle is
+        /// given as no bytes. Takes `&self`: calls nest.
         #[inline]
         pub fn with_bytes<R>(&self, f: impl FnOnce(&[u8]) -> R) -> R {
-            let h = self.as_raw();
-            unsafe {
-                let size = self.size();
-                if size == 0 || (*h).is_null() {
-                    return f(&[]);
-                }
-                let state = crate::compat::h_get_state(h);
-                sys::HLock(h);
-                let result = f(core::slice::from_raw_parts(*h as *const u8, size));
-                crate::compat::h_set_state(h, state);
-                result
-            }
+            let size = if self.is_purged() { 0 } else { self.size() };
+            // Safety: the handle is ours and loaded (or `size` is 0, and
+            // nothing is locked); `f` can reach only `&self` methods, none
+            // of which unlocks, moves or resizes the block.
+            unsafe { crate::handle::with_slice(self.as_raw(), size, f) }
         }
 
         /// [`with_bytes`](Self::with_bytes), to change them.
         #[inline]
         pub fn with_bytes_mut<R>(&mut self, f: impl FnOnce(&mut [u8]) -> R) -> R {
-            let h = self.as_raw();
-            unsafe {
-                let size = self.size();
-                if size == 0 || (*h).is_null() {
-                    return f(&mut []);
-                }
-                let state = crate::compat::h_get_state(h);
-                sys::HLock(h);
-                let result = f(core::slice::from_raw_parts_mut(*h as *mut u8, size));
-                crate::compat::h_set_state(h, state);
-                result
+            match self.try_lock_mut() {
+                Ok(mut bytes) => f(&mut bytes),
+                Err(_) => f(&mut []),
             }
         }
     }
@@ -722,7 +650,7 @@ mod large_impls {
         /// [`crate::compat::has_temp_memory`]. On older systems (a Macintosh
         /// Plus with System 3 has no Gestalt) and when temporary memory is
         /// short, the block comes from the application heap: a handle either
-        /// way, with every Memory Manager call, to lend or pin.
+        /// way, with every Memory Manager call, to lock, lend or pin.
         #[inline]
         pub fn try_new_large(size: usize) -> Result<Self, HandleError> {
             crate::main_thread::assert_main("handle::RawHandle::try_new_large");

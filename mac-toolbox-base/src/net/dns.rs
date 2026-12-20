@@ -28,7 +28,7 @@ const DEFAULT_INTERNET_SERVICES: isize = -3;
 /// let resolver = DnsResolver::new()?;
 ///
 /// // Resolve a hostname
-/// let addrs = resolver.resolve("www.example.com")?;
+/// let mut addrs = resolver.resolve("www.example.com")?;
 /// let guard = addrs.lock();
 /// for addr in guard.iter() {
 ///     // Use the address...
@@ -122,8 +122,7 @@ impl DnsResolver {
     /// Use [`resolve`](DnsResolver::resolve) if you need all addresses.
     pub fn resolve_one(&self, hostname: &str) -> OTResult<Ipv4Addr> {
         let addrs = self.resolve(hostname)?;
-        let guard = addrs.lock();
-        guard.first().copied().ok_or(OTError::HostUnreachable)
+        addrs.get(0).ok_or(OTError::HostUnreachable)
     }
 
     /// Perform a reverse DNS lookup.

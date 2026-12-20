@@ -66,8 +66,7 @@ fn main() {
 
     // Beep once for each address found (up to 5)
     {
-        let guard = addrs.lock();
-        let count = guard.len().min(5);
+        let count = addrs.len().min(5);
         for _ in 0..count {
             sys_beep(10);
             delay(15);
@@ -76,8 +75,9 @@ fn main() {
 
     // Try a reverse lookup on the first address
     {
-        let guard = addrs.lock();
-        if let Some(&ip) = guard.first() {
+        // A copy of the first address: the lookup allocates, so no lock is
+        // held across it.
+        if let Some(ip) = addrs.get(0) {
             match resolver.reverse_lookup(ip) {
                 Ok(_hostname) => {
                     // Reverse lookup successful - pattern of beeps

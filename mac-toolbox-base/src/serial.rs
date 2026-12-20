@@ -185,7 +185,12 @@ impl SerialPort {
         let size = size.min(32_767);
         let handle = RawHandle::try_new_with_strategy(size, true, crate::handle::AllocStrategy::Application)
             .map_err(|_| OsError(-108))?;
-        let start = handle.lock();
+        // Locked high for as long as the port has it (the driver writes into
+        // it at interrupt time); disposed of when it is replaced or the port
+        // closes, after the driver has its own buffer back.
+        // Safety: the handle is new and ours; nothing borrows its contents,
+        // and it is never unlocked while the driver has it.
+        let start = unsafe { handle.lock_high_raw() };
         #[repr(C, packed(2))]
         struct SetBuf {
             buffer: *mut u8,

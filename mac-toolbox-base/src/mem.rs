@@ -100,8 +100,8 @@ pub fn has_room(bytes: usize) -> bool {
 
 /// Purge the application heap: every unlocked purgeable block is released
 /// (`PurgeMem`), until `needed` contiguous bytes are free (`usize::MAX` for
-/// all). A pinned block (`handle::Pinned`) or a lent one is locked and
-/// unpurgeable, and stays.
+/// all). A pinned block (`handle::Pinned`) or a locked one (a guard of
+/// `lock()`, `lock_high()` and the like is alive) stays.
 #[inline]
 pub fn purge_mem(needed: usize) {
     crate::main_thread::assert_main("mem::purge_mem");

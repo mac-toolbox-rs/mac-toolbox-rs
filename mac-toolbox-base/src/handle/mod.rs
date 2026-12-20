@@ -28,25 +28,36 @@
 //! Memory Manager's relocatable blocks and belong to the main thread (none of
 //! these types is `Send`). Threads reach a handle's bytes in two ways:
 //!
-//! - **Lend** (scoped): `lend()` / `lend_mut()` on [`RawHandle`],
-//!   [`Handle<T>`] and `HVec<T>` give a
-//!   [`Lent`] / [`LentMut`] guard. It stays on the main thread and holds
-//!   `&mut` of the handle, and it derefs to a slice that
-//!   `std::thread::scope` workers may borrow. A resource's data is lent
-//!   through a copy of its own (`Resource::to_handle`).
+//! - **Lend** (scoped): `lock_high()` / `lock_high_mut()` on [`RawHandle`],
+//!   [`Handle<T>`] and `HVec<T>` give a guard ([`Locked`] / [`LockedMut`],
+//!   or the vector's own). It stays on the main thread and holds `&mut` of
+//!   the handle, and it derefs to a slice that `std::thread::scope` workers
+//!   may borrow. A resource's data is lent through a copy of its own
+//!   (`Resource::to_handle`).
 //! - **Pin** (hand over, `std`): `pin()` consumes the handle and gives a
 //!   `Send` `Pinned`, which a long-running worker owns; `unpin()` on the
 //!   main thread gives the handle back.
 //!
-//! Either way the block is moved high (`MoveHHi`) before it is locked.
-//! **Lock high, briefly**: a locked block splits the heap's free space, so
-//! keep a lend to one job and a pin to the time a worker really holds the
-//! data.
+//! Either way the block is moved high (`MoveHHi`) before it is locked: the
+//! main thread goes on allocating while the workers hold it. **Lock high,
+//! briefly**: a locked block splits the heap's free space, so keep a lend to
+//! one job and a pin to the time a worker really holds the data.
 //!
-//! # Safety
+//! # Locking
 //!
-//! Handles must be locked before their contents can be accessed. The guard types
-//! (`HandleRef`) lock the handle and unlock it when dropped, similar to mutex guards.
+//! A handle's contents are reached through a guard that locks the block
+//! and, when dropped, puts back the state it found (`HGetState` and
+//! `HSetState`): `lock()` / `lock_mut()` lock the block where it is, for a
+//! short access; `lock_high()` / `lock_high_mut()` move it high first, for a
+//! long lock or one held while memory is allocated (see [`Locked`]'s
+//! module, `handle::lock`, for which to use when). Every one takes the
+//! handle by `&mut`, as does every method that changes its state
+//! (`make_purgeable`, `set_flags`, `move_high`, `resize`, ...), so nothing
+//! can unlock, move or dispose of the block under a guard. `with` (and
+//! `RawHandle::with_bytes`) take `&self` and lend the contents to a closure.
+//! [`Hrc`] is shared, so its guards count: the first one locks the block and
+//! the last one puts its state back, with `RefCell`'s rules for the mutable
+//! one.
 //!
 //! # Example
 //!
@@ -54,22 +65,22 @@
 //! use mac_toolbox::handle::Handle;
 //!
 //! // Allocate a handle
-//! let h = Handle::new(42u32)?;
+//! let mut h = Handle::new(42u32);
 //!
 //! // Lock and access the data
 //! {
 //!     let guard = h.lock();
 //!     assert_eq!(*guard, 42);
-//! } // Automatically unlocked here
+//! } // its state is put back here
 //!
 //! // Convenience methods
 //! let doubled = h.with(|val| *val * 2);
 //! h.with_mut(|val| *val = 100);
 //!
-//! // Move handle high in heap before locking (reduces fragmentation)
+//! // A long lock: moved high first (reduces fragmentation)
 //! {
 //!     let guard = h.lock_high();
-//!     // ... use data ...
+//!     // ... allocate, wait for events, use the data ...
 //! }
 //! ```
 
@@ -78,18 +89,16 @@ mod rc;
 mod typed;
 
 pub use self::raw::{AllocStrategy, HandleError, HandleFlags, HandleState, RawHandle};
-pub use self::rc::{Hrc, HrcRef};
-pub use self::typed::{Handle, HandleRef, HandleRefMut};
+pub use self::rc::{Hrc, HrcRef, HrcRefMut};
+pub use self::typed::Handle;
 
-// Lending and handing over (at the end: an item added before the others
-// would change how the compiler numbers what comes after it, and with it the
-// symbols of programs without std).
-mod lend;
+// Locking (the module docs say when to lock in place and when high), and handing over.
+pub mod lock;
 #[cfg(feature = "std")]
 mod pinned;
 
-pub(crate) use self::lend::{lend_elements, lend_elements_mut};
-pub use self::lend::{Lent, LentMut};
+pub(crate) use self::lock::{with_slice, Hold};
+pub use self::lock::{Locked, LockedMut};
 #[cfg(feature = "std")]
 pub(crate) use self::pinned::pin_elements;
 #[cfg(feature = "std")]

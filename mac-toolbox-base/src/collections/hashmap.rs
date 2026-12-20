@@ -9,7 +9,7 @@ use core::mem;
 use core::ptr;
 
 use super::hash::HHash;
-use crate::handle::{HandleError, RawHandle};
+use crate::handle::{HandleError, Hold, RawHandle};
 
 /// Default initial capacity for the hash map.
 const DEFAULT_CAPACITY: usize = 16;
@@ -43,8 +43,9 @@ impl<K, V> Default for Bucket<K, V> {
 /// # Locking
 ///
 /// Like other handle-based types, the map must be locked for access. The map
-/// provides both guard-based access (`lock`/`lock_mut`) and convenience methods
-/// that handle locking internally.
+/// provides both guard-based access (`lock`/`lock_mut`, which take `&mut` and
+/// put the handle's state back when dropped) and convenience methods that
+/// handle locking internally (`get` and `with` take `&self`).
 ///
 /// # Example
 ///
@@ -115,14 +116,14 @@ where
         let size = capacity * mem::size_of::<Bucket<K, V>>();
         let raw = RawHandle::try_new(size)?;
 
-        // Initialize all buckets to Empty
-        let ptr = raw.lock() as *mut Bucket<K, V>;
+        // Initialize all buckets to Empty (the loop calls nothing, so the
+        // block does not move: no lock is needed).
+        let ptr = unsafe { raw.master_ptr() } as *mut Bucket<K, V>;
         for i in 0..capacity {
             unsafe {
                 ptr::write(ptr.add(i), Bucket::Empty);
             }
         }
-        raw.unlock();
 
         Ok(HHashMap {
             raw,
@@ -150,40 +151,53 @@ where
         self.capacity.get()
     }
 
-    /// Lock the handle and return an immutable reference guard.
+    /// Locks the bucket array (moving it high first when `high`).
+    ///
+    /// # Safety
+    ///
+    /// The caller holds `&mut self` for as long as the lock lives, or holds
+    /// the lock only inside a call on `&self` (whose closures can reach no
+    /// method that changes the map).
     #[inline]
-    pub fn lock(&self) -> HHashMapRef<'_, K, V> {
-        let ptr = self.raw.lock() as *const Bucket<K, V>;
-        HHashMapRef { map: self, ptr }
+    unsafe fn hold(&self, high: bool) -> (Hold, *mut Bucket<K, V>) {
+        let (hold, start) = Hold::take(self.raw.as_raw(), high);
+        (hold, start as *mut Bucket<K, V>)
     }
 
-    /// Lock the handle and return a mutable reference guard.
+    /// Locks the bucket array where it is and gives a guard to read the map:
+    /// for a short access that allocates nothing while the guard lives. Its
+    /// state is put back when the guard is dropped.
+    #[inline]
+    pub fn lock(&mut self) -> HHashMapRef<'_, K, V> {
+        // Safety: the guard keeps `&mut self`.
+        let (hold, ptr) = unsafe { self.hold(false) };
+        HHashMapRef { _hold: hold, map: self, ptr }
+    }
+
+    /// Locks the bucket array where it is and gives a guard to change the map.
     #[inline]
     pub fn lock_mut(&mut self) -> HHashMapRefMut<'_, K, V> {
-        let ptr = self.raw.lock() as *mut Bucket<K, V>;
-        HHashMapRefMut { map: self, ptr }
+        // Safety: the guard keeps `&mut self`.
+        let (hold, ptr) = unsafe { self.hold(false) };
+        HHashMapRefMut { hold, map: self, ptr, high: false }
     }
 
-    /// Move the handle high in the heap, then lock for access.
+    /// Moves the bucket array high, then locks it for reading: for a long
+    /// lock, or one held while memory is allocated.
     #[inline]
-    pub fn lock_high(&self) -> HHashMapRef<'_, K, V> {
-        let ptr = self.raw.lock_high() as *const Bucket<K, V>;
-        HHashMapRef { map: self, ptr }
+    pub fn lock_high(&mut self) -> HHashMapRef<'_, K, V> {
+        // Safety: the guard keeps `&mut self`.
+        let (hold, ptr) = unsafe { self.hold(true) };
+        HHashMapRef { _hold: hold, map: self, ptr }
     }
 
-    /// Move the handle high in the heap, then lock for mutable access.
+    /// Moves the bucket array high, then locks it for changing (a grow moves
+    /// the new array high too).
     #[inline]
     pub fn lock_high_mut(&mut self) -> HHashMapRefMut<'_, K, V> {
-        let ptr = self.raw.lock_high() as *mut Bucket<K, V>;
-        HHashMapRefMut { map: self, ptr }
-    }
-
-    /// Compute the bucket index for a key.
-    #[inline]
-    fn bucket_index(&self, key: &K) -> usize {
-        let hash = key.hhash() as usize;
-        // Use capacity - 1 as mask (capacity is always power of two)
-        hash & (self.capacity.get() - 1)
+        // Safety: the guard keeps `&mut self`.
+        let (hold, ptr) = unsafe { self.hold(true) };
+        HHashMapRefMut { hold, map: self, ptr, high: true }
     }
 
     /// Insert a key-value pair into the map.
@@ -210,9 +224,10 @@ where
     /// be stored: no free bucket and no memory to grow.
     pub fn try_insert(&mut self, key: K, value: V) -> Result<Option<V>, HandleError> {
         let grown = if self.needs_grow() { self.rehash() } else { Ok(()) };
-        let ptr = self.raw.lock() as *mut Bucket<K, V>;
+        // Locked while the key's hash and comparisons run (they may be the
+        // program's own code).
+        let (_hold, ptr) = unsafe { self.hold(false) };
         let placed = unsafe { place(ptr, self.capacity.get(), &self.len, key, value) };
-        self.raw.unlock();
         stored(placed, grown)
     }
 
@@ -227,39 +242,7 @@ where
     ///
     /// Returns `Some(value)` if the key exists, `None` otherwise.
     pub fn get(&self, key: &K) -> Option<V> {
-        let capacity = self.capacity.get();
-        let mut index = self.bucket_index(key);
-
-        let ptr = self.raw.lock() as *const Bucket<K, V>;
-
-        for _ in 0..capacity {
-            let bucket = unsafe { &*ptr.add(index) };
-
-            match bucket {
-                Bucket::Empty => {
-                    self.raw.unlock();
-                    return None;
-                }
-                Bucket::Tombstone => {
-                    // Continue searching
-                }
-                Bucket::Occupied {
-                    key: ref existing_key,
-                    value,
-                } => {
-                    if existing_key == key {
-                        let v = *value;
-                        self.raw.unlock();
-                        return Some(v);
-                    }
-                }
-            }
-
-            index = (index + 1) & (capacity - 1);
-        }
-
-        self.raw.unlock();
-        None
+        self.with(|map| map.get(key))
     }
 
     /// Check if the map contains a key.
@@ -271,47 +254,14 @@ where
     ///
     /// Returns `Some(value)` if the key existed, `None` otherwise.
     pub fn remove(&mut self, key: &K) -> Option<V> {
-        let capacity = self.capacity.get();
-        let mut index = self.bucket_index(key);
-
-        let ptr = self.raw.lock() as *mut Bucket<K, V>;
-
-        for _ in 0..capacity {
-            let bucket = unsafe { &mut *ptr.add(index) };
-
-            match bucket {
-                Bucket::Empty => {
-                    self.raw.unlock();
-                    return None;
-                }
-                Bucket::Tombstone => {
-                    // Continue searching
-                }
-                Bucket::Occupied {
-                    key: ref existing_key,
-                    value,
-                } => {
-                    if existing_key == key {
-                        let v = *value;
-                        *bucket = Bucket::Tombstone;
-                        self.len.set(self.len.get() - 1);
-                        self.raw.unlock();
-                        return Some(v);
-                    }
-                }
-            }
-
-            index = (index + 1) & (capacity - 1);
-        }
-
-        self.raw.unlock();
-        None
+        self.lock_mut().remove(key)
     }
 
     /// Clear all entries from the map.
     pub fn clear(&mut self) {
         let capacity = self.capacity.get();
-        let ptr = self.raw.lock() as *mut Bucket<K, V>;
+        // The loop calls nothing, so the block does not move.
+        let ptr = unsafe { self.raw.master_ptr() } as *mut Bucket<K, V>;
 
         for i in 0..capacity {
             unsafe {
@@ -320,7 +270,6 @@ where
         }
 
         self.len.set(0);
-        self.raw.unlock();
     }
 
     /// Rehash the map to a larger capacity.
@@ -339,10 +288,11 @@ where
             .ok_or(HandleError::OutOfMemory)?;
         let new_raw = RawHandle::try_new(new_size)?;
 
-        // Both blocks are locked while entries are copied: nothing here
-        // allocates, so neither can move, but locking keeps that true.
-        let src = self.raw.lock() as *const Bucket<K, V>;
-        let dst = new_raw.lock() as *mut Bucket<K, V>;
+        // Both blocks are locked while entries are copied: the keys' hashes
+        // may be the program's own code. Each lock puts its state back.
+        let (old_hold, src) = unsafe { self.hold(false) };
+        let (new_hold, dst) = unsafe { Hold::take(new_raw.as_raw(), false) };
+        let dst = dst as *mut Bucket<K, V>;
         for i in 0..new_capacity {
             unsafe { ptr::write(dst.add(i), Bucket::Empty) };
         }
@@ -359,8 +309,8 @@ where
                 count += 1;
             }
         }
-        new_raw.unlock();
-        self.raw.unlock();
+        drop(new_hold);
+        drop(old_hold);
 
         // The old bucket array is disposed when `_old` drops.
         let _old = mem::replace(&mut self.raw, new_raw);
@@ -369,13 +319,18 @@ where
         Ok(())
     }
 
-    /// Apply a function to the map while locked.
+    /// Apply a function to the map, the bucket array locked where it is
+    /// while `f` runs (its state is put back after). Takes `&self`: calls
+    /// nest.
     #[inline]
     pub fn with<F, R>(&self, f: F) -> R
     where
         F: FnOnce(&HHashMapRef<'_, K, V>) -> R,
     {
-        let guard = self.lock();
+        // Safety: the guard lives only in this call, and `f` gets it by
+        // reference, with `&self` methods only, none of which changes the map.
+        let (hold, ptr) = unsafe { self.hold(false) };
+        let guard = HHashMapRef { _hold: hold, map: self, ptr };
         f(&guard)
     }
 
@@ -391,7 +346,7 @@ where
 
     /// Move the handle high in the heap without locking.
     #[inline]
-    pub fn move_high(&self) {
+    pub fn move_high(&mut self) {
         self.raw.move_high();
     }
 }
@@ -408,9 +363,10 @@ impl<K, V> Drop for HHashMap<K, V> {
 
 /// An immutable reference guard for `HHashMap`.
 ///
-/// This locks the handle and provides read access. When dropped,
-/// the handle is automatically unlocked.
+/// This locks the handle and provides read access. When dropped, the
+/// handle's state is put back.
 pub struct HHashMapRef<'a, K, V> {
+    _hold: Hold,
     map: &'a HHashMap<K, V>,
     ptr: *const Bucket<K, V>,
 }
@@ -479,12 +435,6 @@ where
     }
 }
 
-impl<K, V> Drop for HHashMapRef<'_, K, V> {
-    #[inline]
-    fn drop(&mut self) {
-        self.map.raw.unlock();
-    }
-}
 
 // ============================================================================
 // HHashMapRefMut - Mutable locked access
@@ -492,11 +442,14 @@ impl<K, V> Drop for HHashMapRef<'_, K, V> {
 
 /// A mutable reference guard for `HHashMap`.
 ///
-/// This locks the handle and provides read/write access. When dropped,
-/// the handle is automatically unlocked.
+/// This locks the handle and provides read/write access. When dropped, the
+/// handle's state is put back.
 pub struct HHashMapRefMut<'a, K, V> {
+    hold: Hold,
     map: &'a mut HHashMap<K, V>,
     ptr: *mut Bucket<K, V>,
+    /// Locked high (the grown array is locked high too).
+    high: bool,
 }
 
 impl<'a, K, V> HHashMapRefMut<'a, K, V>
@@ -554,14 +507,18 @@ where
     /// Try to insert a key-value pair, as [`HHashMap::try_insert`]: `Err`,
     /// and the map unchanged, only when the entry could not be stored.
     ///
-    /// When the table grows, the handle is unlocked for it (another handle
-    /// takes its place), then the new one is locked and the guard's pointer
-    /// updated, whether or not the grow worked.
+    /// When the table grows, the guard's lock is let go for it (its state
+    /// put back; another handle takes its place), then the map's handle is
+    /// locked and the guard's pointer updated, whether or not the grow
+    /// worked.
     pub fn try_insert(&mut self, key: K, value: V) -> Result<Option<V>, HandleError> {
         let grown = if self.map.needs_grow() {
-            self.map.raw.unlock();
+            self.hold = Hold::NONE;
             let grown = self.map.rehash();
-            self.ptr = self.map.raw.lock() as *mut Bucket<K, V>;
+            // Safety: the guard keeps the map's `&mut`.
+            let (hold, ptr) = unsafe { self.map.hold(self.high) };
+            self.hold = hold;
+            self.ptr = ptr;
             grown
         } else {
             Ok(())
@@ -627,12 +584,6 @@ where
     }
 }
 
-impl<K, V> Drop for HHashMapRefMut<'_, K, V> {
-    #[inline]
-    fn drop(&mut self) {
-        self.map.raw.unlock();
-    }
-}
 
 // ============================================================================
 // Inserting, for the map and its locked view. At the end (see the crate's
