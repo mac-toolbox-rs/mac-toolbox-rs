@@ -84,9 +84,9 @@ directly from them write paths into it.
 **The toolchain.** This needs a classic Mac Rust toolchain linked into rustup (`rustup
 toolchain link classic-mac /path/to/the/toolchain`): rustc with the targets built in, std
 prebuilt for both CPUs, and the linkers, C library and start code inside it. Such a toolchain
-is built from the sibling folders below (kirkbrauer/rust-classic-mac-toolchain builds the
-downloadable one). With it, a program needs none of the sibling folders and no
-`.cargo/config.toml`.
+is built from the sibling folders below (github.com/mac-toolbox-rs/toolchain builds the
+downloadable one; its `install.sh` links it into rustup as `classic-mac`). With it, a
+program needs none of the sibling folders and no `.cargo/config.toml`.
 
 On 68k, `mac-toolbox-sys` then links `prebuilt/m68k/full/libmtbglue68k.a` (with `std`:
 `prebuilt/m68k/std/`) instead of compiling its C glue with clang-retro's clang. `just
@@ -99,10 +99,12 @@ The compiler is upstream Rust with a small patch, built against clang-retro's LL
 
 | Folder | What it is |
 |---|---|
-| `rust-lang-rust` | github.com/mac-toolbox-rs/rust, branch `main`: upstream Rust plus the three targets and `extern "pascal"` (the classic Mac OS std port is on the local branch `std-macosclassic`, not yet merged) |
-| `clang-retro-llvm` | github.com/clang-retro/llvm, built in `build/`. rustc is built against it; its clang assembles the 68k start code and compiles the 68k glue |
-| `clang-retro-mac-sdk` | github.com/clang-retro/mac-sdk: the API definitions and the PEF and 68k linkers |
-| `libc-classic-mac-aux` | github.com/mac-toolbox-rs/libc, branch `aux` (A/UX only) |
+| `rust-lang-rust` | github.com/mac-toolbox-rs/rust, branch `main`: upstream Rust plus the three targets, `extern "pascal"` and the port of std to classic Mac OS (MP threads, unwinding) |
+| `clang-retro-llvm` | github.com/mac-toolbox-rs/llvm (a fork of clang-retro/llvm), branch `main`, built in `build/`. rustc is built against it; its clang assembles the 68k start code and compiles the 68k glue |
+| `clang-retro-mac-sdk` | github.com/mac-toolbox-rs/mac-sdk (a fork of clang-retro/mac-sdk), branch `main`: the API definitions, the PEF and 68k linkers, and the Mac half of the C library std runs over |
+| `clang-retro-picolibc` | github.com/clang-retro/picolibc: the portable half of that C library |
+| `libc-classic-mac-aux` | github.com/mac-toolbox-rs/libc, branch `aux` (checked out as the local branch `macosclassic`): the `libc` crate std is built against, for A/UX and classic Mac OS |
+| `toolchain-macos9/test-programs/rust-std/clib` | the C library a std program links (`MAC_CLIB`), built by `clib/build.sh` from the three folders above. It must be the MP library of mac-sdk `main`: std reads errno through `__mac_errno_location`, which an older C library lacks |
 | `toolchain-classic-mac-aux` | github.com/kirkbrauer/toolchain-classic-mac-aux: the A/UX linker and sysroot (A/UX only) |
 
 Build the compiler in `rust-lang-rust` (all parts in one command, or the sysroot loses the ones left out):
@@ -128,7 +130,7 @@ linker = "/path/to/mac-toolbox-rs/tools/mac-link-68k"
 linker = "/path/to/mac-toolbox-rs/tools/mac-link-aux"
 ```
 
-The `justfile` and `.vscode/settings.json` also name the sibling folders by absolute path; change `projects` at the top of the `justfile` and the paths in the settings file to match. `MAC_SDK`, `MAC_CLANG` and `AUX_TOOLS` override where `tools/mac_link.py` looks.
+The `justfile` finds the sibling folders as this repository's parent folder (`CLASSIC_MAC_PROJECTS` overrides it); `.vscode/settings.json` names them by absolute path, so change the paths there to match. `MAC_SDK`, `MAC_CLANG` and `AUX_TOOLS` override where `tools/mac_link.py` looks.
 
 ## Building
 
@@ -145,8 +147,12 @@ just test-gui                            # run the mac-toolbox-gui examples on t
 just build-facade-example facade_demo    # an example of the mac-toolbox crate (also -68k and -aux;
                                          #   facade_counter needs the feature: ... facade_counter gui)
 
-just check                               # type-check every crate for all three targets
+just build-std-example mac-toolbox-app std_demo      # a program that uses std (PowerPC;
+just build-std-example-68k mac-toolbox-app std_demo  #   RUSTC_BOOTSTRAP=1, -Zbuild-std)
+
+just check                               # check-glue, then type-check every crate for all three targets
 just check-resources                     # check the built resource forks with Apple's Rez and DeRez
+just compile-fail                        # the compile-fail suite: misuses that must not compile, both CPUs
 ```
 
 Plain cargo works too:
@@ -380,12 +386,13 @@ compare with each other; the framework's event loop, `wake_every` and the caret 
 as before. Time a std program measures itself is `Instant`, and its pauses are `thread::sleep`
 (which lets the program's other threads run; `os::delay` stopped them).
 
-On 68k that needs a C library whose clock cannot go back (clang-retro-mac-sdk 70e2201): a
+On 68k that needs a C library whose clock cannot go back (clang-retro-mac-sdk 33e97e4): a
 Quadra's `Microseconds` trap, which `Instant` and `thread::sleep` read, now and then gives one
 reading 83 ms ahead and the next back. With that C library `Instant` is monotonic and a sleep is
 never short (checked on a Quadra 800 and Mac OS 9). **A 68k program linked against an older C
-library, such as the toolchain's bundled one before that commit, still sees the jump, and with std
-the framework no longer has `tick_count` or `delay` to fall back on.** PowerPC was never affected.
+library, such as the one bundled with a toolchain built from sources before mac-sdk a81355b,
+still sees the jump, and with std the framework no longer has `tick_count` or `delay` to fall
+back on.** PowerPC was never affected.
 
 ### Toolbox interop
 
