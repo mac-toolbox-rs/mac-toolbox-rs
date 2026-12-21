@@ -161,7 +161,7 @@ Plain cargo works too:
 cargo build -p mac-toolbox-app --example toolbox_demo --release --target m68k-apple-macos
 ```
 
-A build writes `target/<target>/release/examples/<name>` (a Mac file with both forks; copy it with `ditto`) and `<name>.bin` (the same as MacBinary, for `hcopy -m` and emulators). The linker step adds the resource fork; there is no separate step. After rebuilding the compiler, run `cargo clean`.
+A build writes `target/<target>/release/examples/<name>` (a Mac file with both forks; copy it with `ditto`) and `<name>.bin` (the same as MacBinary, for `hcopy -m` and emulators). The linker step adds the resource fork; there is no separate step. After rebuilding the compiler, run `cargo clean`. The downloadable toolchain's cargo is newer and has another folder layout: there the `.bin` file of an example is `target/<target>/release/<name>.bin`.
 
 ## An application
 

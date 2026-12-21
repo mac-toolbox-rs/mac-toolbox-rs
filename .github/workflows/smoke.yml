@@ -57,12 +57,12 @@ jobs:
 
   run:
     needs: build
-    uses: mac-toolbox-rs/toolchain/.github/workflows/smoke-run.yml@8b6f25242c0c584b19abf6a4651d152ec7d49856
+    uses: mac-toolbox-rs/toolchain/.github/workflows/smoke-run.yml@069d34035806c4b7f5df8e8b2234fd13c7e9c675
     with:
       manifest: smoke/examples.toml
       programs-artifact: examples-programs
       machines: q800,os9-ppc,os9-68k
       shards: 3
-      runner-ref: 8b6f25242c0c584b19abf6a4651d152ec7d49856
+      runner-ref: 069d34035806c4b7f5df8e8b2234fd13c7e9c675
       os9: ${{ vars.SMOKE_OS9 }}
       name: examples
