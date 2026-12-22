@@ -221,7 +221,8 @@ pub mod rsrc {
 
 /// async/await over the Mac's own asynchronous calls (`mac-toolbox-async`).
 /// Feature `async`: `aio::spawn_local`, `aio::block_on`, `aio::time`,
-/// `aio::fs`, `aio::net`, `aio::serial`, `aio::io`, `aio::sync`.
+/// `aio::fs`, `aio::net`, `aio::serial`, `aio::io`, `aio::sync`, and with
+/// `std` the thread pool, `aio::pool`.
 #[cfg(feature = "async")]
 pub use mac_toolbox_async as aio;
 

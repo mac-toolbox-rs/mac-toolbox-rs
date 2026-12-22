@@ -88,8 +88,38 @@ mod mac {
         true
     }
 
-    /// Ends the main thread's idle wait from another thread (a mark only:
-    /// safe from an MP task).
+    /// The first task was spawned: the framework's modal dialogs and alerts
+    /// run passes from now on (`main_thread::set_modal_pass`).
+    #[cfg(feature = "alloc")]
+    pub(crate) fn tasks_started() {
+        mac_toolbox_base::main_thread::set_modal_pass(modal_pass);
+    }
+
+    #[cfg(feature = "alloc")]
+    fn modal_pass() {
+        crate::runtime::poll();
+    }
+
+    /// What std's threads are here: 2 preemptive tasks (Multiprocessing
+    /// Services), 1 cooperative threads, 0 none.
+    #[cfg(feature = "std")]
+    pub(crate) fn thread_mode() -> u8 {
+        #[cfg(not(target_os = "aux"))]
+        return match mac_toolbox_base::main_thread::__mac_thread_mode() {
+            0 => 0,
+            2 => 2,
+            _ => 1,
+        };
+        #[cfg(target_os = "aux")]
+        0
+    }
+
+    /// A pool thread starts (on a Mac `is_main` knows it by its stack).
+    #[cfg(feature = "std")]
+    pub(crate) fn enter_worker() {}
+
+    /// Ends the main thread's idle wait from another thread (safe from an
+    /// MP task).
     #[inline]
     pub(crate) fn wake_main() {
         #[cfg(feature = "std")]
@@ -329,9 +359,26 @@ mod host {
             true
         }
     }
-    pub(crate) fn is_main() -> bool {
-        true
+    std::thread_local! {
+        static WORKER: Cell<bool> = const { Cell::new(false) };
     }
+    /// Not a pool thread's: the test's own.
+    pub(crate) fn is_main() -> bool {
+        !WORKER.get()
+    }
+    #[cfg(feature = "std")]
+    pub(crate) fn enter_worker() {
+        WORKER.set(true)
+    }
+    /// The Mac the tests pretend to run on.
+    #[cfg(feature = "std")]
+    pub(crate) static MODE: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(2);
+    #[cfg(feature = "std")]
+    pub(crate) fn thread_mode() -> u8 {
+        MODE.load(SeqCst)
+    }
+    #[cfg(feature = "alloc")]
+    pub(crate) fn tasks_started() {}
     pub(crate) fn wake_main() {}
     pub(crate) fn shutdown_io() {}
     pub(crate) fn check_nest_stack(_depth: u32, _need: usize) {}

@@ -263,14 +263,16 @@ pub fn loop_sleep_ticks(idle: u32) -> u32 {
 /// It is optional and safe on any thread, the main one included, and on
 /// every system.
 ///
-/// It marks the wake, and calls nothing: the loop's next sleep is then 0, and
-/// mac-toolbox-gui runs `ui`. With cooperative threads (68k, PowerPC without
+/// It marks the wake: the loop's next sleep is then 0, and mac-toolbox-gui
+/// runs `ui`. With cooperative threads (68k, PowerPC without
 /// Multiprocessing Services) the main thread sees the mark as soon as the
-/// worker waits. A preemptive task on Mac OS 9 cannot end a `WaitNextEvent`
-/// that is already sleeping: the call that would, the Process Manager's
-/// `WakeUpProcess`, is not on Apple's list of calls a task may make, so the
-/// framework does not make it. The loop sees the mark at the end of its
-/// sleep, which is at most [`THREAD_SLEEP_TICKS`] while the worker runs.
+/// worker waits. From a preemptive task on Mac OS 9 it also ends the
+/// `WaitNextEvent` the main thread sleeps in, the way the C library wakes it
+/// for the calls it makes for its tasks (`__mac_mp_wake_main`: a small task
+/// of the library's own calls `WakeUpProcess`, where the system lets a task;
+/// one call per turn of the main thread). Where that cannot be done the loop
+/// sees the mark at the end of its sleep, which is at most
+/// [`THREAD_SLEEP_TICKS`] while the worker runs.
 /// Measured with `examples/threads_window.rs` (20 results each way, send to
 /// drawn): on a Quadra 800 (Mac OS 7.6.1) 17 to 20 ms on average without the
 /// call and 3 to 6 ms with it. Without std it does nothing.
@@ -320,6 +322,15 @@ pub extern "C" fn __mac_thread_mode() -> i32 {
     -1
 }
 
+/// The C library's way for a preemptive task to end the main thread's
+/// `WaitNextEvent` (mp.c); it does nothing on any other thread. Weak default
+/// (nothing: no such tasks) as for `__mac_threads_running`.
+#[cfg(all(feature = "std", not(target_os = "aux")))]
+#[doc(hidden)]
+#[no_mangle]
+#[linkage = "weak"]
+pub extern "C" fn __mac_mp_wake_main() {}
+
 #[cfg(all(feature = "std", not(target_os = "aux")))]
 mod waking {
     use core::sync::atomic::{AtomicBool, Ordering::SeqCst};
@@ -329,6 +340,7 @@ mod waking {
 
     pub(super) fn wake() {
         PENDING.store(true, SeqCst);
+        super::__mac_mp_wake_main();
     }
 
     #[inline]
@@ -349,31 +361,91 @@ mod waking {
     }
 }
 
+/// Has the framework's modal dialogs and alerts call `pass` on their null
+/// events from now on (feature `aio`): mac-toolbox-async gives its pass here
+/// when the program starts its first task, so that tasks go on while a
+/// dialog waits. Main thread.
+#[cfg(feature = "aio")]
+#[doc(hidden)]
+pub fn set_modal_pass(pass: fn()) {
+    modal::PASS.store(pass as *mut (), core::sync::atomic::Ordering::Relaxed);
+}
+
+/// The turn a filter of a modal dialog gives the rest of the program on a null
+/// event, or on an update event for another window: the threads' (std), then
+/// a pass of the tasks ([`set_modal_pass`]). A task may draw, and may wait for
+/// a dialog of its own, before this returns; a window it leaves in front of
+/// the dialog takes the dialog's events (Mac OS 9: the keys do nothing;
+/// System 7.5.3: system error 25).
+#[doc(hidden)]
+#[inline]
+pub fn modal_turn() {
+    #[cfg(all(feature = "std", not(target_os = "aux")))]
+    {
+        crate::console::mark_seen();
+        std::thread::yield_now();
+    }
+    #[cfg(any(feature = "aio", all(feature = "std", not(target_os = "aux"))))]
+    if let Some(pass) = modal::pass() {
+        pass();
+    }
+}
+
 /// The filter the framework's modal dialogs and alerts give the Dialog
 /// Manager (`ModalDialog`, `Alert`): none (null, the Dialog Manager's own
-/// handling) while no thread the program made is running. While one is, a
-/// filter that keeps the threads going on each null event (std's I/O from the
-/// threads, which the C library has the main thread do, and the cooperative
-/// threads of a 68k) and presses the default item for Return and Enter, as
-/// the Dialog Manager does without a filter. With `ticks` (mac-toolbox-gui's
+/// handling) while no thread the program made is running and it has started
+/// no async task. Else a filter that keeps the threads going on each null
+/// event (std's I/O from the threads, which the C library has the main
+/// thread do, and the cooperative threads of a 68k), runs a pass of the
+/// tasks ([`set_modal_pass`]), and presses the default item for Return and
+/// Enter, as the Dialog Manager does without a filter. With `ticks` (mac-toolbox-gui's
 /// modal windows) a null event after a [`wake`], while threads run, or just
 /// after the last of them ended, also ends `ModalDialog` with item 0, so that
 /// the dialog's `ui` runs and reads what they sent.
 ///
-/// While the filter is in use, System 7's handling of Escape and
-/// Command-period (the cancel button) is not there.
-#[cfg(all(feature = "std", not(target_os = "aux")))]
+/// While the filter is in use, Escape and Command-period do not press an
+/// alert's cancel button, as Mac OS 9 has them do without a filter (System
+/// 7.5.3 does not). `StdFilterProc` is no replacement: it presses only the
+/// items set with `SetDialogDefaultItem` and `SetDialogCancelItem`, so in a
+/// dialog without them Return would do nothing.
+#[cfg(any(feature = "aio", all(feature = "std", not(target_os = "aux"))))]
 #[doc(hidden)]
 pub fn modal_filter(ticks: bool) -> crate::sys::ModalFilterUPP {
     modal::filter(ticks)
 }
 
-#[cfg(all(feature = "std", not(target_os = "aux")))]
+/// Neither threads nor tasks: the Dialog Manager's own handling.
+#[cfg(not(any(feature = "aio", all(feature = "std", not(target_os = "aux")))))]
+#[doc(hidden)]
+#[inline(always)]
+pub fn modal_filter(_ticks: bool) -> crate::sys::ModalFilterUPP {
+    core::ptr::null_mut()
+}
+
+#[cfg(any(feature = "aio", all(feature = "std", not(target_os = "aux"))))]
 mod modal {
     use crate::sys;
     use core::sync::atomic::{AtomicBool, AtomicPtr, Ordering::Relaxed};
 
     static UPP: AtomicPtr<sys::RoutineDescriptor> = AtomicPtr::new(core::ptr::null_mut());
+    /// See `set_modal_pass`: a `fn()`, or null.
+    #[cfg(feature = "aio")]
+    pub(super) static PASS: AtomicPtr<()> = AtomicPtr::new(core::ptr::null_mut());
+
+    /// The tasks' pass, if the program has any.
+    #[inline]
+    pub(super) fn pass() -> Option<fn()> {
+        #[cfg(feature = "aio")]
+        {
+            let p = PASS.load(Relaxed);
+            if !p.is_null() {
+                // SAFETY: only `set_modal_pass` stores there, a `fn()`.
+                return Some(unsafe { core::mem::transmute::<*mut (), fn()>(p) });
+            }
+        }
+        None
+    }
+
     static TICKS: AtomicBool = AtomicBool::new(false);
     /// Threads were running at the filter's last pass, so one pass more is
     /// due when they have ended (the main thread's only).
@@ -393,9 +465,7 @@ mod modal {
         // meanwhile: it is the threads' turn as well.
         let turn = what == 0 || (what == 6 && unsafe { (*event).message } as usize != dialog as usize);
         if turn {
-            #[cfg(not(target_os = "aux"))]
-            crate::console::mark_seen();
-            std::thread::yield_now();
+            super::modal_turn();
             let running = super::threads_running().is_some_and(|n| n > 0);
             if !TICKS.load(Relaxed) {
                 WERE_RUNNING.store(running, Relaxed);
@@ -433,7 +503,9 @@ mod modal {
     pub(super) fn filter(ticks: bool) -> sys::ModalFilterUPP {
         // Also for the pass after the last thread ended, and after a `wake`.
         let running = super::threads_running().is_some_and(|n| n > 0);
-        if !(running || WERE_RUNNING.load(Relaxed) || super::waking::pending()) {
+        #[cfg(all(feature = "std", not(target_os = "aux")))]
+        let running = running || super::waking::pending();
+        if !(running || WERE_RUNNING.load(Relaxed) || pass().is_some()) {
             return core::ptr::null_mut();
         }
         TICKS.store(ticks, Relaxed);

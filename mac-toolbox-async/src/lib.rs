@@ -36,7 +36,9 @@
 //! Tasks run on the main thread only (none of this is `Send`), between
 //! events: they may use the Toolbox between two awaits. A task that blocks
 //! (a long computation, a synchronous call) blocks every task: with std,
-//! put it in [`spawn_blocking`].
+//! a computation goes to the thread pool (`pool::run`, `pool::map`: one
+//! closure per processor under Multiprocessing Services), and a call that
+//! waits to `spawn_blocking`.
 //!
 //! ## I/O
 //!
@@ -64,7 +66,8 @@
 
 #[cfg(feature = "alloc")]
 extern crate alloc;
-#[cfg(any(feature = "std", test))]
+// (The host stand-in of `platform` uses it too.)
+#[cfg(any(feature = "std", test, not(any(target_arch = "m68k", target_arch = "powerpc"))))]
 extern crate std;
 
 mod combinators;
@@ -83,8 +86,10 @@ mod group;
 mod local;
 #[cfg(feature = "alloc")]
 pub mod sync;
+#[cfg(feature = "alloc")]
+mod task;
 #[cfg(feature = "std")]
-mod blocking;
+pub mod pool;
 
 pub use combinators::{join, join3, race, select, yield_now, Either, Join, Select, YieldNow};
 #[cfg(feature = "alloc")]
@@ -92,8 +97,10 @@ pub use group::{join_all, select_all, JoinAll, SelectAll};
 pub use executor::{block_on, Executor, Full};
 #[cfg(feature = "alloc")]
 pub use local::{spawn_local, tasks, tasks_ended, try_spawn_local, Cancelled, JoinHandle, SpawnError};
+#[cfg(feature = "alloc")]
+pub use task::Task;
 #[cfg(feature = "std")]
-pub use blocking::{spawn_blocking, BLOCKING_THREADS};
+pub use pool::{spawn_blocking, BLOCKING_THREADS};
 
 /// Files: the File Manager's calls, asynchronously (see
 /// `mac_toolbox_base::aio::fs`).

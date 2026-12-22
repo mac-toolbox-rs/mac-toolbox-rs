@@ -23,7 +23,8 @@ gui = ["dep:mac-toolbox-gui", "dep:mac-toolbox-gui-macros"]
 std = ["mac-toolbox-core/std", "mac-toolbox-app?/std", "mac-toolbox-gui?/std", "mac-toolbox-async?/std"]
 # async/await over the Mac's own asynchronous calls: `mac_toolbox::aio`
 # (mac-toolbox-async: executors, timers, files, TCP, serial). With `gui`,
-# also `ui.spawn`, `Task`, `Shared` and `App::start`. Without std the program
+# also `ui.spawn`, `Task`, `Shared` and `App::start`; with `app`, `ctx.spawn`
+# and `ctx.handle`; with `std`, the thread pool (`aio::pool`). Without std the program
 # needs an allocator (`#[mac_main(with_alloc)]`, `run_app!(App, with_alloc)`).
 async = ["dep:mac-toolbox-async", "mac-toolbox-async/alloc", "mac-toolbox-gui?/async", "mac-toolbox-app?/async"]
 # MacRoman <-> UTF-8 (`encoding`, `Display`, `chars()`).
@@ -64,6 +65,10 @@ required-features = ["gui"]
 [[example]]
 name = "threads_window"
 required-features = ["std"]
+
+[[example]]
+name = "pool_window"
+required-features = ["std", "async"]
 
 [[example]]
 name = "net_window"

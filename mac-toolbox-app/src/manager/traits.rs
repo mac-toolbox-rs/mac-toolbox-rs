@@ -157,6 +157,9 @@ pub struct AppContextBase {
     /// Reserved for future network availability tracking.
     pub(crate) _network_available: bool,
     pub(crate) _main_only: mac_toolbox_core::main_thread::MainThreadOnly,
+    /// What tasks have for the application (a `Rc<Posts<A, M>>`): see `tasks`.
+    #[cfg(feature = "async")]
+    pub(crate) posts: Option<alloc::rc::Rc<dyn core::any::Any>>,
 }
 
 /// Generic AppContext that tracks installed managers at the type level.

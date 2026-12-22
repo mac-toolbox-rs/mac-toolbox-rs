@@ -94,6 +94,13 @@
 //! Without std those are the program's networking (main thread only;
 //! `mac_toolbox_core::net`).
 //!
+//! # Async tasks and the thread pool
+//!
+//! With the feature `async` the event loop is an executor: `ctx.spawn` starts
+//! a task, which waits for timers, files, the network or (with `std`) a
+//! closure on the thread pool without holding the window, and changes the
+//! application through an `AppHandle`. See the module `tasks`.
+//!
 //! # Crate Organization
 //!
 //! - [`manager`]: Zero-cost manager types for Toolbox subsystems
@@ -106,12 +113,16 @@
 #![no_std]
 #[cfg(feature = "std")]
 extern crate std;
+#[cfg(feature = "async")]
+extern crate alloc;
 
 // API modules
 pub mod builder;
 pub mod context;
 pub mod manager;
 pub mod runtime;
+#[cfg(feature = "async")]
+pub mod tasks;
 
 // Utility modules
 pub mod events;
@@ -122,6 +133,12 @@ pub use mac_toolbox_core as core;
 
 // Re-export API at crate root
 pub use builder::AppBuilder;
+/// async/await over the Mac's own asynchronous calls, and the thread pool
+/// (`mac-toolbox-async`; feature `async`).
+#[cfg(feature = "async")]
+pub use mac_toolbox_async as aio;
+#[cfg(feature = "async")]
+pub use tasks::{AppHandle, Task};
 pub use context::{AppContext, Dialogs, Menus, Text, Windows};
 pub use manager::{
     CursorManager, DialogManager, FontManager, HasSubsystem, MenuManager, QuickDraw,

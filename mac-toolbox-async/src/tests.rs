@@ -677,3 +677,250 @@ fn a_nested_pass_polls_the_tasks_an_outer_pass_had_not_reached() {
     assert_eq!(r, Ok(Ok(7)));
     assert_eq!(tasks(), 0);
 }
+
+#[cfg(feature = "alloc")]
+#[test]
+fn a_dropped_task_ends_and_a_detached_one_does_not() {
+    let _g = lock();
+    let ran = Rc::new(Cell::new(0));
+    let count = |ran: &Rc<Cell<i32>>| {
+        let ran = ran.clone();
+        async move {
+            sleep(Duration::from_millis(20)).await;
+            ran.set(ran.get() + 1);
+            7
+        }
+    };
+    drop(Task::spawn(count(&ran)));
+    Task::spawn(count(&ran)).detach();
+    let held = Task::spawn(count(&ran));
+    assert!(held.running());
+    assert_eq!(block_on(held), Ok(7), "a task is a future of its result");
+    assert_eq!(ran.get(), 2);
+    assert_eq!(block_on(Task::<()>::none()), Err(Cancelled));
+}
+
+#[cfg(feature = "std")]
+mod pool_tests {
+    use super::*;
+    use crate::platform::{is_main, MODE};
+    use std::string::String;
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
+    use std::sync::{mpsc, Arc, Barrier};
+
+    /// The pretend Mac's threads (`thread_mode`) and the pool's size, put
+    /// back when the test ends.
+    struct Mac(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
+    fn mac(mode: u8, threads: usize) -> Mac {
+        let g = lock();
+        MODE.store(mode, SeqCst);
+        pool::set_threads(threads);
+        Mac(g)
+    }
+    impl Drop for Mac {
+        fn drop(&mut self) {
+            MODE.store(2, SeqCst);
+            pool::set_threads(0);
+        }
+    }
+
+    #[test]
+    fn a_closure_runs_off_the_main_thread() {
+        let _m = mac(2, 2);
+        assert_eq!(block_on(pool::run(|| (is_main(), 6 * 7))), (false, 42));
+        assert_eq!(block_on(spawn_blocking(is_main)), Ok(false));
+    }
+
+    #[test]
+    fn map_works_at_once_and_keeps_the_order() {
+        let _m = mac(2, 3);
+        // Ends only if three items are under way at the same time.
+        let meet = Arc::new(Barrier::new(3));
+        let got = block_on(pool::map(0..30u32, move |i| {
+            meet.wait();
+            i * i
+        }));
+        assert_eq!(got, (0..30u32).map(|i| i * i).collect::<Vec<_>>());
+        assert_eq!(block_on(pool::map(Vec::<u8>::new(), |x| x)), Vec::<u8>::new());
+    }
+
+    /// A result nobody takes whose destructor panics: the pool's one thread
+    /// lives on (or is counted out), so the next closure still runs.
+    #[test]
+    fn a_panic_in_a_destructor_does_not_cost_the_pool_its_thread() {
+        struct Bomb;
+        impl Drop for Bomb {
+            fn drop(&mut self) {
+                panic!("in a destructor (expected in the test's output)");
+            }
+        }
+        let _m = mac(2, 1);
+        let (begun, has_begun) = mpsc::channel();
+        let (go, wait) = mpsc::channel::<()>();
+        let run = pool::run(move || {
+            begun.send(()).unwrap();
+            wait.recv().unwrap();
+            Bomb
+        });
+        has_begun.recv().unwrap();
+        drop(run);
+        go.send(()).unwrap();
+        assert_eq!(block_on(pool::run(is_main)), false);
+        assert_eq!(block_on(pool::run(|| 7)), 7);
+    }
+
+    #[test]
+    fn no_more_at_once_than_threads() {
+        let _m = mac(2, 2);
+        let (now, most) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let (now2, most2) = (now.clone(), most.clone());
+        block_on(pool::map(0..40, move |_| {
+            most2.fetch_max(now2.fetch_add(1, SeqCst) + 1, SeqCst);
+            std::thread::sleep(Duration::from_millis(1));
+            now2.fetch_sub(1, SeqCst);
+        }));
+        assert_eq!((now.load(SeqCst), most.load(SeqCst)), (0, 2));
+    }
+
+    #[test]
+    fn dropping_the_future_takes_a_queued_closure_back() {
+        let _m = mac(2, 1);
+        let (go, wait) = mpsc::channel::<()>();
+        let first = pool::run(move || wait.recv().is_ok());
+        let ran = Arc::new(AtomicBool::new(false));
+        let ran2 = ran.clone();
+        let second = pool::run(move || ran2.store(true, SeqCst));
+        drop(second);
+        assert_eq!(Arc::strong_count(&ran), 1, "the closure is dropped at once");
+        go.send(()).unwrap();
+        assert!(block_on(first));
+        assert!(!ran.load(SeqCst));
+    }
+
+    #[test]
+    fn a_running_closure_learns_that_nobody_waits() {
+        let _m = mac(2, 1);
+        let (started, has_started) = mpsc::channel();
+        let (ended, has_ended) = mpsc::channel();
+        let job = pool::run_with(move |job| {
+            started.send(job.cancelled()).unwrap();
+            while !job.cancelled() {
+                std::thread::yield_now();
+            }
+            ended.send(()).unwrap();
+        });
+        assert!(!has_started.recv().unwrap());
+        drop(job);
+        has_ended.recv_timeout(Duration::from_secs(10)).expect("the closure ends");
+    }
+
+    #[test]
+    fn a_timeout_cancels_the_rest_of_a_map() {
+        let _m = mac(2, 1);
+        let ran = Arc::new(AtomicUsize::new(0));
+        let ran2 = ran.clone();
+        let (go, wait) = mpsc::channel::<()>();
+        let wait = Mutex::new(wait);
+        let r = block_on(timeout(
+            Duration::from_millis(50),
+            pool::map(0..10, move |_| {
+                ran2.fetch_add(1, SeqCst);
+                let _ = wait.lock().unwrap().recv();
+            }),
+        ));
+        assert_eq!(r.err(), Some(Elapsed));
+        drop(go);
+        // The one thread takes this when it has left the map.
+        block_on(pool::run(|| ()));
+        assert!(ran.load(SeqCst) <= 1);
+    }
+
+    #[test]
+    fn a_panic_goes_on_in_the_task_and_the_pool_lives() {
+        let _m = mac(2, 1);
+        let caught = |f: &mut dyn FnMut()| {
+            let e = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_err();
+            *e.downcast::<&str>().unwrap()
+        };
+        assert_eq!(caught(&mut || block_on(pool::run(|| panic!("one")))), "one");
+        let in_map = &mut || {
+            block_on(pool::map(0..5, |i| if i == 1 { panic!("two") }));
+        };
+        assert_eq!(caught(in_map), "two");
+        assert_eq!(block_on(pool::run(|| 3)), 3);
+    }
+
+    #[test]
+    fn without_threads_the_main_thread_does_it_an_item_per_pass() {
+        let _m = mac(0, 0);
+        assert_eq!(pool::threads(), 0);
+        assert!(block_on(pool::run(is_main)));
+        assert!(block_on(spawn_blocking(is_main)).unwrap());
+        // Another task gets a turn between two items.
+        let log = Arc::new(Mutex::new(String::new()));
+        let (a, b) = (log.clone(), log.clone());
+        let ticker = async move {
+            for _ in 0..3 {
+                b.lock().unwrap().push('t');
+                yield_now().await;
+            }
+        };
+        block_on(join(pool::map(0..3, move |_| a.lock().unwrap().push('m')), ticker));
+        assert_eq!(*log.lock().unwrap(), "mtmtmt");
+    }
+
+    /// Many closures awaited by one task, without threads: other tasks get
+    /// their turns between them, not after the last.
+    #[test]
+    fn without_threads_a_join_of_closures_leaves_turns() {
+        let _m = mac(0, 0);
+        let log = Arc::new(Mutex::new(String::new()));
+        let (a, b) = (log.clone(), log.clone());
+        let ticker = spawn_local(async move {
+            for _ in 0..4 {
+                b.lock().unwrap().push('t');
+                yield_now().await;
+            }
+        });
+        let runs = (0..10).map(|_| {
+            let a = a.clone();
+            pool::run(move || {
+                std::thread::sleep(std::time::Duration::from_millis(18));
+                a.lock().unwrap().push('r');
+            })
+        });
+        block_on(join_all(runs.collect::<Vec<_>>()));
+        drop(ticker);
+        let log = log.lock().unwrap().clone();
+        assert_eq!(log.matches('r').count(), 10);
+        assert!(!log.contains("rr") || log.find("rr") > log.rfind('t'), "{log}");
+    }
+
+    #[test]
+    fn cooperative_threads_are_one() {
+        let _m = mac(1, 0);
+        assert_eq!(pool::threads(), 1);
+        assert_eq!(block_on(pool::map(0..4, |i| (is_main(), i))), [(false, 0), (false, 1), (false, 2), (false, 3)]);
+    }
+
+    #[test]
+    fn many_wakes_from_threads_all_arrive() {
+        let _m = mac(2, 4);
+        let done = Rc::new(Cell::new(0u32));
+        let tasks: Vec<_> = (0..200u32)
+            .map(|i| {
+                let done = done.clone();
+                spawn_local(async move {
+                    for j in 0..5 {
+                        assert_eq!(pool::run(move || i + j).await, i + j);
+                    }
+                    done.set(done.get() + 1);
+                })
+            })
+            .collect();
+        for r in block_on(join_all(tasks)) {
+            r.unwrap();
+        }
+        assert_eq!(done.get(), 200);
+    }
+}

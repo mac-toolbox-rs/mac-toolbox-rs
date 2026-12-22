@@ -218,7 +218,7 @@ judge = "agent"
 expect = ['^std-core loop: thread ok$']
 input = [{ after = 'std-core loop:', at = 1, keys = "meta_l+q", every = 5 }]
 
-# ===== mac-toolbox-app (13) ======================================================================
+# ===== mac-toolbox-app (14) ======================================================================
 
 [[program]]
 name = "toolbox_demo"
@@ -256,6 +256,23 @@ name = "minimal"
 build = { package = "mac-toolbox-app", example = "minimal" }
 note = "no Menu Manager: the program reads Command-Q itself"
 input = [{ at = 3, keys = "meta_l+q", every = 5 }]
+
+[[program]]
+name = "app_tasks"
+build = { package = "mac-toolbox-app", example = "tasks", features = ["async"] }
+note = "async tasks in an Application, no std: a note alert waits for Return; app.quit() ends it"
+result_file = "std-result.txt"
+result_expect = ['APP-TASKS (\d+)/\1 PASS']
+input = [{ at = 6, keys = "ret", every = 4 }]
+
+[[program]]
+name = "dialog_tasks"
+build = { package = "mac-toolbox-app", example = "dialog_tasks", features = ["async"] }
+note = "its dialogs wait for Return and Escape while a task counts, no std"
+result_file = "Dialog Tasks Result"
+result_expect = ['RESULT (\d+)/\1 PASS']
+input = [{ at = 8, keys = "ret", every = 5 }, { at = 10, keys = "esc", every = 5 }]
+timeout = 90
 
 [[program]]
 name = "rich_text"
@@ -374,6 +391,18 @@ build = { package = "mac-toolbox", example = "threads_window", features = ["std"
 judge = "agent"
 expect = ['^threads window: 40 results drawn$']
 input = [{ after = 'results drawn', at = 1, keys = "meta_l+q", every = 5 }]
+timeout = 90
+
+[[program]]
+name = "pool_window"
+build = { package = "mac-toolbox", example = "pool_window", features = ["std", "async"] }
+note = "async tasks and the thread pool in an Application; Return ends its alert, Command-S saves and quits"
+judge = "agent"
+expect = ['^POOL-WINDOW (\d+)/\1 PASS$']
+result_file = "Pool Window Log"
+result_expect = ['POOL-WINDOW (\d+)/\1 PASS']
+input = [{ after = '^pool_window: alert up', at = 2, keys = "ret", every = 4 },
+         { after = '^POOL-WINDOW', at = 1, keys = "meta_l+s", every = 5 }]
 timeout = 90
 
 [[program]]

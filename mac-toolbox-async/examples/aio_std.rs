@@ -3,7 +3,8 @@
 //! Checks: tasks and timers with the std idle wait (it lets std's threads
 //! run); a `std::thread` waking a task through `sync::thread_channel` (the
 //! time from the send to the task); `spawn_blocking` (on an MP task on Mac OS
-//! 9, inline where there are no threads, as on a Macintosh Plus); files
+//! 9, inline where there are no threads, as on a Macintosh Plus); the thread
+//! pool (`pool::run` and `pool::map`) from 100 tasks at once; files
 //! written by `aio::fs` read by `std::fs` and the other way round (same
 //! default directory); an `aio::io::Error` as a `std::io::Error`; the
 //! futures-io traits through `io::Compat`. Built with `AIO_NET=1`: `std::net`
@@ -32,7 +33,7 @@ mod program {
     use mac_toolbox_async::io::{self, AsyncReadExt, Compat};
     use mac_toolbox_async::sync::thread_channel;
     use mac_toolbox_async::time::sleep;
-    use mac_toolbox_async::{block_on, fs, join, runtime, spawn_blocking, spawn_local};
+    use mac_toolbox_async::{block_on, fs, join, join_all, pool, runtime, spawn_blocking, spawn_local};
 
     struct Report {
         text: String,
@@ -135,6 +136,54 @@ mod program {
                 threads
             ),
         );
+
+        // The thread pool: 100 tasks that each go there and back five times,
+        // beside 100 closures of spawn_blocking and a map.
+        let t = Instant::now();
+        let trips: Vec<_> = (0..100u32)
+            .map(|i| {
+                spawn_local(async move {
+                    let mut n = i;
+                    for _ in 0..5 {
+                        n = pool::run(move || n + 1).await;
+                    }
+                    n
+                })
+            })
+            .collect();
+        let waits: Vec<_> = (0..100u32).map(|i| spawn_blocking(move || i)).collect();
+        let (trips, waits) = block_on(join(join_all(trips), join_all(waits)));
+        let squares = block_on(pool::map(0..100u32, |i| i * i));
+        r.check(
+            trips.iter().enumerate().all(|(i, n)| *n == Ok(i as u32 + 5))
+                && waits.iter().enumerate().all(|(i, n)| *n == Ok(i as u32))
+                && squares.iter().enumerate().all(|(i, n)| *n == (i * i) as u32),
+            "pool",
+            format!("{} at once, 700 closures in {} ms", pool::threads(), t.elapsed().as_millis()),
+        );
+
+        // 30 closures of 10 ms, one after another where the threads are
+        // cooperative: the other tasks get turns in between.
+        let turns = Rc::new(Cell::new(0u32));
+        let pulse = spawn_local({
+            let turns = turns.clone();
+            async move {
+                loop {
+                    sleep(Duration::from_millis(20)).await;
+                    turns.set(turns.get() + 1);
+                }
+            }
+        });
+        let t = Instant::now();
+        let spins = (0..30).map(|_| {
+            pool::run(|| {
+                let t = std::time::Instant::now();
+                while t.elapsed() < std::time::Duration::from_millis(10) {}
+            })
+        });
+        block_on(join_all(spins.collect::<Vec<_>>()));
+        pulse.abort();
+        r.check(turns.get() >= 3, "turns", format!("{} of the main thread's in {} ms", turns.get(), t.elapsed().as_millis()));
 
         // aio::fs and std::fs on the same files, named by the same
         // `std::path::Path`s (on Mac OS 9 in the runner the program is on a
