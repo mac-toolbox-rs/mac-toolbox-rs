@@ -78,7 +78,8 @@
 //! // Standard + networking (without std; see "Networking" below)
 //! AppBuilder::new().network().run::<MyApp>();
 //!
-//! // Minimal (QuickDraw + FontManager + WindowManager)
+//! // Minimal (QuickDraw + FontManager + WindowManager), for an
+//! // `impl Application<MinimalManagers> for MyApp`
 //! AppBuilder::new().minimal().run::<MyApp>();
 //! ```
 //!
