@@ -1285,3 +1285,48 @@ mod port_rect_impls {
         }
     }
 }
+
+// ============================================================================
+// The grow box alone (at the end, for the same reason).
+// ============================================================================
+
+mod grow_box_impls {
+    use super::*;
+
+    impl WindowId {
+        /// Draw the window's grow box without the lines that
+        /// [`draw_grow_icon`](Self::draw_grow_icon) draws for scroll bars
+        /// along the right and bottom edges: for a window that has none, or
+        /// only one. The current port and its clipping are kept.
+        #[inline]
+        pub fn draw_grow_box(&self) {
+            let Some(w) = self.open() else { return };
+            let content = self.port_rect();
+            let corner = Rect::new(content.bottom() - 15, content.right() - 15, content.bottom(), content.right());
+            // Safety: an open window; the region is this function's own.
+            unsafe {
+                let mut port: sys::GrafPtr = core::ptr::null_mut();
+                sys::GetPort(&mut port);
+                sys::SetPort(w as _);
+                let clip = crate::mem::program_alloc(core::ptr::null_mut(), || sys::NewRgn());
+                if !clip.is_null() {
+                    sys::GetClip(clip);
+                    sys::ClipRect(corner.as_ptr() as *mut _);
+                    sys::DrawGrowIcon(w);
+                    sys::SetClip(clip);
+                    sys::DisposeRgn(clip);
+                }
+                sys::SetPort(port);
+            }
+        }
+    }
+
+    impl WindowHandle {
+        /// Draw the window's grow box without the lines for scroll bars (see
+        /// [`WindowId::draw_grow_box`]).
+        #[inline]
+        pub fn draw_grow_box(&self) {
+            self.id().draw_grow_box()
+        }
+    }
+}
