@@ -380,3 +380,6 @@ pub use drawing::{get_pixel, invert_rect};
 mod offscreen;
 pub use offscreen::Offscreen;
 pub use port::FontInfo;
+
+// Clipping for a while (added at the end)
+pub use drawing::with_clip;

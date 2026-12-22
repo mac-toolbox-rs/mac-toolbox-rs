@@ -492,3 +492,39 @@ pub fn invert_rect(r: &Rect) {
     crate::main_thread::assert_main("quickdraw::invert_rect");
     unsafe { sys::InvertRect(&r.0) }
 }
+
+/// Runs `draw` with the current port's drawing kept inside `rect`; the port's
+/// clipping is put back after it, also when `draw` panics. With too little
+/// memory to remember the clipping, `draw` runs unclipped.
+#[inline]
+pub fn with_clip<R>(rect: &Rect, draw: impl FnOnce() -> R) -> R {
+    crate::main_thread::assert_main("quickdraw::with_clip");
+    struct Restore(sys::GrafPtr, sys::RgnHandle);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            // SAFETY: the region is ours. The clipping is put back only in
+            // the port it is from.
+            unsafe {
+                let mut port: sys::GrafPtr = core::ptr::null_mut();
+                sys::GetPort(&mut port);
+                if port == self.0 {
+                    sys::SetClip(self.1);
+                }
+                sys::DisposeRgn(self.1);
+            }
+        }
+    }
+    // SAFETY: a port is current once QuickDraw is started; the region is new.
+    let _restore = unsafe {
+        let before = crate::mem::guarded(|| sys::NewRgn());
+        if before.is_null() {
+            return draw();
+        }
+        let mut port: sys::GrafPtr = core::ptr::null_mut();
+        sys::GetPort(&mut port);
+        sys::GetClip(before);
+        Restore(port, before)
+    };
+    clip_rect(rect);
+    draw()
+}

@@ -37,7 +37,7 @@ judge = "quit"
 timeout = 60
 lto_68k = "fat"
 
-# ===== mac-toolbox-core (23) =====================================================================
+# ===== mac-toolbox-core (24) =====================================================================
 
 [[program]]
 name = "allocator"
@@ -130,6 +130,13 @@ allow_failure = true
 name = "offscreen_text"
 build = { package = "mac-toolbox-core", example = "offscreen_text" }
 result_file = "Offscreen Result"
+result_expect = ['RESULT (\d+)/\1 PASS']
+timeout = 90
+
+[[program]]
+name = "html_page"
+build = { package = "mac-toolbox-core", example = "html_page" }
+result_file = "HTML Result"
 result_expect = ['RESULT (\d+)/\1 PASS']
 timeout = 90
 

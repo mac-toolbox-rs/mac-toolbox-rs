@@ -40,7 +40,7 @@ TEMPLATES = ["Types.r", "SysTypes.r", "Icons.r", "Processes.r",
              "CodeFragments.r"]
 TEMPLATED = {b"MENU", b"MBAR", b"WIND", b"DLOG", b"ALRT", b"DITL", b"STR#",
              b"STR ", b"vers", b"CNTL", b"ICON", b"ICN#", b"icl8", b"ics#",
-             b"SIZE", b"cfrg"}
+             b"icl4", b"ics4", b"ics8", b"BNDL", b"FREF", b"SIZE", b"cfrg"}
 
 ATTRS = [(0x40, "sysheap"), (0x20, "purgeable"), (0x10, "locked"),
          (0x08, "protected"), (0x04, "preload")]

@@ -104,6 +104,22 @@ pub struct IconColor8;
 #[derive(Debug, Clone, Copy)]
 pub struct SmallIcon;
 
+/// Marker type for icl4 resources (32x32 4-bit color).
+#[derive(Debug, Clone, Copy)]
+pub struct IconColor4;
+
+/// Marker type for ics8 resources (16x16 8-bit color).
+#[derive(Debug, Clone, Copy)]
+pub struct SmallIconColor8;
+
+/// Marker type for ics4 resources (16x16 4-bit color).
+#[derive(Debug, Clone, Copy)]
+pub struct SmallIconColor4;
+
+/// Marker type for BNDL (Finder bundle) resources.
+#[derive(Debug, Clone, Copy)]
+pub struct Bundle;
+
 /// Marker type for CNTL (control template) resources.
 #[derive(Debug, Clone, Copy)]
 pub struct Control;
