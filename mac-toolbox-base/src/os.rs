@@ -307,3 +307,71 @@ mod zone {
 
 #[cfg(all(feature = "std", not(target_os = "aux")))]
 pub(crate) use zone::read_at_start as read_zone_at_start;
+
+// ============================================================================
+// What the system has, and its appearance (at the end: see the crate's note on
+// panic locations).
+// ============================================================================
+
+/// What the system answers for a Gestalt selector, such as `*b"sysv"` (its
+/// version, 0x0921 for 9.2.1) or `*b"qtim"`; `None` for one it does not know,
+/// and on a Mac without Gestalt (before System 6.0.4).
+#[inline]
+pub fn gestalt(selector: [u8; 4]) -> Option<i32> {
+    crate::main_thread::assert_main("os::gestalt");
+    const GESTALT: u16 = 0xA1AD;
+    if !crate::compat::trap_available(GESTALT) {
+        return None;
+    }
+    let mut response = 0;
+    let error = unsafe { sys::Gestalt(u32::from_be_bytes(selector), &mut response) };
+    if error == 0 { Some(response) } else { None }
+}
+
+/// Tell the Appearance Manager that this program is made for it
+/// (`RegisterAppearanceClient`), so that its menus, controls and dialogs look
+/// like the system's (Platinum) whatever the user has chosen in the Appearance
+/// control panel. Call it once, after the managers have been started and
+/// before the first window. `false` where there is no Appearance Manager
+/// (before Mac OS 8, unless the user installed it): nothing changes then.
+#[inline]
+pub fn register_appearance() -> bool {
+    /// gestaltAppearanceExists
+    const EXISTS: i32 = 1;
+    if gestalt(*b"appr").is_none_or(|attributes| attributes & EXISTS == 0) {
+        return false;
+    }
+    appearance::register()
+}
+
+mod appearance {
+    use crate::sys;
+
+    /// PowerPC: looked up while the program runs. Naming it as an import
+    /// would keep a program from starting on a Mac without AppearanceLib.
+    #[cfg(target_arch = "powerpc")]
+    #[inline]
+    pub(super) fn register() -> bool {
+        type Call = unsafe extern "C" fn() -> sys::OSStatus;
+        let mut connection: sys::ConnectionID = core::ptr::null_mut();
+        let mut entry: sys::Ptr = core::ptr::null_mut();
+        let mut symbol: sys::Ptr = core::ptr::null_mut();
+        let mut class: sys::SymClass = 0;
+        let mut message = [0u8; 256];
+        unsafe {
+            // kPowerPCCFragArch; kLoadCFrag, as nothing else may have loaded it.
+            sys::GetSharedLibrary(b"\x0DAppearanceLib".as_ptr(), u32::from_be_bytes(*b"pwpc"), 1,
+                &mut connection, &mut entry, message.as_mut_ptr()) == 0
+                && sys::FindSymbol(connection, b"\x18RegisterAppearanceClient".as_ptr(), &mut symbol, &mut class) == 0
+                && !symbol.is_null()
+                // A routine's address is its transition vector, as a function pointer is.
+                && core::mem::transmute::<sys::Ptr, Call>(symbol)() == 0
+        }
+    }
+
+    #[cfg(not(target_arch = "powerpc"))]
+    #[inline]
+    pub(super) fn register() -> bool {
+        unsafe { sys::RegisterAppearanceClient() == 0 }
+    }
+}
