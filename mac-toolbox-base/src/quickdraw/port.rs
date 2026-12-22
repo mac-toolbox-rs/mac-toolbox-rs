@@ -320,6 +320,33 @@ macro_rules! impl_common_port_ops {
                 unsafe { sys::StringWidth(s.as_ptr()) }
             }
 
+            /// Draw text of any length (MacRoman bytes) at the current pen
+            /// position, and move the pen past it: `DrawText`. The bytes may
+            /// come from a handle through its guard (`HVec::lock`), which
+            /// keeps the block where it is while QuickDraw draws (drawing can
+            /// load a font, and so move memory).
+            #[inline]
+            pub fn draw_text(&self, text: &[u8]) {
+                // DrawText counts bytes in 16 bits.
+                for chunk in text.chunks(i16::MAX as usize) {
+                    // Safety: `chunk` is borrowed for the call, which only reads it.
+                    unsafe { sys::DrawText(chunk.as_ptr() as sys::Ptr, 0, chunk.len() as i16) }
+                }
+            }
+
+            /// The width in pixels of text (MacRoman bytes) in the current
+            /// font: `TextWidth`. Saturates at `i16::MAX`.
+            #[inline]
+            pub fn text_width(&self, text: &[u8]) -> i16 {
+                let mut width: i16 = 0;
+                for chunk in text.chunks(i16::MAX as usize) {
+                    // Safety: as in `draw_text`.
+                    let w = unsafe { sys::TextWidth(chunk.as_ptr() as sys::Ptr, 0, chunk.len() as i16) };
+                    width = width.saturating_add(w);
+                }
+                width
+            }
+
             // ================================================================
             // Icons
             // ================================================================

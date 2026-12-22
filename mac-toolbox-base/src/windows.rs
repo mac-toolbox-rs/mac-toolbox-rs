@@ -1238,3 +1238,50 @@ mod open_impls {
         }
     }
 }
+
+// ============================================================================
+// A window's content rectangle (at the end: see the crate's note on panic
+// locations.)
+// ============================================================================
+
+mod port_rect_impls {
+    use super::*;
+
+    impl WindowId {
+        /// The window's content area in its own (local) coordinates: its
+        /// port's `portRect`. It changes when the window is resized or
+        /// zoomed, so read it again then. An empty rectangle once the
+        /// window is closed.
+        #[inline]
+        pub fn port_rect(&self) -> Rect {
+            match self.open() {
+                // Safety: an open window's record; its port comes first.
+                Some(w) => Rect(unsafe { (*(w as sys::GrafPtr)).portRect }),
+                None => Rect::new(0, 0, 0, 0),
+            }
+        }
+
+        /// Move the window so that its content's top left corner is at
+        /// (`h`, `v`) on the screen (`MoveWindow`), its size unchanged.
+        #[inline]
+        pub fn move_to(&self, h: i16, v: i16) {
+            let Some(w) = self.open() else { return };
+            unsafe { sys::MoveWindow(w, h, v, 0) }
+        }
+    }
+
+    impl WindowHandle {
+        /// The window's content area in its own (local) coordinates (see
+        /// [`WindowId::port_rect`]).
+        #[inline]
+        pub fn port_rect(&self) -> Rect {
+            self.id().port_rect()
+        }
+
+        /// Move the window on the screen (see [`WindowId::move_to`]).
+        #[inline]
+        pub fn move_to(&self, h: i16, v: i16) {
+            self.id().move_to(h, v)
+        }
+    }
+}

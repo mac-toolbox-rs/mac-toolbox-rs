@@ -1597,3 +1597,133 @@ fn selection_len(te: sys::TEHandle) -> usize {
 fn key_fits(te: sys::TEHandle, char_code: u8) -> bool {
     matches!(char_code, 0x08 | 0x1C..=0x1F) || text_fits(te, 1)
 }
+
+// ============================================================================
+// What a document window needs: the text by reference, a new size, the
+// numbers of a scroll bar, and the clipboard other programs see. (At the
+// end: see the crate's note on panic locations.)
+// ============================================================================
+
+mod document_impls {
+    use super::*;
+    use crate::error::{OsError, OsResult};
+
+    impl TextEditHandle {
+        /// Lend the text (MacRoman bytes, lines ended by Return) to `f`,
+        /// without a copy. The block is locked meanwhile, and its state put
+        /// back afterwards. It takes `&mut self`, so `f` cannot reach this
+        /// record and change the text it is reading.
+        pub fn with_text<R>(&mut self, f: impl FnOnce(&[u8]) -> R) -> R {
+            struct Restore(sys::Handle, i8);
+            impl Drop for Restore {
+                fn drop(&mut self) {
+                    // Safety: the record's text handle, which outlives the call.
+                    unsafe { crate::compat::h_set_state(self.0, self.1) }
+                }
+            }
+
+            let len = self.len();
+            // Safety: the record is live, and only it owns the text handle.
+            let text = unsafe { sys::TEGetText(self.as_raw()) } as sys::Handle;
+            if len == 0 || text.is_null() {
+                return f(&[]);
+            }
+            // Safety: a live handle of at least `len` bytes, locked until
+            // `_restore` drops, after `f` has returned (or unwound).
+            unsafe {
+                let _restore = Restore(text, crate::compat::h_get_state(text));
+                sys::HLock(text);
+                f(core::slice::from_raw_parts(*text as *const u8, len))
+            }
+        }
+
+        /// Give the record a new place in its window, after the window's
+        /// size changed: text shows in `view` and wraps to its width. The
+        /// scroll position is kept, or moved back when the text has become
+        /// too short for it. Draws nothing: invalidate the window, or call
+        /// [`update`](Self::update).
+        pub fn set_view(&self, view: &Rect) {
+            let offset = self.scroll_offset();
+            // Safety: the live record; no call moves memory between the
+            // dereference and the writes.
+            unsafe {
+                let rec = *self.as_raw();
+                (*rec).viewRect = view.0;
+                (*rec).destRect = view.0;
+            }
+            self.cal_text();
+            let offset = offset.min(self.max_scroll_offset());
+            // Safety: as above.
+            unsafe {
+                let rec = *self.as_raw();
+                (*rec).destRect.top = (*rec).destRect.top.wrapping_sub(offset);
+                (*rec).destRect.bottom = (*rec).destRect.bottom.wrapping_sub(offset);
+            }
+        }
+
+        /// The number of lines, as wrapped; an empty line after a final
+        /// Return counts.
+        pub fn line_count(&self) -> i16 {
+            let len = self.len();
+            let ends_in_return = len > 0
+                // Safety: the live record's text, `len` bytes long, read at once.
+                && unsafe { *(*(sys::TEGetText(self.as_raw())) as *const u8).add(len - 1) == 0x0D };
+            let lines = unsafe { (**self.as_raw()).nLines };
+            lines.saturating_add(ends_in_return as i16).max(1)
+        }
+
+        /// The height of a line in pixels. (In a record with styles, whose
+        /// lines differ, 0 or less.)
+        #[inline]
+        pub fn line_height(&self) -> i16 {
+            unsafe { (**self.as_raw()).lineHeight }
+        }
+
+        /// How far the text is scrolled up, in pixels: 0 at the top.
+        #[inline]
+        pub fn scroll_offset(&self) -> i16 {
+            unsafe {
+                let rec = *self.as_raw();
+                (*rec).viewRect.top.wrapping_sub((*rec).destRect.top)
+            }
+        }
+
+        /// The offset at which the last line is at the bottom of the view:
+        /// 0 when all of the text fits. With a plain record's one line
+        /// height; saturates at `i16::MAX`, QuickDraw's limit.
+        pub fn max_scroll_offset(&self) -> i16 {
+            let height = unsafe {
+                let rec = *self.as_raw();
+                (*rec).viewRect.bottom as i32 - (*rec).viewRect.top as i32
+            };
+            let text = self.line_count() as i32 * self.line_height().max(0) as i32;
+            (text - height).clamp(0, i16::MAX as i32) as i16
+        }
+    }
+
+    /// Put what was last cut or copied on the clipboard that other programs
+    /// see (`ZeroScrap`, `TEToScrap`). TextEdit keeps a scrap of its own;
+    /// call this after [`TextEditHandle::cut`] and
+    /// [`copy`](TextEditHandle::copy).
+    pub fn scrap_to_desk() -> OsResult<()> {
+        crate::main_thread::assert_main("textedit::scrap_to_desk");
+        // Safety: both calls only read and write the two scraps.
+        let zeroed = unsafe { sys::ZeroScrap() };
+        if zeroed != 0 {
+            return Err(OsError(zeroed as i16));
+        }
+        OsError::check(unsafe { sys::TEToScrap() })
+    }
+
+    /// Fetch text that another program put on the clipboard, for
+    /// [`TextEditHandle::paste`] (`TEFromScrap`). Call it when the program
+    /// starts and on every resume event. An error when the clipboard holds
+    /// no text; what TextEdit had is then kept.
+    pub fn scrap_from_desk() -> OsResult<()> {
+        crate::main_thread::assert_main("textedit::scrap_from_desk");
+        // Safety: the call only reads the desk scrap and writes TextEdit's.
+        OsError::check(unsafe { sys::TEFromScrap() })
+    }
+}
+
+pub use document_impls::{scrap_from_desk, scrap_to_desk};

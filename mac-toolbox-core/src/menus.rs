@@ -578,3 +578,42 @@ pub(crate) fn insert_menu(menu: sys::MenuRef, before: i16) -> bool {
     unsafe { sys::InsertMenu(menu, before) };
     true
 }
+
+mod enable_impls {
+    use super::*;
+
+    impl Menu {
+        /// Enable or dim item `item` (1 is the first; 0 is the whole menu,
+        /// whose title changes at the next [`MenuBar::draw`]). A dimmed item
+        /// cannot be chosen, by the mouse or by its Command key.
+        #[inline]
+        pub fn set_enabled(&self, item: i16, enabled: bool) {
+            // Safety: a menu in the menu list; the calls set a bit in its record.
+            unsafe {
+                if enabled {
+                    sys::EnableItem(self.as_raw(), item as _)
+                } else {
+                    sys::DisableItem(self.as_raw(), item as _)
+                }
+            }
+        }
+    }
+
+    impl MenuBar {
+        /// Enable or dim the whole menu `M`, an enum from `#[menu_rsrc]`, and
+        /// draw the menu bar when that changes: `bar.set_menu_enabled::<EditMenu>(false)`.
+        /// Nothing happens when the menu is not in the menu bar.
+        pub fn set_menu_enabled<M: MenuItemLookup>(&self, enabled: bool) {
+            let menu = unsafe { sys::GetMenuHandle(M::MENU_ID) };
+            // Safety: a menu in the menu list, read at once.
+            if menu.is_null() || unsafe { (*menu).is_null() } {
+                return;
+            }
+            let was = unsafe { (**menu).enableFlags } & 1 != 0;
+            if was != enabled {
+                Menu { handle: menu }.set_enabled(0, enabled);
+                self.draw();
+            }
+        }
+    }
+}
