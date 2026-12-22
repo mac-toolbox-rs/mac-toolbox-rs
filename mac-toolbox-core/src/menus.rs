@@ -654,3 +654,51 @@ pub fn open_desk_accessory(name: &crate::strings::pstr) {
         sys::SetPort(port);
     }
 }
+
+mod item_impls {
+    use super::*;
+
+    impl Menu {
+        /// Adds an item at the end, for a menu whose items change while the
+        /// program runs. The text is taken as it is, but `-` alone is a line
+        /// between items. `false` when the heap has no room for it.
+        pub fn append_item(&self, text: &crate::strings::pstr) -> bool {
+            let line = text.as_bytes() == b"-";
+            if !menu_room(text.len() + 64) {
+                return false;
+            }
+            // `AppendMenu` reads some characters as an item's properties;
+            // `SetMenuItemText` does not.
+            let first = [1, if line { b'-' } else { b' ' }];
+            // Safety: a menu that is loaded, and a Pascal string.
+            unsafe { sys::AppendMenu(self.as_raw(), first.as_ptr()) };
+            line || self.set_item_text(self.item_count(), text)
+        }
+
+        /// Takes item `item` (1 is the first) away. `false` when there is no
+        /// such item, and on the 64K ROM, which cannot.
+        pub fn remove_item(&self, item: i16) -> bool {
+            const DELETE_MENU_ITEM: u16 = 0xA952;
+            if item < 1 || item > self.item_count() || !crate::compat::trap_available(DELETE_MENU_ITEM) {
+                return false;
+            }
+            // Safety: a menu that is loaded, and an item it has.
+            unsafe { sys::DeleteMenuItem(self.as_raw(), item) };
+            true
+        }
+
+        /// Puts a mark of the system font beside item `item`: [`DIAMOND`] in
+        /// place of the check mark of [`set_checked`](Self::set_checked),
+        /// for one. 0 takes it away.
+        ///
+        /// [`DIAMOND`]: Self::DIAMOND
+        #[inline]
+        pub fn set_mark(&self, item: i16, mark: u8) {
+            // Safety: a menu that is loaded; the call sets a byte in its record.
+            unsafe { sys::SetItemMark(self.as_raw(), item, mark as _) }
+        }
+
+        /// The diamond, which says that something wants attention.
+        pub const DIAMOND: u8 = 0x13;
+    }
+}

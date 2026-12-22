@@ -528,3 +528,44 @@ pub fn with_clip<R>(rect: &Rect, draw: impl FnOnce() -> R) -> R {
     clip_rect(rect);
     draw()
 }
+
+/// Shows `rect` as selected, in the highlight color the user has chosen
+/// (black and white on a Mac without Color QuickDraw). The same again takes
+/// it back.
+#[inline]
+pub fn highlight_rect(rect: &Rect) {
+    crate::main_thread::assert_main("quickdraw::highlight_rect");
+    if crate::compat::has_color_quickdraw() {
+        // SAFETY: with this bit of `HiliteMode` clear, the next inversion
+        // swaps the background and the highlight color, and sets it again.
+        unsafe { sys::LMSetHiliteMode(sys::LMGetHiliteMode() & 0x7F) };
+    }
+    invert_rect(rect);
+}
+
+/// The color the user has chosen for selected text (black on a Mac without
+/// Color QuickDraw).
+#[inline]
+pub fn highlight_color() -> super::RGBColor {
+    crate::main_thread::assert_main("quickdraw::highlight_color");
+    if !crate::compat::has_color_quickdraw() {
+        return super::RGBColor::new(0, 0, 0);
+    }
+    // SAFETY: a low-memory global of Color QuickDraw.
+    let color = unsafe { sys::LMGetHiliteRGB() };
+    super::RGBColor::new(color.red, color.green, color.blue)
+}
+
+/// The color of a pixel of the current port, in its (local) coordinates;
+/// black or white without Color QuickDraw.
+#[inline]
+pub fn pixel_color(h: i16, v: i16) -> super::RGBColor {
+    crate::main_thread::assert_main("quickdraw::pixel_color");
+    let level = if get_pixel(h, v) { 0 } else { 0xFFFF };
+    let mut color = super::RGBColor::new(level, level, level);
+    if crate::compat::has_color_quickdraw() {
+        // SAFETY: a place for the result.
+        unsafe { sys::GetCPixel(h as _, v as _, color.as_mut_ptr()) };
+    }
+    color
+}

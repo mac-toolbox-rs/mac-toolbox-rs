@@ -245,5 +245,8 @@ pub use mac_toolbox_base::serial;
 // The clipboard (added at the end)
 pub mod scrap;
 
+// The Notification Manager (mac-toolbox-base's)
+pub use mac_toolbox_base::notification;
+
 // Pages of HTML (mac-toolbox-base's)
 pub use mac_toolbox_base::html;

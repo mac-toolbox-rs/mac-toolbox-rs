@@ -466,6 +466,7 @@ mod modal {
         let turn = what == 0 || (what == 6 && unsafe { (*event).message } as usize != dialog as usize);
         if turn {
             super::modal_turn();
+            unsafe { super::tell_behind(dialog as sys::WindowRef, event) };
             let running = super::threads_running().is_some_and(|n| n > 0);
             if !TICKS.load(Relaxed) {
                 WERE_RUNNING.store(running, Relaxed);
@@ -487,6 +488,10 @@ mod modal {
             return 0;
         }
         match what {
+            8 => {
+                unsafe { super::tell_behind(dialog as sys::WindowRef, event) };
+                0
+            }
             3 => {
                 // keyDown: Return and Enter press the default item.
                 let character = unsafe { (*event).message } as u8;
@@ -505,7 +510,7 @@ mod modal {
         let running = super::threads_running().is_some_and(|n| n > 0);
         #[cfg(all(feature = "std", not(target_os = "aux")))]
         let running = running || super::waking::pending();
-        if !(running || WERE_RUNNING.load(Relaxed) || pass().is_some()) {
+        if !(running || WERE_RUNNING.load(Relaxed) || pass().is_some() || super::behind::is_set()) {
             return core::ptr::null_mut();
         }
         TICKS.store(ticks, Relaxed);
@@ -516,4 +521,111 @@ mod modal {
         }
         upp
     }
+}
+
+/// Hands events of a modal dialog on to the program behind it (at the end:
+/// see the crate's note on panic locations).
+#[cfg(any(feature = "aio", all(feature = "std", not(target_os = "aux"))))]
+mod behind {
+    use crate::events::{Event, EventRecord};
+    use crate::sys;
+    use core::ptr;
+    use core::sync::atomic::{AtomicPtr, Ordering::Relaxed};
+
+    type Behind<'a> = &'a mut dyn FnMut(Event);
+
+    /// What to call: a pointer to a [`Behind`] in the frame of the innermost
+    /// `with_behind`; null while there is none, and while it runs.
+    static BEHIND: AtomicPtr<()> = AtomicPtr::new(ptr::null_mut());
+
+    /// Puts the one before back, also when something panics.
+    struct Restore(*mut ());
+
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            BEHIND.store(self.0, Relaxed);
+        }
+    }
+
+    pub fn with_behind<R>(behind: &mut dyn FnMut(Event), dialogs: impl FnOnce() -> R) -> R {
+        super::assert_main("main_thread::with_behind");
+        let mut behind: Behind = behind;
+        let _restore = Restore(BEHIND.swap((&raw mut behind).cast(), Relaxed));
+        dialogs()
+    }
+
+    #[inline]
+    pub(super) fn is_set() -> bool {
+        !BEHIND.load(Relaxed).is_null()
+    }
+
+    /// # Safety
+    /// `event` is valid. Only from what a dialog on the main thread calls.
+    pub(super) unsafe fn tell(window: sys::WindowRef, event: *const sys::EventRecord) {
+        let event = unsafe { event.read() };
+        let news = match event.what {
+            0 => Event::Null,
+            // Updates and activations of the windows behind.
+            6 | 8 if event.message as usize != window as usize => {
+                let mut record = EventRecord::new();
+                unsafe { record.as_mut_ptr().write(event) };
+                record.parse()
+            }
+            _ => return,
+        };
+        let restore = Restore(BEHIND.swap(ptr::null_mut(), Relaxed));
+        if restore.0.is_null() {
+            return;
+        }
+        // SAFETY: the pointer is into the frame of a `with_behind` that is
+        // still running, and nobody else has it while it is out of `BEHIND`.
+        // The port goes back only if its window is still there.
+        unsafe {
+            let mut port: sys::GrafPtr = ptr::null_mut();
+            sys::GetPort(&mut port);
+            let was_window = crate::windows::is_open(port as sys::WindowRef);
+            (*restore.0.cast::<Behind>())(news);
+            if !was_window || crate::windows::is_open(port as sys::WindowRef) {
+                sys::SetPort(port);
+            } else if !window.is_null() {
+                sys::SetPort(window as sys::GrafPtr);
+            }
+        }
+    }
+}
+
+/// Runs `dialogs`, which shows modal dialogs or alerts, with the program going
+/// on behind them: `behind` is given the events of the program's other
+/// windows (updates and activations), and `Event::Null` between events.
+///
+/// ```rust,ignore
+/// let answer = with_behind(&mut |event| app.behind_a_dialog(event), || {
+///     dialog.wait_for_item_or_key(OK, Some(CANCEL))
+/// });
+/// ```
+///
+/// An update has to be answered (`begin_update`, draw, `end_update`): it
+/// comes again until then, and no null event does. A dialog that `behind`
+/// itself shows has nothing behind it. For programs with threads (std) or
+/// async tasks, which have something to go on with.
+#[cfg(any(feature = "aio", all(feature = "std", not(target_os = "aux"))))]
+#[inline]
+pub fn with_behind<R>(behind: &mut dyn FnMut(crate::events::Event), dialogs: impl FnOnce() -> R) -> R {
+    behind::with_behind(behind, dialogs)
+}
+
+/// Gives `with_behind`'s closure an event that a dialog's filter was given.
+///
+/// # Safety
+///
+/// `event` is valid. Only from what the dialog `window` calls while it waits.
+#[doc(hidden)]
+#[inline(always)]
+pub unsafe fn tell_behind(window: crate::sys::WindowRef, event: *const crate::sys::EventRecord) {
+    #[cfg(any(feature = "aio", all(feature = "std", not(target_os = "aux"))))]
+    if behind::is_set() {
+        unsafe { behind::tell(window, event) };
+    }
+    #[cfg(not(any(feature = "aio", all(feature = "std", not(target_os = "aux")))))]
+    let _ = (window, event);
 }

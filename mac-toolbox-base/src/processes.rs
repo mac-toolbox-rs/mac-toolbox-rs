@@ -263,3 +263,24 @@ pub fn __panic_exit() -> ! {
     }
     exit_to_shell()
 }
+
+/// Whether this program is the one the user works with. Also `true` where
+/// there is only one at a time (before System 7, or without MultiFinder).
+#[inline]
+pub fn is_in_front() -> bool {
+    crate::main_thread::assert_main("processes::is_in_front");
+    /// gestaltLaunchControl: there is a Process Manager.
+    const PROCESS_MANAGER: i32 = 1 << 3;
+    if crate::os::gestalt(*b"os  ").is_none_or(|has| has & PROCESS_MANAGER == 0) {
+        return true;
+    }
+    let (mut front, mut this) = (crate::sys::ProcessSerialNumber::default(), crate::sys::ProcessSerialNumber::default());
+    let mut same = 0;
+    // SAFETY: places for the results. Without an answer there is no other.
+    unsafe {
+        crate::sys::GetFrontProcess(&mut front) != 0
+            || crate::sys::GetCurrentProcess(&mut this) != 0
+            || crate::sys::SameProcess(&mut front, &mut this, &mut same) != 0
+            || same != 0
+    }
+}

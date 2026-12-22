@@ -1330,3 +1330,6 @@ mod grow_box_impls {
         }
     }
 }
+
+// Palettes (added at the end)
+pub mod floating;
