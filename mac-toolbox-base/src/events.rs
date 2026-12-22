@@ -1373,3 +1373,23 @@ pub fn post_app_event(number: u8, message: u32) -> bool {
 // crate::main_thread).
 impl !Send for EventRecord {}
 impl !Sync for EventRecord {}
+
+/// Has the program get this key as if the user had typed it: a character of
+/// Mac OS Roman (`b'\r'` for Return), without modifiers. For a test, or to
+/// answer a dialog that is about to open. `false` when the event queue is
+/// full.
+pub fn post_key(character: u8) -> bool {
+    crate::main_thread::assert_main("events::post_key");
+    const KEY_DOWN: i16 = 3;
+    // Dialogs tell Escape from Clear, which has the same character, by the key.
+    let key: u32 = match character {
+        b'\r' => 0x24,
+        b'\t' => 0x30,
+        0x08 => 0x33,
+        0x1B => 0x35,
+        0x03 => 0x4C,
+        _ => 0,
+    };
+    // SAFETY: an event without pointers.
+    unsafe { sys::PostEvent(KEY_DOWN, (key << 8 | character as u32) as _) == 0 }
+}

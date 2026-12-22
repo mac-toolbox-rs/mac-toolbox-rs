@@ -148,9 +148,10 @@
 // With std: the modal dialogs' filter while threads run (`main_thread`).
 // `aio`: the Open Transport notifier is an `extern "pascal"` function.
 // 68k without std: the grow-zone function of the memory reserve (`mem`).
+// PowerPC: what Navigation Services gives its events to (`files`).
 // (One attribute: a feature named twice does not compile.)
 #![cfg_attr(
-    any(all(feature = "std", not(target_os = "aux")), feature = "aio", target_arch = "m68k"),
+    any(all(feature = "std", not(target_os = "aux")), feature = "aio", target_arch = "m68k", target_arch = "powerpc"),
     feature(abi_pascal)
 )]
 
