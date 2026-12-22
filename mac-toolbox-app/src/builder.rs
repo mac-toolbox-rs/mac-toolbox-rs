@@ -5,7 +5,7 @@
 
 use crate::manager::{
     AppContext, Contains, CursorManager, HasManager, Manager, ManagerSet, MinimalManagers,
-    StandardManagers,
+    StandardManagers, WindowManager,
 };
 use crate::runtime::{run_app, Application};
 use core::marker::PhantomData;
@@ -133,9 +133,12 @@ impl<M: ManagerSet> AppBuilder<M> {
     /// This adds QuickDraw, Font Manager, and Window Manager.
     /// Use this for applications that don't need menus, dialogs, or text editing.
     ///
-    /// # Example
+    /// The application names the set, as [`Application`]'s default is
+    /// [`StandardManagers`] (`examples/minimal.rs`):
     ///
     /// ```rust,ignore
+    /// impl Application<MinimalManagers> for MySimpleApp { /* ... */ }
+    ///
     /// AppBuilder::new()
     ///     .minimal()
     ///     .run::<MySimpleApp>();
@@ -196,8 +199,8 @@ impl<M: ManagerSet> AppBuilder<M> {
     }
 }
 
-// Only allow running when CursorManager is initialized
-impl<M: ManagerSet + HasManager<CursorManager>> AppBuilder<M> {
+// Only allow running with windows (and so QuickDraw, which the arrow needs)
+impl<M: ManagerSet + HasManager<WindowManager>> AppBuilder<M> {
     /// Run the application with the specified handler.
     ///
     /// This starts the event loop and dispatches events to your
@@ -211,9 +214,10 @@ impl<M: ManagerSet + HasManager<CursorManager>> AppBuilder<M> {
     ///
     /// # Requirements
     ///
-    /// The `CursorManager` must be initialized (which requires all other
-    /// standard managers). Use [`standard()`](Self::standard) to initialize
-    /// all required managers.
+    /// The `WindowManager` must be initialized: with
+    /// [`minimal()`](Self::minimal), with [`standard()`](Self::standard), or
+    /// one manager at a time. A set without the `CursorManager` still starts
+    /// with the arrow cursor (not the watch the Finder leaves).
     ///
     /// # Example
     ///
@@ -241,6 +245,10 @@ impl<M: ManagerSet + HasManager<CursorManager>> AppBuilder<M> {
     /// ```
     #[inline]
     pub fn run<A: Application<M>>(self) -> ! {
+        if !M::has::<CursorManager>() {
+            // InitCursor, which needs only QuickDraw, and the random seed.
+            <CursorManager as Manager>::init();
+        }
         let has_networking = has_networking::<M>();
         let mut ctx: AppContext<M> = AppContext::from_network_available(has_networking);
 
