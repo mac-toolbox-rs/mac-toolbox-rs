@@ -375,3 +375,8 @@ impl QuickDraw {
 
 // Reading a pixel back, inverting a rectangle (added at the end)
 pub use drawing::{get_pixel, invert_rect};
+
+// Drawing off the screen, and a font's measures (added at the end)
+mod offscreen;
+pub use offscreen::Offscreen;
+pub use port::FontInfo;

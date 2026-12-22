@@ -37,7 +37,7 @@ judge = "quit"
 timeout = 60
 lto_68k = "fat"
 
-# ===== mac-toolbox-core (21) =====================================================================
+# ===== mac-toolbox-core (22) =====================================================================
 
 [[program]]
 name = "allocator"
@@ -125,6 +125,13 @@ timeout = 90
 allow_failure = true
 [program.on.os9-68k]
 allow_failure = true
+
+[[program]]
+name = "offscreen_text"
+build = { package = "mac-toolbox-core", example = "offscreen_text" }
+result_file = "Offscreen Result"
+result_expect = ['RESULT (\d+)/\1 PASS']
+timeout = 90
 
 [[program]]
 name = "early_serial"
