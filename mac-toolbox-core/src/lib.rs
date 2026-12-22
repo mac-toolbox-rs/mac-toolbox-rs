@@ -126,6 +126,7 @@
 // A function the Toolbox calls back (a control action procedure) uses the
 // Pascal convention.
 #![feature(abi_pascal)]
+#![cfg_attr(target_arch = "m68k", feature(asm_experimental_arch))]
 
 // With the feature `std` the program uses Rust's standard library as well.
 #[cfg(feature = "std")]

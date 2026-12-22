@@ -162,6 +162,15 @@ result_expect = ['RESULT (\d+)/\1 PASS']
 timeout = 90
 
 [[program]]
+name = "dialog_items"
+build = { package = "mac-toolbox-core", example = "dialog_items" }
+note = "its dialog waits for Return"
+input = [{ at = 8, keys = "ret", every = 5 }]
+result_file = "Dialog Items Result"
+result_expect = ['RESULT (\d+)/\1 PASS']
+timeout = 90
+
+[[program]]
 name = "popup_menu"
 build = { package = "mac-toolbox-core", example = "popup_menu" }
 result_file = "Popup Result"
