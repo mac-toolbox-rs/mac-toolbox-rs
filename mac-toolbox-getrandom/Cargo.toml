@@ -1,0 +1,21 @@
+[package]
+name = "mac-toolbox-getrandom"
+version = "0.1.0"
+edition = "2021"
+description = "Random numbers for crates that use getrandom (rand, uuid, ring, rustls), from the C library of a std program on classic Mac OS"
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[features]
+default = []
+# getrandom 0.2.
+v02 = ["dep:getrandom02"]
+# getrandom 0.4. The program is built with
+# `--cfg getrandom_backend="custom"` (RUSTFLAGS).
+v04 = ["dep:getrandom04"]
+
+[target.'cfg(any(target_arch = "m68k", target_arch = "powerpc"))'.dependencies]
+getrandom02 = { package = "getrandom", version = "0.2", optional = true, features = ["custom"] }
+getrandom04 = { package = "getrandom", version = "0.4", optional = true }

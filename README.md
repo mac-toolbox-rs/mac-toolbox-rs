@@ -25,6 +25,7 @@ mac-toolbox-app          Application framework: managers, the event loop, the Ap
 mac-toolbox-gui          GUI layer written as for egui: windows and menus become resources at compile time
 mac-toolbox-async        async/await over the Mac's own asynchronous calls: executors, timers, files,
                          TCP (Open Transport or MacTCP), serial; no threads, from the 128K to Mac OS 9
+mac-toolbox-getrandom    Random numbers for the crates that use getrandom, in std programs
 mac-toolbox-gui-macros   #[window], #[menu_bar] and p_rsrc!() behind it
 mac-toolbox-macros       #[mac_main] (the entry point without std), p!() and m!()
 mac-toolbox-rsrc         Resource definitions (menus, dialogs, alerts, windows, strings)
