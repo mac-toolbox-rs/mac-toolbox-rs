@@ -37,7 +37,7 @@ judge = "quit"
 timeout = 60
 lto_68k = "fat"
 
-# ===== mac-toolbox-core (20) =====================================================================
+# ===== mac-toolbox-core (23) =====================================================================
 
 [[program]]
 name = "allocator"
@@ -127,11 +127,34 @@ allow_failure = true
 allow_failure = true
 
 [[program]]
+name = "offscreen_text"
+build = { package = "mac-toolbox-core", example = "offscreen_text" }
+result_file = "Offscreen Result"
+result_expect = ['RESULT (\d+)/\1 PASS']
+timeout = 90
+
+[[program]]
+name = "system_services"
+build = { package = "mac-toolbox-core", example = "system_services" }
+result_file = "Services Result"
+result_expect = ['RESULT (\d+)/\1 PASS']
+timeout = 90
+
+[[program]]
 name = "early_serial"
 build = { package = "mac-toolbox-core", example = "early_serial" }
 note = "SCC loop-back: needs the modem port, so no agent"
 machines = ["q800"]
 result_file = "Serial Result"
+result_expect = ['RESULT (\d+)/\1 PASS']
+timeout = 90
+
+[[program]]
+name = "dialog_keys"
+build = { package = "mac-toolbox-core", example = "dialog_keys" }
+note = "its dialog waits for Return and Escape"
+input = [{ at = 8, keys = "ret", every = 5 }, { at = 10, keys = "esc", every = 5 }]
+result_file = "Dialog Keys Result"
 result_expect = ['RESULT (\d+)/\1 PASS']
 timeout = 90
 
@@ -398,6 +421,15 @@ build = { package = "mac-toolbox", example = "pin_lend", features = ["std"] }
 judge = "agent"
 expect = ['^pin_lend: (\d+)/\1 PASS$']
 input = [{ after = '^pin_lend: \d+/', at = 1, keys = "meta_l+q", every = 5 }]
+timeout = 90
+
+[[program]]
+name = "dialog_threads"
+build = { package = "mac-toolbox", example = "dialog_threads", features = ["std"] }
+note = "its dialog waits for Return and Escape while a thread counts"
+judge = "agent"
+expect = ['^dialog_threads: (\d+)/\1 PASS$']
+input = [{ at = 8, keys = "ret", every = 5 }, { at = 10, keys = "esc", every = 5 }]
 timeout = 90
 
 [[program]]

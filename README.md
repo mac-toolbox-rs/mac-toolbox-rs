@@ -444,7 +444,9 @@ handle (or collection), so while one lives the borrow checker refuses a second `
 A locked `HVec` is iterated through its guard, `for x in &v.lock()` or `for x in &mut
 v.lock_mut()`, so no item can outlive the lock. A value that needs more alignment than a block has
 (`handle::BLOCK_ALIGN`: 2 on the 68k, 8 on PowerPC; a `#[repr(align(16))]` type, say) cannot live
-in a handle: that is refused at compile time.
+in a handle: that is refused at compile time. So is `make_purgeable` on a `Handle<T>` whose `T`
+needs drop (a `Vec`, a `String`, another handle): a purge skips the destructor, so what the value
+owns would leak.
 (`lock` replaced an older `lock` API whose guards always unlocked on drop, and `lock_high` was
 called `lend` before 2026-12-19.)
 

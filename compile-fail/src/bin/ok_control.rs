@@ -44,6 +44,8 @@ fn main() {
     hh.with_mut(|x| *x += 1);
     let _ = hh.with(|a| hh.with(|b| *a + *b));
     let _ = hh.try_lock().map(|g| *g);
+    hh.make_purgeable();
+    hh.make_non_purgeable();
     let ph: Pinned<u64> = hh.pin();
     let _hh: Handle<u64> = ph.unpin();
     let rc = Hrc::new(5u8);

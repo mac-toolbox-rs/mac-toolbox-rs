@@ -414,7 +414,7 @@ impl<'a> GraphicsPen<'a> {
 /// True when `RGBForeColor` and `RGBBackColor` are there: Color QuickDraw,
 /// or System 7 on a Macintosh without it.
 #[inline]
-fn has_rgb_color() -> bool {
+pub(super) fn has_rgb_color() -> bool {
     crate::compat::has_color_quickdraw() || crate::compat::trap_available(0xAA14)
 }
 
@@ -479,3 +479,77 @@ pub fn set_port<'a>(window: &'a impl Window) -> GraphicsPen<'a> {
         GraphicsPen::new()
     }
 }
+
+// ============================================================================
+// Text styles and measures (at the end: see the crate's note on panic
+// locations).
+// ============================================================================
+
+/// The measures of a font in one size and style, in pixels
+/// ([`GraphicsPen::font_info`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FontInfo {
+    /// From the baseline to the top of the tallest characters.
+    pub ascent: i16,
+    /// From the baseline to the bottom of the lowest ones.
+    pub descent: i16,
+    /// The width of the widest character.
+    pub widest: i16,
+    /// The space between the lowest of one line and the tallest of the next.
+    pub leading: i16,
+}
+
+impl FontInfo {
+    /// The distance from one line's baseline to the next one's.
+    #[inline]
+    pub fn line_height(&self) -> i16 {
+        self.ascent + self.descent + self.leading
+    }
+}
+
+macro_rules! impl_text_style_ops {
+    ($port_type:ty) => {
+        impl<'a> $port_type {
+            /// Set the style of the text drawn from now on (`TextFace`):
+            /// `FaceStyle::BOLD` and the others of `textedit::FaceStyle`, or
+            /// QuickDraw's bits (1 bold, 2 italic, 4 underline, ...).
+            #[inline]
+            pub fn text_face(&self, face: impl Into<u8>) {
+                unsafe { sys::TextFace(face.into() as _) }
+            }
+
+            /// Set how text is drawn over what is there (`TextMode`): one of
+            /// the `SRC_` modes, `SRC_OR` in a new window.
+            #[inline]
+            pub fn text_mode(&self, mode: i16) {
+                unsafe { sys::TextMode(mode) }
+            }
+
+            /// The measures of the current font, size and style
+            /// (`GetFontInfo`).
+            #[inline]
+            pub fn font_info(&self) -> FontInfo {
+                let mut info = sys::FontInfo::default();
+                unsafe { sys::GetFontInfo(&mut info) };
+                FontInfo { ascent: info.ascent, descent: info.descent, widest: info.widMax, leading: info.leading }
+            }
+
+            /// The width of each of the 256 characters in the current font,
+            /// size and style, for a program that breaks lines itself: one
+            /// lookup a character, where [`text_width`](Self::text_width)
+            /// is a Toolbox call. Without fractional widths (the default)
+            /// a text is as wide as its characters together.
+            #[inline]
+            pub fn char_widths(&self) -> [u8; 256] {
+                let mut widths = [0; 256];
+                for (code, width) in widths.iter_mut().enumerate() {
+                    *width = self.text_width(&[code as u8]).clamp(0, 255) as u8;
+                }
+                widths
+            }
+        }
+    };
+}
+
+impl_text_style_ops!(BWGraphicsPen<'a>);
+impl_text_style_ops!(GraphicsPen<'a>);

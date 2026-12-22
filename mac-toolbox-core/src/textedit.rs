@@ -1780,3 +1780,11 @@ mod live_impls {
         }
     }
 }
+
+/// For `GraphicsPen::text_face`, which takes QuickDraw's bits.
+impl From<FaceStyle> for u8 {
+    #[inline]
+    fn from(face: FaceStyle) -> u8 {
+        face.to_raw()
+    }
+}
