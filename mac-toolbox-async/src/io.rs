@@ -38,6 +38,12 @@ mod host {
             self.kind
         }
     }
+    #[cfg(feature = "std")]
+    impl From<Error> for std::io::Error {
+        fn from(e: Error) -> Self {
+            std::io::Error::other(std::format!("{:?}", e.kind))
+        }
+    }
     pub type Result<T> = core::result::Result<T, Error>;
 }
 

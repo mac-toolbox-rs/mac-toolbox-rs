@@ -167,12 +167,16 @@ pub(crate) fn wake_slot(slot: &'static Slot) {
         slot = unsafe { &*p };
     }
     slot.ready.set();
-    platform::pending().set();
     if platform::is_main() {
+        platform::pending().set();
         #[cfg(feature = "alloc")]
         enqueue(slot);
     } else {
+        // `PENDING` last: a pass that takes it then finds the mark and the
+        // flag. (Set first, a pass between the two took it, found nothing
+        // and slept.)
         FOREIGN.set();
+        platform::pending().set();
         platform::wake_main();
     }
 }

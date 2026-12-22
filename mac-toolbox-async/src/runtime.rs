@@ -34,6 +34,14 @@ pub fn poll() -> bool {
     false
 }
 
+/// Whether the program has started a task ([`spawn_local`](crate::spawn_local)):
+/// until then an event loop may leave the runtime alone, and a program built
+/// with async that starts none never starts it.
+#[cfg(feature = "alloc")]
+pub fn started() -> bool {
+    crate::local::started()
+}
+
 /// How long the loop may sleep before the next pass (ticks, at most `max`):
 /// 0 when a task is ready, else until the next timer, and less while calls
 /// are in flight on a system without `WakeUpProcess`.

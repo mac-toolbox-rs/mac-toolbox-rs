@@ -63,19 +63,12 @@ use mac_toolbox_sys::{Alert, CautionAlert, DisposeDialog, GetNewDialog, ModalDia
 // DialogItems Trait
 // ============================================================================
 
-/// The filter for `ModalDialog` and the alerts: none without std; with std,
-/// the one that keeps the program's threads going while it runs any (see
+/// The filter for `ModalDialog` and the alerts: none, unless the program runs
+/// threads (std) or has started async tasks, which it keeps going (see
 /// `main_thread::modal_filter`).
 #[inline(always)]
 fn modal_filter() -> sys::ModalFilterUPP {
-    #[cfg(all(feature = "std", not(target_os = "aux")))]
-    {
-        crate::main_thread::modal_filter(false)
-    }
-    #[cfg(not(all(feature = "std", not(target_os = "aux"))))]
-    {
-        ptr::null_mut()
-    }
+    crate::main_thread::modal_filter(false)
 }
 
 /// Trait for typed dialog item enums.

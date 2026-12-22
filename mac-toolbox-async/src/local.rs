@@ -128,6 +128,14 @@ struct Local {
 
 static LOCAL: MainCell<Local> = MainCell::new(Local { by_slot: Vec::new(), count: 0, ended: 0 });
 
+/// A task has been spawned since the program began.
+static STARTED: platform::Flag = platform::Flag::new();
+
+/// See [`crate::runtime::started`].
+pub(crate) fn started() -> bool {
+    STARTED.get()
+}
+
 fn task_at(id: usize) -> Option<Rc<dyn Erased>> {
     LOCAL.with(|l| l.by_slot.get(id).cloned().flatten())
 }
@@ -199,6 +207,10 @@ pub fn try_spawn_local<F: Future + 'static>(fut: F) -> Result<JoinHandle<F::Outp
 /// of spawning: 1000 tasks 8 to 17 ms on Mac OS 9).
 fn spawn<F: Future + 'static>(fut: F, probe: bool) -> Result<JoinHandle<F::Output>, SpawnError<F>> {
     platform::init();
+    if !STARTED.get() {
+        STARTED.set();
+        platform::tasks_started();
+    }
     let Some(slot) = waker::take() else { return Err(SpawnError(fut)) };
     // Room for the table and the task: the table grown first (fallibly),
     // then the task's record tried with the allocator (and given back) so

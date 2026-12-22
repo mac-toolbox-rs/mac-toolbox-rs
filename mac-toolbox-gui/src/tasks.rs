@@ -41,43 +41,7 @@ use alloc::rc::Rc;
 use core::cell::{Cell, RefCell};
 use core::future::Future;
 
-use mac_toolbox_async::{spawn_local, JoinHandle};
-
-/// A task a window started (`ui.spawn`): its result once it has finished.
-/// Dropping it ends the task.
-pub struct Task<T> {
-    handle: Option<JoinHandle<T>>,
-}
-
-impl<T> Default for Task<T> {
-    fn default() -> Self { Task { handle: None } }
-}
-
-impl<T> Task<T> {
-    /// No task: what a field holds before anything is started.
-    pub const fn none() -> Self { Task { handle: None } }
-    /// Started, and neither finished nor cancelled.
-    pub fn running(&self) -> bool { self.handle.as_ref().is_some_and(|h| !h.is_finished()) }
-    /// Finished (with a result not yet taken).
-    pub fn finished(&self) -> bool { self.handle.as_ref().is_some_and(|h| h.is_finished()) }
-    /// The result, once, after the task has finished. `None` while it runs,
-    /// after `cancel`, and once the result has been taken.
-    pub fn take_result(&mut self) -> Option<T> {
-        let h = self.handle.as_mut()?;
-        match h.try_take()? {
-            Ok(v) => { self.handle = None; Some(v) }
-            Err(_) => { self.handle = None; None }
-        }
-    }
-    /// Ends the task now: its future is dropped (see the module's notes).
-    pub fn cancel(&mut self) {
-        if let Some(h) = self.handle.take() { h.abort() }
-    }
-}
-
-impl<T> Drop for Task<T> {
-    fn drop(&mut self) { self.cancel() }
-}
+pub use mac_toolbox_async::Task;
 
 /// Starts `future` as a task of the window's event loop. Its end runs `ui`
 /// (it may show the result): `pass` sees the executor's count of ended
@@ -85,7 +49,7 @@ impl<T> Drop for Task<T> {
 /// 68k code per spawned future type).
 pub(crate) fn spawn<F: Future + 'static>(future: F) -> Task<F::Output> {
     STARTED.with(|s| s.set(true));
-    Task { handle: Some(spawn_local(future)) }
+    Task::spawn(future)
 }
 
 /// A value a window shows and its tasks change: `Rc<RefCell<T>>` under
