@@ -496,3 +496,165 @@ mod item_impls {
         }
     }
 }
+
+// ============================================================================
+// The keys that stand for a dialog's buttons, and its controls (at the end:
+// see the crate's note on panic locations).
+// ============================================================================
+
+mod keys {
+    use super::*;
+    use core::sync::atomic::{AtomicBool, AtomicI16, AtomicPtr, Ordering::Relaxed};
+
+    static UPP: AtomicPtr<sys::RoutineDescriptor> = AtomicPtr::new(ptr::null_mut());
+    /// The default item of the wait in progress, and its cancel item (0 for
+    /// none).
+    static DEFAULT: AtomicI16 = AtomicI16::new(0);
+    static CANCEL: AtomicI16 = AtomicI16::new(0);
+    /// `StdFilterProc` and what goes with it are there (System 7 on).
+    static STANDARD: AtomicBool = AtomicBool::new(false);
+
+    /// The selector trap of `StdFilterProc`, `SetDialogDefaultItem` and
+    /// `SetDialogCancelItem`.
+    const DIALOG_DISPATCH: u16 = 0xAA68;
+
+    const KEY_DOWN: i16 = 3;
+    const AUTO_KEY: i16 = 5;
+    const COMMAND: u16 = 0x0100;
+
+    /// The control of a dialog's item, if the item is one.
+    #[inline]
+    pub(super) fn control(dialog: sys::DialogPtr, item: i16) -> Option<sys::ControlHandle> {
+        let (mut kind, mut handle, mut bounds) = (0i16, ptr::null_mut(), sys::Rect::default());
+        unsafe { sys::GetDialogItem(dialog, item, &mut kind, &mut handle, &mut bounds) };
+        // ctrlItem (4) with btnCtrl, chkCtrl, radCtrl or resCtrl; 128 is itemDisable.
+        if kind & 0x7C == 4 && !handle.is_null() { Some(handle as sys::ControlHandle) } else { None }
+    }
+
+    #[inline]
+    unsafe extern "pascal" fn filter(
+        dialog: sys::DialogPtr,
+        event: *mut sys::EventRecord,
+        item: *mut i16,
+    ) -> sys::Boolean {
+        let what = (*event).what;
+        // The threads' turn, as in `main_thread::modal_filter`: also on an
+        // update event for another window, which comes in place of null
+        // events for as long as nothing draws that window.
+        #[cfg(all(feature = "std", not(target_os = "aux")))]
+        if what == 0 || (what == 6 && (*event).message as usize != dialog as usize) {
+            crate::console::mark_seen();
+            std::thread::yield_now();
+        }
+        if what != KEY_DOWN && what != AUTO_KEY {
+            return if STANDARD.load(Relaxed) { sys::StdFilterProc(dialog, event, item) } else { 0 };
+        }
+        let hit = match (*event).message as u8 {
+            0x0D | 0x03 => DEFAULT.load(Relaxed),
+            0x1B => CANCEL.load(Relaxed),
+            b'.' if (*event).modifiers as u16 & COMMAND != 0 => CANCEL.load(Relaxed),
+            _ => return if STANDARD.load(Relaxed) { sys::StdFilterProc(dialog, event, item) } else { 0 },
+        };
+        // With no such button, or a dimmed one, the key does nothing. (Left
+        // to itself, System 7.5.3's filter presses the dimmed button, and Mac
+        // OS 9's types the key into the dialog's text field.)
+        let button = if hit > 0 { control(dialog, hit) } else { None };
+        if button.is_none_or(|c| (**c).contrlHilite == 255) {
+            (*event).what = 0;
+            return 0;
+        }
+        if STANDARD.load(Relaxed) {
+            return sys::StdFilterProc(dialog, event, item);
+        }
+        if what == KEY_DOWN && button.is_some_and(|c| crate::ControlId::from_raw(c).flash()) {
+            *item = hit;
+            return 1;
+        }
+        (*event).what = 0;
+        0
+    }
+
+    /// Tells the Dialog Manager the two items; gives the filter to wait with.
+    #[inline]
+    pub(super) fn begin(dialog: sys::DialogPtr, default: i16, cancel: i16) -> sys::ModalFilterUPP {
+        let standard = crate::compat::trap_available(DIALOG_DISPATCH);
+        STANDARD.store(standard, Relaxed);
+        DEFAULT.store(default, Relaxed);
+        CANCEL.store(cancel, Relaxed);
+        unsafe {
+            if standard {
+                sys::SetDialogDefaultItem(dialog, default);
+                sys::SetDialogCancelItem(dialog, cancel);
+            } else {
+                (*(dialog as sys::DialogPeek)).aDefItem = default;
+            }
+            let mut upp = UPP.load(Relaxed);
+            if upp.is_null() {
+                upp = sys::NewModalFilterUPP(Some(filter)) as *mut _;
+                UPP.store(upp, Relaxed);
+            }
+            upp as _
+        }
+    }
+}
+
+mod key_impls {
+    use super::*;
+
+    impl DialogBox {
+        /// As [`wait_for_item`](Self::wait_for_item), with keys for two of
+        /// the buttons: Return and Enter press the item `default`, Escape
+        /// and Command-period the item `cancel` (`None`: no such button).
+        /// The button is shown pressed; the key of a dimmed one does nothing,
+        /// and is not typed into a text field either.
+        ///
+        /// From System 7 on this is the system's own filter
+        /// (`StdFilterProc`), which also outlines the default button; before
+        /// it the keys work the same, without the outline. The program's
+        /// threads (std) go on while the dialog waits.
+        ///
+        /// ```rust,ignore
+        /// const OK: i16 = 1;
+        /// const CANCEL: i16 = 2;
+        /// loop {
+        ///     match dialog.wait_for_item_or_key(OK, Some(CANCEL)) {
+        ///         OK => break save(&dialog.item_text(NAME)),
+        ///         CANCEL => break,
+        ///         LOUD => { dialog.item_control(LOUD).map(|c| c.toggle()); }
+        ///         _ => {}
+        ///     }
+        /// }
+        /// ```
+        #[inline]
+        pub fn wait_for_item_or_key(&self, default: i16, cancel: Option<i16>) -> i16 {
+            let mut item_hit: i16 = 0;
+            #[cfg(all(feature = "std", not(target_os = "aux")))]
+            crate::console::mark_seen();
+            crate::mem::restore_reserve();
+            let filter = keys::begin(self.0, default, cancel.unwrap_or(0));
+            unsafe { ModalDialog(filter, &mut item_hit) };
+            item_hit
+        }
+
+        /// The control of an item that is one (a button, check box, radio
+        /// button or `CNTL`), to read and change it; `None` for any other
+        /// item. It goes with the dialog: once that is dropped, its methods
+        /// do nothing.
+        #[inline]
+        pub fn item_control(&self, item: i16) -> Option<crate::ControlId> {
+            // Safety: a control of this dialog, which is open.
+            keys::control(self.0, item).map(|c| unsafe { crate::ControlId::from_raw(c) })
+        }
+
+        /// Puts the insertion point in an edit-text item and selects all of
+        /// its text (`SelIText`), so that typing replaces it. Nothing
+        /// happens for any other item.
+        #[inline]
+        pub fn select_item_text(&self, item: i16) {
+            const EDIT_TEXT: i16 = 16;
+            if self.item_kind(item) & 0x7F == EDIT_TEXT {
+                unsafe { sys::SelectDialogItemText(self.0, item, 0, i16::MAX) };
+            }
+        }
+    }
+}

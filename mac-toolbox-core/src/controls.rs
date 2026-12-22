@@ -836,3 +836,66 @@ mod live_impls {
         }
     }
 }
+
+// ============================================================================
+// A control's title, and a button pressed from the keyboard (at the end: see
+// the crate's note on panic locations).
+// ============================================================================
+
+mod title_impls {
+    use super::*;
+
+    /// How long [`ControlId::flash`] shows the button pressed, in ticks:
+    /// what Apple's own dialog filter uses.
+    const FLASH_TICKS: i32 = 8;
+
+    impl ControlId {
+        /// Change the control's title and redraw it (`SetCTitle`). `false`,
+        /// and nothing changed, when the control is gone, the heap has no
+        /// room for the title, or in the low-space state.
+        #[inline]
+        pub fn set_title(&self, title: &crate::strings::pstr) -> bool {
+            let Some(control) = self.live() else { return false };
+            if !crate::mem::has_room(title.len() + 64) {
+                return false;
+            }
+            unsafe { sys::SetControlTitle(control, title.as_ptr()) };
+            true
+        }
+
+        /// Show a push button pressed for a moment, as the user expects when
+        /// a key stands for a click in it. The program waits meanwhile (8
+        /// ticks). `false`, and nothing drawn, for a control that is gone or
+        /// dimmed: its key should then do nothing either.
+        #[inline]
+        pub fn flash(&self) -> bool {
+            let Some(control) = self.live() else { return false };
+            // Safety: a live control's record, read at once.
+            if unsafe { (**control).contrlHilite } == part_code::INACTIVE as u8 {
+                return false;
+            }
+            let mut end = 0;
+            unsafe {
+                sys::HiliteControl(control, part_code::BUTTON);
+                sys::Delay(FLASH_TICKS, &mut end);
+                sys::HiliteControl(control, 0);
+            }
+            true
+        }
+    }
+
+    impl ControlHandle {
+        /// Change the control's title (see [`ControlId::set_title`]).
+        #[inline]
+        pub fn set_title(&self, title: &crate::strings::pstr) -> bool {
+            self.id().set_title(title)
+        }
+
+        /// Show a push button pressed for a moment (see
+        /// [`ControlId::flash`]).
+        #[inline]
+        pub fn flash(&self) -> bool {
+            self.id().flash()
+        }
+    }
+}

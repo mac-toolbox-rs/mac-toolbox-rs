@@ -37,7 +37,7 @@ judge = "quit"
 timeout = 60
 lto_68k = "fat"
 
-# ===== mac-toolbox-core (20) =====================================================================
+# ===== mac-toolbox-core (21) =====================================================================
 
 [[program]]
 name = "allocator"
@@ -132,6 +132,15 @@ build = { package = "mac-toolbox-core", example = "early_serial" }
 note = "SCC loop-back: needs the modem port, so no agent"
 machines = ["q800"]
 result_file = "Serial Result"
+result_expect = ['RESULT (\d+)/\1 PASS']
+timeout = 90
+
+[[program]]
+name = "dialog_keys"
+build = { package = "mac-toolbox-core", example = "dialog_keys" }
+note = "its dialog waits for Return and Escape"
+input = [{ at = 8, keys = "ret", every = 5 }, { at = 10, keys = "esc", every = 5 }]
+result_file = "Dialog Keys Result"
 result_expect = ['RESULT (\d+)/\1 PASS']
 timeout = 90
 
@@ -333,7 +342,7 @@ judge = "agent"
 expect = ['^std-gui counter: thread ok$']
 input = [{ after = 'std-gui counter:', at = 1, keys = "meta_l+q", every = 5 }]
 
-# ===== mac-toolbox, the facade (10) ==============================================================
+# ===== mac-toolbox, the facade (11) ==============================================================
 
 [[program]]
 name = "facade_demo"
@@ -378,6 +387,15 @@ build = { package = "mac-toolbox", example = "pin_lend", features = ["std"] }
 judge = "agent"
 expect = ['^pin_lend: (\d+)/\1 PASS$']
 input = [{ after = '^pin_lend: \d+/', at = 1, keys = "meta_l+q", every = 5 }]
+timeout = 90
+
+[[program]]
+name = "dialog_threads"
+build = { package = "mac-toolbox", example = "dialog_threads", features = ["std"] }
+note = "its dialog waits for Return and Escape while a thread counts"
+judge = "agent"
+expect = ['^dialog_threads: (\d+)/\1 PASS$']
+input = [{ at = 8, keys = "ret", every = 5 }, { at = 10, keys = "esc", every = 5 }]
 timeout = 90
 
 [[program]]
