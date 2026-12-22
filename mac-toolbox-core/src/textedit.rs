@@ -445,7 +445,7 @@ impl TextEditId<'_> {
     /// (`mem::low_space`).
     #[inline]
     pub fn key(&self, char_code: u8) {
-        if key_fits(self.0, char_code) {
+        if is_live(self.0) && key_fits(self.0, char_code) {
             unsafe { sys::TEKey(char_code as i16, self.0) }
         }
     }
@@ -459,7 +459,7 @@ impl TextEditId<'_> {
     #[inline]
     pub fn key_filtered(&self, char_code: u8) -> bool {
         // Filter out Return (0x0D) and Enter (0x03)
-        if char_code == 0x0D || char_code == 0x03 || !key_fits(self.0, char_code) {
+        if char_code == 0x0D || char_code == 0x03 || !is_live(self.0) || !key_fits(self.0, char_code) {
             return false;
         }
         unsafe { sys::TEKey(char_code as i16, self.0) }
@@ -472,7 +472,7 @@ impl TextEditId<'_> {
     /// - `extend`: If true, extends the current selection (shift-click)
     #[inline]
     pub fn click(&self, point: Point, extend: bool) {
-        unsafe { sys::TEClick(point.to_sys(), if extend { 1 } else { 0 }, self.0) }
+        if is_live(self.0) { unsafe { sys::TEClick(point.to_sys(), if extend { 1 } else { 0 }, self.0) } }
     }
 
     /// Idle processing for cursor blinking.
@@ -481,19 +481,19 @@ impl TextEditId<'_> {
     /// insertion cursor blinking.
     #[inline]
     pub fn idle(&self) {
-        unsafe { sys::TEIdle(self.0) }
+        if is_live(self.0) { unsafe { sys::TEIdle(self.0) } }
     }
 
     /// Activate the text field (show cursor, enable editing).
     #[inline]
     pub fn activate(&self) {
-        unsafe { sys::TEActivate(self.0) }
+        if is_live(self.0) { unsafe { sys::TEActivate(self.0) } }
     }
 
     /// Deactivate the text field (hide cursor).
     #[inline]
     pub fn deactivate(&self) {
-        unsafe { sys::TEDeactivate(self.0) }
+        if is_live(self.0) { unsafe { sys::TEDeactivate(self.0) } }
     }
 
     /// Update (redraw) the text field.
@@ -501,14 +501,14 @@ impl TextEditId<'_> {
     /// Call this in response to update events.
     #[inline]
     pub fn update(&self, rect: &Rect) {
-        unsafe { sys::TEUpdate(&rect.0, self.0) }
+        if is_live(self.0) { unsafe { sys::TEUpdate(&rect.0, self.0) } }
     }
 
     /// Cut the selected text to the clipboard (TextEdit's scrap). Nothing
     /// happens when the scrap has no room for it (see [`copy`](Self::copy)).
     #[inline]
     pub fn cut(&self) {
-        if te_room(selection_len(self.0)) {
+        if is_live(self.0) && te_room(selection_len(self.0)) {
             unsafe { sys::TECut(self.0) }
         }
     }
@@ -518,7 +518,7 @@ impl TextEditId<'_> {
     /// low-space state (`mem::low_space`).
     #[inline]
     pub fn copy(&self) {
-        if te_room(selection_len(self.0)) {
+        if is_live(self.0) && te_room(selection_len(self.0)) {
             unsafe { sys::TECopy(self.0) }
         }
     }
@@ -529,7 +529,7 @@ impl TextEditId<'_> {
     #[inline]
     pub fn paste(&self) {
         let scrap = unsafe { sys::LMGetTEScrpLength() } as u16 as usize;
-        if text_fits(self.0, scrap) {
+        if is_live(self.0) && text_fits(self.0, scrap) {
             unsafe { sys::TEPaste(self.0) }
         }
     }
@@ -537,7 +537,7 @@ impl TextEditId<'_> {
     /// Delete the selected text (without copying to clipboard).
     #[inline]
     pub fn delete(&self) {
-        unsafe { sys::TEDelete(self.0) }
+        if is_live(self.0) { unsafe { sys::TEDelete(self.0) } }
     }
 
     /// Set the text content from a MacRoman string.
@@ -559,7 +559,7 @@ impl TextEditId<'_> {
     pub fn set_text(&self, text: &mstr) {
         let bytes = text.as_bytes();
         let bytes = &bytes[..bytes.len().min(MAX_TEXT_LEN)];
-        if !te_room(bytes.len()) {
+        if !is_live(self.0) || !te_room(bytes.len()) {
             return;
         }
         unsafe {
@@ -688,7 +688,7 @@ impl TextEditId<'_> {
     /// - `end`: End offset (0-based)
     #[inline]
     pub fn set_selection(&self, start: i32, end: i32) {
-        unsafe { sys::TESetSelect(start, end, self.0) }
+        if is_live(self.0) { unsafe { sys::TESetSelect(start, end, self.0) } }
     }
 
     /// Select all text.
@@ -725,7 +725,7 @@ impl TextEditId<'_> {
     /// Call this after changing the destination rectangle or text.
     #[inline]
     pub fn cal_text(&self) {
-        unsafe { sys::TECalText(self.0) }
+        if is_live(self.0) { unsafe { sys::TECalText(self.0) } }
     }
 
     /// Configure this TextEdit for single-line input.
@@ -739,7 +739,7 @@ impl TextEditId<'_> {
     pub fn set_single_line(&self) {
         unsafe {
             let te_rec = *self.0;
-            if te_rec.is_null() {
+            if te_rec.is_null() || !is_live(self.0) {
                 return;
             }
 
@@ -781,7 +781,7 @@ impl TextEditId<'_> {
         if crate::compat::is_64k_rom() {
             return;
         }
-        unsafe { sys::TEAutoView(if enable { 1 } else { 0 }, self.0) }
+        if is_live(self.0) { unsafe { sys::TEAutoView(if enable { 1 } else { 0 }, self.0) } }
     }
 
     /// Scroll to make the current selection visible.
@@ -793,7 +793,7 @@ impl TextEditId<'_> {
         if crate::compat::is_64k_rom() {
             return; // no TESelView (A811) on the 64K ROM
         }
-        unsafe { sys::TESelView(self.0) }
+        if is_live(self.0) { unsafe { sys::TESelView(self.0) } }
     }
 
     /// Scroll by a specific pixel amount.
@@ -804,12 +804,13 @@ impl TextEditId<'_> {
     /// This scrolls "pinned" - it won't scroll beyond the text bounds.
     #[inline]
     pub fn scroll(&self, dh: i16, dv: i16) {
-        if crate::compat::is_64k_rom() {
+        if !is_live(self.0) {
+        } else if crate::compat::is_64k_rom() {
             // No TEPinScroll (A812) on the 64K ROM: TEScroll, not pinned.
             unsafe { sys::TEScroll(dh, dv, self.0) };
-            return;
+        } else {
+            unsafe { sys::TEPinScroll(dh, dv, self.0) }
         }
-        unsafe { sys::TEPinScroll(dh, dv, self.0) }
     }
 
     /// Set or clear a TextEdit feature flag.
@@ -824,7 +825,7 @@ impl TextEditId<'_> {
     /// - `-1`: Test the flag (returns current state)
     #[inline]
     pub fn feature_flag(&self, feature: i16, action: i16) -> i16 {
-        if !crate::compat::has_styled_text() {
+        if !crate::compat::has_styled_text() || !is_live(self.0) {
             return 0; // TEDispatch (A83D) is not there: no feature flags
         }
         unsafe { sys::TEFeatureFlag(feature, action, self.0) }
@@ -861,7 +862,7 @@ impl TextEditId<'_> {
     /// ```
     pub fn set_style(&self, mode: StyleMode, style: &TextStyle, redraw: bool) {
         let sys_style = style.to_sys();
-        if !crate::compat::has_styled_text() {
+        if !crate::compat::has_styled_text() || !is_live(self.0) {
             return; // plain TextEdit only (before System 4.1, and the 64K ROM)
         }
         unsafe {
@@ -905,7 +906,7 @@ impl TextEditId<'_> {
     pub fn get_style(&self) -> (bool, TextStyle) {
         let mut mode: i16 = StyleMode::ALL.to_raw();
         let mut sys_style = sys::TextStyle::default();
-        if !crate::compat::has_styled_text() {
+        if !crate::compat::has_styled_text() || !is_live(self.0) {
             return (false, TextStyle::from_sys(sys_style)); // plain TextEdit only
         }
         let continuous = unsafe { sys::TEContinuousStyle(&mut mode, &mut sys_style, self.0) != 0 };
@@ -1012,6 +1013,10 @@ impl TextEditId<'_> {
 /// their window closes. The `Drop` implementation will call `TEDispose`,
 /// but you should be aware of this difference from controls.
 ///
+/// **It can outlive its window**: the text can still be read (to save it, for
+/// one), and methods that would draw, change or copy it to the clipboard do
+/// nothing. [`is_live`](Self::is_live) asks.
+///
 /// # Example
 ///
 /// ```rust,ignore
@@ -1036,7 +1041,8 @@ impl TextEditHandle {
     ///
     /// # Safety
     /// The handle must be a TextEdit record just made by the Toolbox
-    /// (`TENew`, `TEStyleNew`) that nothing else owns: every method reads
+    /// (`TENew`, `TEStyleNew`) in one of the program's windows (in another
+    /// port its methods do nothing), that nothing else owns: every method reads
     /// and changes it, and it is disposed of when the handle is dropped.
     #[inline]
     pub unsafe fn new(handle: sys::TEHandle) -> Self {
@@ -1461,7 +1467,7 @@ mod interop_impls {
     fn insert_text(te: sys::TEHandle, text: &mstr) -> bool {
         let bytes = text.as_bytes();
         let len = te_len(te);
-        if len + bytes.len() > MAX_TEXT_LEN {
+        if len + bytes.len() > MAX_TEXT_LEN || !is_live(te) {
             return false;
         }
         unsafe {
@@ -1727,3 +1733,50 @@ mod document_impls {
 }
 
 pub use document_impls::{scrap_from_desk, scrap_to_desk};
+
+// ============================================================================
+// A record whose window has been closed (at the end, for the same reason).
+// ============================================================================
+
+/// Whether the window a record draws in (its `inPort`) is still open. Closing
+/// a window does not dispose of its TextEdit records, so a [`TextEditHandle`]
+/// can outlive it, and its `inPort` then points at memory the program may
+/// have given to something else: TextEdit must not be called with it. The
+/// record and its text are blocks of their own: they stay readable, and
+/// `TEDispose` releases them.
+#[inline]
+fn is_live(te: sys::TEHandle) -> bool {
+    // Safety: a live record (the types' invariant). The port is only compared.
+    let port = unsafe {
+        let rec = *te;
+        if rec.is_null() {
+            return false;
+        }
+        (*rec).inPort
+    };
+    crate::windows::is_open(port as sys::WindowRef)
+}
+
+mod live_impls {
+    use super::*;
+
+    impl TextEditId<'_> {
+        /// True while the window the record is in is open. Once it is
+        /// closed, methods that would draw or change the text, or put it on
+        /// the clipboard, do nothing (one that says whether it did gives
+        /// `false`); the text can still be read.
+        #[inline]
+        pub fn is_live(&self) -> bool {
+            is_live(self.0)
+        }
+    }
+
+    impl TextEditHandle {
+        /// True while the window the record is in is open (see
+        /// [`TextEditId::is_live`]).
+        #[inline]
+        pub fn is_live(&self) -> bool {
+            is_live(self.as_raw())
+        }
+    }
+}
