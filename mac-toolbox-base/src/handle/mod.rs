@@ -123,3 +123,16 @@ impl<T> FitsBlock<T> {
         "this type needs more alignment than a Memory Manager block has (handle::BLOCK_ALIGN)"
     );
 }
+
+/// `CHECK` fails to compile for a `T` that needs drop, which
+/// [`Handle::make_purgeable`] refuses: the Memory Manager purges a block
+/// without asking, so the value's destructor would never run and whatever it
+/// owns (a `Vec`'s buffer, another handle) would leak.
+pub(crate) struct NoDrop<T>(core::marker::PhantomData<T>);
+
+impl<T> NoDrop<T> {
+    pub(crate) const CHECK: () = assert!(
+        !core::mem::needs_drop::<T>(),
+        "a value that needs drop cannot be kept in a purgeable handle: a purge would skip its destructor"
+    );
+}
