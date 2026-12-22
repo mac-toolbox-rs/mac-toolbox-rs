@@ -37,7 +37,7 @@ judge = "quit"
 timeout = 60
 lto_68k = "fat"
 
-# ===== mac-toolbox-core (22) =====================================================================
+# ===== mac-toolbox-core (23) =====================================================================
 
 [[program]]
 name = "allocator"
@@ -130,6 +130,13 @@ allow_failure = true
 name = "offscreen_text"
 build = { package = "mac-toolbox-core", example = "offscreen_text" }
 result_file = "Offscreen Result"
+result_expect = ['RESULT (\d+)/\1 PASS']
+timeout = 90
+
+[[program]]
+name = "system_services"
+build = { package = "mac-toolbox-core", example = "system_services" }
+result_file = "Services Result"
 result_expect = ['RESULT (\d+)/\1 PASS']
 timeout = 90
 

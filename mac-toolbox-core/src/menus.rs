@@ -617,3 +617,40 @@ mod enable_impls {
         }
     }
 }
+
+mod check_impls {
+    use super::*;
+
+    impl Menu {
+        /// Put a check mark beside item `item` (1 is the first), or take it
+        /// away.
+        #[inline]
+        pub fn set_checked(&self, item: i16, checked: bool) {
+            // Safety: a menu in the menu list; the call sets a byte in its record.
+            unsafe { sys::CheckItem(self.as_raw(), item, checked as _) }
+        }
+
+        /// Whether item `item` has a mark beside it.
+        #[inline]
+        pub fn is_checked(&self, item: i16) -> bool {
+            let mut mark = 0;
+            unsafe { sys::GetItemMark(self.as_raw(), item, &mut mark) };
+            mark as u8 != 0
+        }
+    }
+}
+
+/// Open the desk accessory named `name`, or since System 7 whatever the Apple
+/// menu's item of that name is (`OpenDeskAcc`): for a choice among the items
+/// that [`Menu::add_resource_names`] put in the Apple menu, whose name is
+/// [`Menu::item_text`]. The current port is kept.
+#[inline]
+pub fn open_desk_accessory(name: &crate::strings::pstr) {
+    crate::main_thread::assert_main("menus::open_desk_accessory");
+    let mut port: sys::GrafPtr = core::ptr::null_mut();
+    unsafe {
+        sys::GetPort(&mut port);
+        sys::OpenDeskAcc(name.as_ptr());
+        sys::SetPort(port);
+    }
+}

@@ -942,3 +942,18 @@ pub use reserve::{
     __before_dispose, __install_reserve, __unguard, guarded, low_space, program_alloc, reserve_given_up, reserve_intact, reserve_size,
     restore_reserve, restore_reserve_with, set_reserve_size, RESERVE_DEFAULT,
 };
+
+/// The size in bytes of the largest free block the heap would have after a
+/// compaction (`MaxBlock`), found without moving or purging anything, unlike
+/// [`max_mem`]. Much less than [`free_mem`] means that the heap is
+/// fragmented. A heap that can still grow ([`heap_growth_room`]) may give a
+/// larger block than this. `None` on the 64K ROM, which has no such call.
+#[inline]
+pub fn max_block() -> Option<usize> {
+    crate::main_thread::assert_main("mem::max_block");
+    const MAX_BLOCK: u16 = 0xA061;
+    if !crate::compat::trap_available(MAX_BLOCK) {
+        return None;
+    }
+    Some(unsafe { mac_toolbox_sys::MaxBlock() }.max(0) as usize)
+}

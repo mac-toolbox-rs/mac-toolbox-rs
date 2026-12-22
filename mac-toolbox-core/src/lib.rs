@@ -241,3 +241,6 @@ pub fn __at_start(stack: usize) {
 
 // The serial ports (mac-toolbox-base's)
 pub use mac_toolbox_base::serial;
+
+// The clipboard (added at the end)
+pub mod scrap;
