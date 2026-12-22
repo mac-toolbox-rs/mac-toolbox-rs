@@ -531,13 +531,11 @@ mod keys {
         item: *mut i16,
     ) -> sys::Boolean {
         let what = (*event).what;
-        // The threads' turn, as in `main_thread::modal_filter`: also on an
-        // update event for another window, which comes in place of null
-        // events for as long as nothing draws that window.
-        #[cfg(all(feature = "std", not(target_os = "aux")))]
+        // The threads' and the tasks' turn, as in `main_thread::modal_filter`:
+        // also on an update event for another window, which comes in place of
+        // null events for as long as nothing draws that window.
         if what == 0 || (what == 6 && (*event).message as usize != dialog as usize) {
-            crate::console::mark_seen();
-            std::thread::yield_now();
+            crate::main_thread::modal_turn();
         }
         if what != KEY_DOWN && what != AUTO_KEY {
             return if STANDARD.load(Relaxed) { sys::StdFilterProc(dialog, event, item) } else { 0 };
@@ -565,6 +563,20 @@ mod keys {
         }
         (*event).what = 0;
         0
+    }
+
+    /// The two items of the wait in progress.
+    #[inline]
+    pub(super) fn items() -> (i16, i16) {
+        (DEFAULT.load(Relaxed), CANCEL.load(Relaxed))
+    }
+
+    /// Puts back the items of the wait that this one interrupted: a task that
+    /// ran inside a dialog's filter waited for a dialog of its own.
+    #[inline]
+    pub(super) fn end((default, cancel): (i16, i16)) {
+        DEFAULT.store(default, Relaxed);
+        CANCEL.store(cancel, Relaxed);
     }
 
     /// Tells the Dialog Manager the two items; gives the filter to wait with.
@@ -604,7 +616,9 @@ mod key_impls {
         /// From System 7 on this is the system's own filter
         /// (`StdFilterProc`), which also outlines the default button; before
         /// it the keys work the same, without the outline. The program's
-        /// threads (std) go on while the dialog waits.
+        /// threads (std) and async tasks go on while the dialog waits, and a
+        /// task may wait for another dialog meanwhile. A task must not leave
+        /// a window in front of the dialog: the dialog gets no events then.
         ///
         /// ```rust,ignore
         /// const OK: i16 = 1;
@@ -624,8 +638,10 @@ mod key_impls {
             #[cfg(all(feature = "std", not(target_os = "aux")))]
             crate::console::mark_seen();
             crate::mem::restore_reserve();
+            let outer = keys::items();
             let filter = keys::begin(self.0, default, cancel.unwrap_or(0));
             unsafe { ModalDialog(filter, &mut item_hit) };
+            keys::end(outer);
             item_hit
         }
 

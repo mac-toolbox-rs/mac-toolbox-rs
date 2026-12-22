@@ -266,6 +266,15 @@ result_expect = ['APP-TASKS (\d+)/\1 PASS']
 input = [{ at = 6, keys = "ret", every = 4 }]
 
 [[program]]
+name = "dialog_tasks"
+build = { package = "mac-toolbox-app", example = "dialog_tasks", features = ["async"] }
+note = "its dialogs wait for Return and Escape while a task counts, no std"
+result_file = "Dialog Tasks Result"
+result_expect = ['RESULT (\d+)/\1 PASS']
+input = [{ at = 8, keys = "ret", every = 5 }, { at = 10, keys = "esc", every = 5 }]
+timeout = 90
+
+[[program]]
 name = "rich_text"
 build = { package = "mac-toolbox-app", example = "rich_text" }
 input = [{ at = 3, text = "smoke" }, { at = 5, keys = "meta_l+q", every = 5 }]

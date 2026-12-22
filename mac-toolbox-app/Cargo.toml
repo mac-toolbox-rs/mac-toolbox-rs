@@ -45,6 +45,10 @@ name = "net_check"
 name = "menu_bar"
 
 [[example]]
+name = "dialog_tasks"
+required-features = ["async"]
+
+[[example]]
 name = "tasks"
 required-features = ["async"]
 

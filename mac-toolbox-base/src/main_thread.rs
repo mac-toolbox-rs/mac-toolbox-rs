@@ -371,6 +371,26 @@ pub fn set_modal_pass(pass: fn()) {
     modal::PASS.store(pass as *mut (), core::sync::atomic::Ordering::Relaxed);
 }
 
+/// The turn a filter of a modal dialog gives the rest of the program on a null
+/// event, or on an update event for another window: the threads' (std), then
+/// a pass of the tasks ([`set_modal_pass`]). A task may draw, and may wait for
+/// a dialog of its own, before this returns; a window it leaves in front of
+/// the dialog takes the dialog's events (Mac OS 9: the keys do nothing;
+/// System 7.5.3: system error 25).
+#[doc(hidden)]
+#[inline]
+pub fn modal_turn() {
+    #[cfg(all(feature = "std", not(target_os = "aux")))]
+    {
+        crate::console::mark_seen();
+        std::thread::yield_now();
+    }
+    #[cfg(any(feature = "aio", all(feature = "std", not(target_os = "aux"))))]
+    if let Some(pass) = modal::pass() {
+        pass();
+    }
+}
+
 /// The filter the framework's modal dialogs and alerts give the Dialog
 /// Manager (`ModalDialog`, `Alert`): none (null, the Dialog Manager's own
 /// handling) while no thread the program made is running and it has started
@@ -383,8 +403,11 @@ pub fn set_modal_pass(pass: fn()) {
 /// after the last of them ended, also ends `ModalDialog` with item 0, so that
 /// the dialog's `ui` runs and reads what they sent.
 ///
-/// While the filter is in use, System 7's handling of Escape and
-/// Command-period (the cancel button) is not there.
+/// While the filter is in use, Escape and Command-period do not press an
+/// alert's cancel button, as Mac OS 9 has them do without a filter (System
+/// 7.5.3 does not). `StdFilterProc` is no replacement: it presses only the
+/// items set with `SetDialogDefaultItem` and `SetDialogCancelItem`, so in a
+/// dialog without them Return would do nothing.
 #[cfg(any(feature = "aio", all(feature = "std", not(target_os = "aux"))))]
 #[doc(hidden)]
 pub fn modal_filter(ticks: bool) -> crate::sys::ModalFilterUPP {
@@ -411,7 +434,7 @@ mod modal {
 
     /// The tasks' pass, if the program has any.
     #[inline]
-    fn pass() -> Option<fn()> {
+    pub(super) fn pass() -> Option<fn()> {
         #[cfg(feature = "aio")]
         {
             let p = PASS.load(Relaxed);
@@ -442,14 +465,7 @@ mod modal {
         // meanwhile: it is the threads' turn as well.
         let turn = what == 0 || (what == 6 && unsafe { (*event).message } as usize != dialog as usize);
         if turn {
-            #[cfg(all(feature = "std", not(target_os = "aux")))]
-            {
-                crate::console::mark_seen();
-                std::thread::yield_now();
-            }
-            if let Some(pass) = pass() {
-                pass();
-            }
+            super::modal_turn();
             let running = super::threads_running().is_some_and(|n| n > 0);
             if !TICKS.load(Relaxed) {
                 WERE_RUNNING.store(running, Relaxed);
