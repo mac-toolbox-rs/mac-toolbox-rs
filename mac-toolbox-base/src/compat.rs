@@ -180,7 +180,7 @@ pub fn trap_available(trap: u16) -> bool {
         let toolbox = trap & 0x0800 != 0;
         if is_64k_rom() {
             let index = if toolbox { trap & 0x1FF } else { trap & 0xFF };
-            if if toolbox { index < 0x50 } else { index >= 0x50 } {
+            if if toolbox { index < 0x50 || trap & 0x200 != 0 } else { index >= 0x50 } { // $200: not in 512 entries
                 return false;
             }
             return address(sys::GetTrapAddress(index)) != address(sys::GetTrapAddress(0x9F));
