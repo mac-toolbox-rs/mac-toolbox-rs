@@ -20,11 +20,12 @@ panic_alert = ["mac-toolbox-core/panic_alert"]
 # attribute), built with -Zbuild-std. The event loop then lets std's threads
 # run while it waits for events and redraws the console window.
 std = ["mac-toolbox-core/std", "mac-toolbox-async?/std"]
-# Async tasks (mac-toolbox-async): the event loop runs a pass of the
-# runtime before each WaitNextEvent and sleeps no longer than the next
-# timer, so `mac_toolbox_async::spawn_local` tasks started in `init`,
-# `update` or `idle` run between events. Quitting drops them and waits for
-# their calls in flight. Without std the program needs an allocator.
+# Async tasks (mac-toolbox-async, re-exported as `aio`): `ctx.spawn` starts
+# one, and `ctx.handle(self)` is how it reaches the application (src/tasks.rs).
+# The event loop runs a pass of the runtime before each WaitNextEvent and
+# sleeps no longer than the next timer; modal dialogs run passes too. Quitting
+# drops the tasks and waits for their calls in flight. With `std` also the
+# thread pool (`aio::pool`); without it the program needs an allocator.
 async = ["dep:mac-toolbox-async", "mac-toolbox-async/alloc"]
 
 [dependencies]
@@ -42,6 +43,10 @@ name = "net_check"
 
 [[example]]
 name = "menu_bar"
+
+[[example]]
+name = "tasks"
+required-features = ["async"]
 
 [[example]]
 name = "std_demo"

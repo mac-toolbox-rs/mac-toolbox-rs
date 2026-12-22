@@ -252,6 +252,9 @@ impl<M: ManagerSet + HasManager<WindowManager>> AppBuilder<M> {
         let has_networking = has_networking::<M>();
         let mut ctx: AppContext<M> = AppContext::from_network_available(has_networking);
 
+        #[cfg(feature = "async")]
+        crate::tasks::install::<A, M>(&mut ctx);
+
         // Two-phase initialization: new() then init()
         let mut app = A::new();
         app.init(&mut ctx);

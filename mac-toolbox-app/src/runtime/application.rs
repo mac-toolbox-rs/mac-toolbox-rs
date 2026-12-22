@@ -221,7 +221,7 @@ impl Event {
 ///         .run::<MyApp>();
 /// }
 /// ```
-pub trait Application<M: ManagerSet = StandardManagers>: Sized {
+pub trait Application<M: ManagerSet = StandardManagers>: Sized + 'static {
     /// Create a new application instance with initial values.
     ///
     /// This is the first phase of initialization. Create your struct

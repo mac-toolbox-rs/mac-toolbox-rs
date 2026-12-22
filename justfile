@@ -152,9 +152,11 @@ test-gui:
     cargo test -p mac-toolbox --features gui
 
 # The async layer's tests on this computer (executor, timers, wakers, with a
-# fake clock): mac-toolbox-async/src/tests.rs
+# fake clock; with std also the thread pool, on real threads):
+# mac-toolbox-async/src/tests.rs
 test-async:
     cargo test -p mac-toolbox-async --features alloc --lib
+    cargo test -p mac-toolbox-async --features std --lib
 
 # Check the 68k code the async layer runs at interrupt level (no A5, registers
 # saved, `done` before PENDING before WakeUpProcess): builds aio_net's fat-LTO
@@ -298,7 +300,9 @@ check: check-glue
     cargo check -p mac-toolbox-async --target {{ppc}} --features alloc --example async_many
     cargo check -p mac-toolbox-async --target {{m68k}} --features alloc --example async_many
     cargo check -p mac-toolbox --target {{ppc}} --features gui,async --example async_plus --example async_fetch
+    cargo check -p mac-toolbox-app --target {{ppc}} --features async --example tasks
     cargo check -p mac-toolbox --target {{m68k}} --features gui,async --example async_plus --example async_fetch
+    cargo check -p mac-toolbox-app --target {{m68k}} --features async --example tasks
     cargo check -p mac-toolbox-base --target {{aux}}
     cargo check -p mac-toolbox-core --target {{aux}}
     cargo check -p mac-toolbox-app --target {{aux}}

@@ -311,8 +311,8 @@ fn idle(&mut self, _ctx: &mut Ctx) {
 While any thread the program made is running, the framework's loops sleep at most one tick in
 `WaitNextEvent` (`main_thread::sleep_ticks`, which a loop of the program's own uses too), so a
 result is read within a tick or so; with no thread running they sleep as long as before.
-`main_thread::wake()` after a send makes the loop's next sleep 0 (it only marks the wake: a Mac OS 9
-task may not call the Process Manager to end a sleep that has begun). Measured on Mac OS 9.2.1 in QEMU:
+`main_thread::wake()` after a send makes the loop's next sleep 0, and from a Mac OS 9 task also ends
+the sleep the loop is in (through the C library's own waker task, where the system allows it). Measured on Mac OS 9.2.1 in QEMU:
 a result reaches the main thread 6 ms after it is sent on average with a one-tick sleep (200 ms
 with the 30 ticks a loop with nothing to do might sleep), and a worker computing flat out loses
 nothing measurable to the shorter sleep. `mac-toolbox/examples/threads_window.rs` (a window, a
@@ -544,7 +544,7 @@ fn main() {
 }
 ```
 
-With an allocator (or std) there are `spawn_local` (and `try_spawn_local`, which gives the future back when memory is short) and `JoinHandle`, channels, `Notify`, `io::BufReader`, `join_all` and `select_all` (a wake polls only the child it is for); with std also `spawn_blocking` (at most `BLOCKING_THREADS` threads at once; more closures wait their turn). A read or write future dropped in flight (by `select` or `timeout`) abandons its call, so a retry never gets the old call's result; `block_on` may be nested inside tasks as deep as the stack allows. Without an allocator the tasks live on the stack: about 400 bytes plus each future's own size while it runs (CLAUDE.md, "Stack (68k)"). Crates written for any executor work too: futures-util's `join!`, `select_biased!`, `FuturesUnordered` and `buffer_unordered`, and async-lock's `Mutex` and `Semaphore` have run on a Macintosh Plus. `select`, `join`, `timeout`, `sleep` and `interval` work everywhere. A future dropped while its call is in flight never leaves the system writing into freed memory: the call's block (and an owned buffer) is freed after the call completes. With std, `std::fs` and `std::net` stay the blocking APIs and `aio::fs`/`aio::net` are the asynchronous ones beside them. `CLAUDE.md` ("Async (aio)") has the design, what dropping does per source, and what has been run on which Mac.
+With an allocator (or std) there are `spawn_local` (and `try_spawn_local`, which gives the future back when memory is short) and `JoinHandle`, channels, `Notify`, `io::BufReader`, `join_all` and `select_all` (a wake polls only the child it is for); with std also a thread pool (`aio::pool`, below) and `spawn_blocking` (at most `BLOCKING_THREADS` threads at once; more closures wait their turn). A read or write future dropped in flight (by `select` or `timeout`) abandons its call, so a retry never gets the old call's result; `block_on` may be nested inside tasks as deep as the stack allows. Without an allocator the tasks live on the stack: about 400 bytes plus each future's own size while it runs (CLAUDE.md, "Stack (68k)"). Crates written for any executor work too: futures-util's `join!`, `select_biased!`, `FuturesUnordered` and `buffer_unordered`, and async-lock's `Mutex` and `Semaphore` have run on a Macintosh Plus. `select`, `join`, `timeout`, `sleep` and `interval` work everywhere. A future dropped while its call is in flight never leaves the system writing into freed memory: the call's block (and an owned buffer) is freed after the call completes. With std, `std::fs` and `std::net` stay the blocking APIs and `aio::fs`/`aio::net` are the asynchronous ones beside them. `CLAUDE.md` ("Async (aio)") has the design, what dropping does per source, and what has been run on which Mac.
 
 In a window (`mac-toolbox` with the features `gui` and `async`), `ui.spawn` starts a task in the window's own event loop and gives a `Task` that ends it when dropped; the task changes `Shared` values and the window shows them (`ui` runs again only when a value it shows changed or a task ended):
 
@@ -569,6 +569,21 @@ impl Feed {
 ```
 
 `ports/async_feed` is such an app written as a user would (its own crate, `mac-toolbox` its one dependency); `mac-toolbox/examples/async_plus` does timers, files and serial in a window on a Macintosh Plus without std, and `async_fetch` downloads into a file with progress on Mac OS 9.
+
+In an `Application` (`mac-toolbox` with the feature `async`; `app` is a default) `ctx.spawn` starts a task in the application's event loop and gives the same `Task`, which the application keeps: dropping it ends the task. A task reaches the application through an `AppHandle`, whose `update` runs a closure with `&mut self` and the context between two events and gives back its result. With std, `pool::map` spreads work that computes over the thread pool:
+
+```rust
+let app = ctx.handle(self);
+self.render = ctx.spawn(async move {                                // replaces, and so cancels, the last one
+    let rows = pool::map(0..HEIGHT, move |y| scene.row(y)).await;   // off the main thread, in order
+    let bytes = app.update(|me, ctx| me.show(rows, ctx)).await;     // on it, with the Toolbox
+    if let Err(e) = fs::write("Picture", &bytes).await {
+        app.update(move |me, ctx| me.report(e, ctx)).await;
+    }
+});
+```
+
+The pool (`aio::pool`: `run`, `run_with`, `map`) fits itself to the Mac. With Multiprocessing Services (Mac OS 8.6 and 9 on PowerPC) it runs one preemptive thread per processor. Where threads are cooperative it runs one, and the window gets its turn between two items of `map` or when a long closure asks `job.cancelled()`. On a Macintosh Plus, which has no threads, the closures run in the task itself, one item per pass of the event loop. Dropping the future cancels what has not begun. `spawn_blocking` has threads of its own, for closures that wait and do not compute. `mac-toolbox/examples/pool_window.rs` draws a Mandelbrot set this way, and `mac-toolbox-app/examples/tasks.rs` is a small program without std.
 
 ## Editor
 

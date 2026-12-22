@@ -79,6 +79,10 @@ pub use crate::runtime::{
     Application, Command, Event, FromRawMenuSelection, RawMenuSelection, RawMenuSelectionExt,
 };
 
+// Async tasks
+#[cfg(feature = "async")]
+pub use crate::tasks::{AppHandle, Task};
+
 // Re-export manager types
 pub use crate::manager::{
     Contains, CursorManager, DialogManager, FontManager, HasManager, HasSubsystem, Manager,
