@@ -12,7 +12,8 @@ use crate::sys;
 /// of what was there (`ZeroScrap`, `PutScrap` with the type `TEXT`). TextEdit
 /// gets it too, for `TextEditHandle::paste`, unless it is longer than
 /// TextEdit takes (32,767 bytes). An error when there is no memory for it (in
-/// the low-space state too); the clipboard is then empty.
+/// the low-space state too); the clipboard is then empty, or, when only
+/// TextEdit's copy failed, has the text.
 #[inline]
 pub fn put_text(text: &[u8]) -> OsResult<()> {
     const TEXT: u32 = u32::from_be_bytes(*b"TEXT");

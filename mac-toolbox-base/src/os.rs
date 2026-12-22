@@ -333,7 +333,8 @@ pub fn gestalt(selector: [u8; 4]) -> Option<i32> {
 /// like the system's (Platinum) whatever the user has chosen in the Appearance
 /// control panel. Call it once, after the managers have been started and
 /// before the first window. `false` where there is no Appearance Manager
-/// (before Mac OS 8, unless the user installed it): nothing changes then.
+/// (before Mac OS 8, unless the user installed it), and when it refuses (it
+/// is an error to register twice): nothing changes then.
 #[inline]
 pub fn register_appearance() -> bool {
     /// gestaltAppearanceExists
