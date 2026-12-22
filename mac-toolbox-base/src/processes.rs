@@ -32,11 +32,10 @@ static mut EXIT_HOOKS: [Option<fn()>; MAX_EXIT_HOOKS + RUNTIME_SLOTS] = [None; M
 /// returns, and `std::process::exit` calls) runs them, as a static
 /// destructor of this crate: a `.fini_array` entry on 68k, a `__sterm`
 /// function on PowerPC (the SDK's linkers put both in the table that
-/// `exit` walks). Not through `atexit`: the SDK's C library never calls what
-/// `atexit` registered (picolibc keeps its caller in a section named
-/// `.fini_array_onexit`, which neither linker puts in that table; tried on
-/// 68k: a hook registered so did not run). On A/UX, whose C library has a
-/// working `atexit`, each new hook registers the runner there. A panic
+/// `exit` walks), after the functions registered with C's `atexit`. Not
+/// through `atexit` itself: the SDK's C library calls what it registered
+/// only since the end of 2026. On A/UX, whose C library has always done so,
+/// each new hook registers the runner there. A panic
 /// without the panic alert ends through `abort`, which runs no hooks (the
 /// targets' default, `panic=abort`). In a program built with `panic=unwind`
 /// a panic of the main thread unwinds out of `main` and the program ends
