@@ -537,6 +537,9 @@ mod keys {
         if what == 0 || (what == 6 && (*event).message as usize != dialog as usize) {
             crate::main_thread::modal_turn();
         }
+        if matches!(what, 0 | 6 | 8) {
+            crate::main_thread::tell_behind(dialog as sys::WindowRef, event);
+        }
         if what != KEY_DOWN && what != AUTO_KEY {
             return if STANDARD.load(Relaxed) { sys::StdFilterProc(dialog, event, item) } else { 0 };
         }
@@ -619,6 +622,8 @@ mod key_impls {
         /// threads (std) and async tasks go on while the dialog waits, and a
         /// task may wait for another dialog meanwhile. A task must not leave
         /// a window in front of the dialog: the dialog gets no events then.
+        /// `main_thread::with_behind` lets the program answer the events of
+        /// the windows behind the dialog.
         ///
         /// ```rust,ignore
         /// const OK: i16 = 1;

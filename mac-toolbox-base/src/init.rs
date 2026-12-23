@@ -135,6 +135,13 @@ pub(crate) fn init_windows_any_thread() {
     }
 }
 
+/// Starts the Window Manager with `start` if it is not started; what that
+/// says, or `false`. For `windows::floating::init`.
+#[inline]
+pub(crate) fn init_windows_with(start: impl FnOnce() -> bool) -> bool {
+    once(WINDOWS) && start()
+}
+
 /// Initialize the Menu Manager (InitMenus).
 ///
 /// Requires [`init_windows`] to have been called first.

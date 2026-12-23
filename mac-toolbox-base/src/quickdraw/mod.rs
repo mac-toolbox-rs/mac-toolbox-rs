@@ -383,3 +383,6 @@ pub use port::FontInfo;
 
 // Clipping for a while (added at the end)
 pub use drawing::with_clip;
+
+// The user's highlight color (added at the end)
+pub use drawing::{highlight_color, highlight_rect, pixel_color};

@@ -899,3 +899,49 @@ mod title_impls {
         }
     }
 }
+
+mod default_impls {
+    use super::*;
+
+    mac_toolbox_base::__shared_calls! {
+        Calls from b"\x0DAppearanceLib" {
+            set_data = b"\x0ESetControlData": fn(sys::ControlHandle, i16, u32, i32, sys::Ptr) -> u32;
+        }
+    }
+
+    impl ControlId {
+        /// Gives a push button in a window the outline of the one that Return
+        /// presses, or takes it away; the program handles the key. (In a
+        /// dialog, `wait_for_item_or_key` does it.) `false`, and nothing
+        /// changed, without the Appearance Manager (before Mac OS 8).
+        pub fn set_default(&self, default: bool) -> bool {
+            /// gestaltAppearanceExists
+            const EXISTS: i32 = 1;
+            const TAG: u32 = u32::from_be_bytes(*b"dflt");
+            let Some(control) = self.live() else { return false };
+            if crate::os::gestalt(*b"appr").is_none_or(|has| has & EXISTS == 0) {
+                return false;
+            }
+            let mut on = default as sys::Boolean;
+            let data: sys::Ptr = (&raw mut on).cast();
+            // Safety: a live control, and the one byte the tag takes.
+            #[cfg(not(target_arch = "m68k"))]
+            let error = Calls::get().map_or(-1, |calls| unsafe { (calls.set_data)(control, 0, TAG, 1, data) } as i16);
+            #[cfg(target_arch = "m68k")]
+            let error = {
+                let _ = Calls::get;
+                unsafe { sys::SetControlData(control, 0, TAG as _, 1, data) }
+            };
+            error == 0
+        }
+    }
+
+    impl ControlHandle {
+        /// Give a push button the default button's outline (see
+        /// [`ControlId::set_default`]).
+        #[inline]
+        pub fn set_default(&self, default: bool) -> bool {
+            self.id().set_default(default)
+        }
+    }
+}

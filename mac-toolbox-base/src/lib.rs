@@ -326,6 +326,9 @@ pub mod serial;
 #[cfg(feature = "aio")]
 pub mod aio;
 
+// The Notification Manager
+pub mod notification;
+
 // Calls of the shared libraries that not every Mac has
 #[doc(hidden)]
 pub mod shared;
