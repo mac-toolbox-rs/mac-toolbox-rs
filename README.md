@@ -607,7 +607,7 @@ buffer.with_pixels(|buffer| {
 buffer.copy_to(&pen, 0, 0);
 ```
 
-`pixels` has fills, blends, "over" with alpha, sprites with a transparent color and conversions between 16 and 32 bits. A loop of the program's own, on numbers as well as pixels, is written once with [pulp](https://github.com/sarah-quinones/pulp) (`mac_toolbox::altivec::pulp`, with an AltiVec backend added) and run with `mac_toolbox::altivec::dispatch`. `mac-toolbox-altivec/examples/altivec_fade.rs` is a small program with both pictures and a window.
+`pixels` has fills, blends, "over" with alpha, sprites with a transparent color and conversions between 16 and 32 bits. A loop of the program's own, on numbers as well as pixels, is written once with [pulp](https://github.com/sarah-quinones/pulp) (`mac_toolbox::altivec::pulp`, with an AltiVec backend added) and run with `mac_toolbox::altivec::dispatch`. `mac-toolbox-altivec/examples/altivec_fade.rs` is a small program with both pictures and a window. Rust's `std::simd` (nightly) works inside `dispatch` as well.
 
 Large tables of numbers go in temporary memory, outside the program's partition: a `TempBuffer` (`mac_toolbox::memplan`) starts at a multiple of 16 bytes. Seen as `mac_toolbox::altivec::Aligned<[f32; 4]>`, its numbers are loaded with one AltiVec instruction per vector instead of four.
 

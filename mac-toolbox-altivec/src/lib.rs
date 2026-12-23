@@ -40,6 +40,28 @@
 //! assert_eq!(dispatch(Dot(&numbers, &numbers)), 55.0);
 //! ```
 //!
+//! # `std::simd`
+//!
+//! Rust's own vectors (nightly, `#![feature(portable_simd)]`) work in
+//! `with_simd` too: leave the `simd` argument alone and use `f32x4`, `u8x16`
+//! and so on. On a Mac without AltiVec the same code runs one lane at a time.
+//!
+//! ```ignore
+//! fn with_simd<S: Simd>(self, _: S) -> f32 {
+//!     let (_, a, _) = self.0.as_simd::<4>(); // whole vectors, aligned
+//!     let (_, b, _) = self.1.as_simd::<4>();
+//!     let mut sum = f32x4::splat(0.0);
+//!     for (&a, &b) in a.iter().zip(b) {
+//!         sum = a.mul_add(b, sum);
+//!     }
+//!     sum.reduce_sum()
+//! }
+//! ```
+//!
+//! Division, remainders and square roots have no AltiVec instruction and are
+//! done lane by lane, and so is `swizzle_dyn`. The largest and smallest of
+//! `f32`s need the LLVM of this crate's toolchain: an older one crashes on them.
+//!
 //! # `#[inline(always)]`
 //!
 //! `with_simd` needs the attribute, as above. AltiVec code is only made inside
