@@ -214,6 +214,24 @@ const FRAME_ICON_AND_MASK: IconMaskResource = IconMaskResource { icon: [0x800000
 #[resource(icsn, id = 128)]
 const SMALL_ICON: SmallIconResource = SmallIconResource { icon: [0x8001; 16], mask: [0xFFFF; 16] };
 
+#[resource(icl4, id = 128)]
+const COLOR_ICON_16: IconColor4Resource = IconColor4Resource { data: [[0x3F; 16]; 32] };
+
+#[resource(ics8, id = 128)]
+const SMALL_COLOR_ICON: SmallIconColor8Resource = SmallIconColor8Resource { data: [[0xD8; 16]; 16] };
+
+// From a file: 16 rows of 8 bytes.
+#[resource(ics4, id = 128)]
+const SMALL_COLOR_ICON_16: SmallIconColor4Resource = include_bytes!("common/small.ics4");
+
+// Brings FREF 128 and 129 and the resource 'RsCk' 0 with it.
+#[resource(BNDL, id = 128)]
+const BUNDLE: BundleResource = BundleResource {
+    signature: "RsCk",
+    about: "Resource Check 1.2.3",
+    files: [("APPL", FRAME_ICON_AND_MASK), ("TEXT", 128)],
+};
+
 #[resource(icl8, id = 128)]
 const COLOR_ICON: IconColor8Resource = IconColor8Resource { data: [[0xD8; 32]; 32] };
 

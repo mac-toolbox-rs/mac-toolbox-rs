@@ -782,7 +782,7 @@ pub fn window(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
     for (index, (.., constant)) in items.iter().enumerate() {
         if let Some(expr) = constant {
             let offset = encoded(encode::ditl(&dialog_items[..=index]))?.len() - 2;
-            patches.push(registry::Patch { offset, expr: expr.clone() });
+            patches.push(registry::Patch { offset, expr: expr.clone(), bytes: 0 });
         }
     }
     let outlines = reader.outlines.iter().map(|(number, _, _)| *number as i16 + 1);

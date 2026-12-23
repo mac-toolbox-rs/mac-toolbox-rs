@@ -27,11 +27,13 @@ use crate::registry::Patch;
 pub struct Encoded {
     pub data: Vec<u8>,
     pub patches: Vec<Patch>,
+    /// Resources this one needs, made with it: type, ID and data.
+    pub more: Vec<(String, i16, Vec<u8>)>,
 }
 
 impl From<Vec<u8>> for Encoded {
     fn from(data: Vec<u8>) -> Self {
-        Encoded { data, patches: Vec::new() }
+        Encoded { data, patches: Vec::new(), more: Vec::new() }
     }
 }
 
@@ -48,8 +50,12 @@ pub fn generate_binary(type_code: &str, id: i16, expr: &Expr) -> Result<Encoded,
         "vers" => vers(expr),
         "ICON" => icon(expr, &[("data", 32, 4)]),
         "ICN#" => icon(expr, &[("icon", 32, 4), ("mask", 32, 4)]),
+        "icl4" => icon(expr, &[("data", 32 * 16, 1)]),
         "icl8" => icon(expr, &[("data", 32 * 32, 1)]),
         "ics#" => icon(expr, &[("icon", 16, 2), ("mask", 16, 2)]),
+        "ics4" => icon(expr, &[("data", 16 * 8, 1)]),
+        "ics8" => icon(expr, &[("data", 16 * 16, 1)]),
+        "BNDL" => bndl(id, expr),
         "CNTL" => cntl(expr),
         _ => Err(format!("Unsupported resource type: {}", type_code)),
     }
@@ -334,7 +340,7 @@ fn number_or_patch(expr: &Expr, offset: usize, what: &str, patches: &mut Vec<Pat
     match eval_int(expr) {
         Ok(value) => to_i16(value, what),
         Err(_) => {
-            patches.push(Patch { offset, expr: format!("({}) as i16", quote!(#expr)) });
+            patches.push(Patch { offset, expr: format!("({}) as i16", quote!(#expr)), bytes: 0 });
             Ok(0)
         }
     }
@@ -525,7 +531,7 @@ fn mbar(expr: &Expr) -> Result<Encoded, String> {
     for (n, menu) in menus.iter().enumerate() {
         ids.push(number_or_patch(menu, 2 + 2 * n, "a menu ID", &mut patches)?);
     }
-    Ok(Encoded { data: encode::mbar(&ids), patches })
+    Ok(Encoded { data: encode::mbar(&ids), patches, more: Vec::new() })
 }
 
 // ============================================================================
@@ -583,7 +589,7 @@ fn ditl(expr: &Expr) -> Result<Encoded, String> {
         f.finish(&format!("the item {}", name))?;
         items.push(encode::DialogItem { bounds, kind, enabled });
     }
-    Ok(Encoded { data: encode::ditl(&items)?, patches })
+    Ok(Encoded { data: encode::ditl(&items)?, patches, more: Vec::new() })
 }
 
 fn proc_id(fields: &Fields, default: i16) -> Result<i16, String> {
@@ -604,7 +610,7 @@ fn dlog(expr: &Expr) -> Result<Encoded, String> {
         position: fields.named_value("position", position::CENTER_MAIN_SCREEN, position::by_name)?,
     };
     fields.finish("a dialog")?;
-    Ok(Encoded { data: encode::dlog(&dialog)?, patches })
+    Ok(Encoded { data: encode::dlog(&dialog)?, patches, more: Vec::new() })
 }
 
 fn alrt(expr: &Expr) -> Result<Encoded, String> {
@@ -630,7 +636,7 @@ fn alrt(expr: &Expr) -> Result<Encoded, String> {
     let position = fields.named_value("position", position::ALERT_POSITION_MAIN_SCREEN, position::by_name)?;
     fields.finish("an alert")?;
     let data = encode::alrt(bounds, ditl_id, [stage(0), stage(1), stage(2), stage(3)], position);
-    Ok(Encoded { data, patches })
+    Ok(Encoded { data, patches, more: Vec::new() })
 }
 
 fn wind(expr: &Expr) -> Result<Encoded, String> {
@@ -701,8 +707,17 @@ fn vers(expr: &Expr) -> Result<Encoded, String> {
 /// An icon: for each part, the field's name, how many numbers it holds and
 /// the size of each in bytes. `ICON` is 32 rows of 32 bits; `ICN#` and
 /// `ics#` are an icon and its mask; `icl8` is 32 rows of 32 pixels, a byte
-/// each, given as 32 lists or as one list.
+/// each, given as 32 lists or as one list. `include_bytes!("icon.icl8")` in
+/// place of the struct takes the whole resource from a file.
 fn icon(expr: &Expr, parts: &[(&str, usize, usize)]) -> Result<Encoded, String> {
+    if let Expr::Macro(m) = expr {
+        if m.mac.path.segments.last().is_some_and(|s| s.ident == "include_bytes") {
+            let bytes = parts.iter().map(|&(_, count, size)| count * size).sum();
+            // rustc reads the file, and says so when its length is another.
+            let patch = Patch { offset: 0, expr: quote!(#expr).to_string(), bytes };
+            return Ok(Encoded { data: vec![0; bytes], patches: vec![patch], more: Vec::new() });
+        }
+    }
     let fields = Fields::of(expr)?;
     let mut data = Vec::new();
     for &(name, count, size) in parts {
@@ -728,6 +743,36 @@ fn icon(expr: &Expr, parts: &[(&str, usize, usize)]) -> Result<Encoded, String> 
     Ok(data.into())
 }
 
+/// A bundle, and the resources it needs: a `FREF` for each kind of file (from
+/// the bundle's own ID on) and the signature, a resource whose type is the
+/// creator code.
+fn bndl(id: i16, expr: &Expr) -> Result<Encoded, String> {
+    let fields = Fields::of(expr)?;
+    let (signature, about) = (fields.string("signature")?, fields.string("about")?);
+    let files = elements(&fields.required("files")?)?;
+    fields.finish("a bundle")?;
+    if files.is_empty() {
+        return Err("a bundle names one kind of file at least".to_string());
+    }
+    let mut data = encode::bndl(&signature, id, files.len())?;
+    let (mut patches, mut more) = (Vec::new(), vec![(signature, 0, encode::string(&about)?)]);
+    for (n, file) in files.iter().enumerate() {
+        let Expr::Tuple(syn::ExprTuple { elems, .. }) = file else {
+            return Err(format!("`{}` is not a kind of file: (\"APPL\", ICONS)", quote!(#file)));
+        };
+        let (Some(kind), Some(icon), 2) = (elems.first(), elems.last(), elems.len()) else {
+            return Err("a kind of file is its type and its icon: (\"APPL\", ICONS)".to_string());
+        };
+        let offset = encode::bndl_icon(n);
+        match eval_int(icon) {
+            Ok(value) => data[offset..offset + 2].copy_from_slice(&to_i16(value, "an icon's ID")?.to_be_bytes()),
+            Err(_) => patches.push(Patch::resource_id(offset, &quote!(#icon).to_string(), "IconMask")),
+        }
+        more.push(("FREF".to_string(), id + n as i16, encode::fref(&eval_str(kind)?, n as i16)?));
+    }
+    Ok(Encoded { data, patches, more })
+}
+
 fn cntl(expr: &Expr) -> Result<Encoded, String> {
     let fields = Fields::of(expr)?;
     let mut patches = Vec::new();
@@ -749,7 +794,7 @@ fn cntl(expr: &Expr) -> Result<Encoded, String> {
         title: fields.opt_string("title")?.unwrap_or_default(),
     };
     fields.finish("a control")?;
-    Ok(Encoded { data: encode::cntl(&control)?, patches })
+    Ok(Encoded { data: encode::cntl(&control)?, patches, more: Vec::new() })
 }
 
 #[cfg(test)]
@@ -909,5 +954,41 @@ mod tests {
         assert_eq!((e.data.len(), e.data[1023]), (1024, 7));
         assert!(encode("ICON", "IconResource { data: [0; 31] }").is_err());
         assert!(encode("ics#", "SmallIconResource { icon: [0x10000; 16], mask: [0; 16] }").is_err());
+        let e = encode("icl4", "IconColor4Resource { data: [[0xF0; 16]; 32] }").unwrap();
+        assert_eq!(hex(&e.data), "f0".repeat(512));
+        let e = encode("ics4", "SmallIconColor4Resource { data: [[1; 8]; 16] }").unwrap();
+        assert_eq!(hex(&e.data), "01".repeat(128));
+        let e = encode("ics8", "SmallIconColor8Resource { data: [[1; 16]; 16] }").unwrap();
+        assert_eq!(hex(&e.data), "01".repeat(256));
+        // A file: rustc fills it in.
+        for (kind, bytes) in [("ICON", 128), ("ICN#", 256), ("icl4", 512), ("icl8", 1024), ("ics#", 64), ("ics4", 128), ("ics8", 256)] {
+            let e = encode(kind, "include_bytes!(\"icon\")").unwrap();
+            assert_eq!((e.data.len(), e.patches.len(), e.patches[0].bytes), (bytes, 1, bytes), "{kind}");
+        }
+        assert!(encode("vers", "include_bytes!(\"icon\")").is_err());
+    }
+
+    #[test]
+    fn bundles() {
+        let e = encode("BNDL", r#"BundleResource { signature: "ABCD", about: "A", files: [("APPL", 128), ("TEXT", ICONS)] }"#).unwrap();
+        // Counts are one less; local ID 1's icon is written by rustc.
+        assert_eq!(hex(&e.data), concat!("41424344", "0000", "0001",
+            "49434e23", "0001", "0000", "0080", "0001", "0000",
+            "46524546", "0001", "0000", "0080", "0001", "0081"));
+        assert_eq!((e.patches.len(), e.patches[0].offset), (1, 20));
+        // Its FREFs and the signature go with it.
+        let more: Vec<_> = e.more.iter().map(|(kind, id, data)| (kind.as_str(), *id, hex(data))).collect();
+        assert_eq!(more, [
+            ("ABCD", 0, "0141".to_string()),
+            ("FREF", 128, "4150504c000000".to_string()),
+            ("FREF", 129, "54455854000100".to_string()),
+        ]);
+        for wrong in [
+            r#"BundleResource { signature: "ABCDE", about: "A", files: [("APPL", 128)] }"#,
+            r#"BundleResource { signature: "ABCD", about: "A", files: [] }"#,
+            r#"BundleResource { signature: "ABCD", about: "A", files: ["APPL"] }"#,
+        ] {
+            assert!(encode("BNDL", wrong).is_err(), "{wrong}");
+        }
     }
 }

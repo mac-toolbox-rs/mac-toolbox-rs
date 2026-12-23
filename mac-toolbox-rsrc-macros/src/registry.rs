@@ -97,13 +97,17 @@ impl ResMeta {
     pub const KEYS: &'static str = "name, purgeable, preload, locked, protected, sys_heap";
 }
 
-/// An ID to write into a resource's data when rustc evaluates the static.
+/// A value to write into a resource's data when rustc evaluates the static.
 #[derive(Clone, Debug)]
 pub struct Patch {
-    /// Where in the data the two bytes go.
+    /// Where in the data the bytes go.
     pub offset: usize,
-    /// A constant expression of type `i16`, as source text.
+    /// A constant expression, as source text: of type `i16`, or of type
+    /// `&[u8; n]` when `bytes` is `n`.
     pub expr: String,
+    /// 0 for an ID (two bytes), and otherwise the number of bytes that `expr`
+    /// has to give (`include_bytes!("icon.icl8")`).
+    pub bytes: usize,
 }
 
 impl Patch {
@@ -116,7 +120,13 @@ impl Patch {
                 "::mac_toolbox_rsrc::ResourceId::<::mac_toolbox_rsrc::id::{}>::get({})",
                 marker, path
             ),
+            bytes: 0,
         }
+    }
+
+    /// How many bytes it writes.
+    fn len(&self) -> usize {
+        if self.bytes == 0 { 2 } else { self.bytes }
     }
 }
 
@@ -141,13 +151,13 @@ pub fn define(
     let record = record(res_type, id, meta, data)?;
     let name_len = meta.name.as_ref().map_or(0, |n| n.chars().count());
     for patch in &patches {
-        if patch.offset + 2 > data.len() {
-            return Err("internal error: a resource ID is placed outside the resource".to_string());
+        if patch.offset + patch.len() > data.len() {
+            return Err("internal error: a value is placed outside the resource".to_string());
         }
     }
     let patches = patches
         .into_iter()
-        .map(|p| Patch { offset: HEADER + name_len + p.offset, expr: p.expr })
+        .map(|p| Patch { offset: HEADER + name_len + p.offset, ..p })
         .collect();
     PENDING.lock().unwrap().push(Pending { record, patches });
     Ok(())
@@ -201,6 +211,18 @@ pub fn take_embedded() -> TokenStream {
                     continue;
                 }
             };
+            if patch.bytes > 0 {
+                let (start, count) = (Literal::usize_unsuffixed(patch.offset), Literal::usize_unsuffixed(patch.bytes));
+                writes.extend(quote! {
+                    let part: &[u8; #count] = #expr;
+                    let mut n = 0;
+                    while n < #count {
+                        bytes[#start + n] = part[n];
+                        n += 1;
+                    }
+                });
+                continue;
+            }
             let high = Literal::usize_unsuffixed(patch.offset);
             let low = Literal::usize_unsuffixed(patch.offset + 1);
             writes.extend(quote! {
@@ -256,7 +278,7 @@ mod tests {
         let meta = ResMeta { name: Some("N".to_string()), attrs: 0 };
         let patch = Patch::resource_id(2, "ABOUT_ITEMS", "DialogItems");
         define("DLOG", 300, &meta, &[0, 0, 0, 0], vec![patch]).unwrap();
-        assert!(define("DLOG", 301, &meta, &[0], vec![Patch { offset: 0, expr: "1".into() }]).is_err());
+        assert!(define("DLOG", 301, &meta, &[0], vec![Patch { offset: 0, expr: "1".into(), bytes: 0 }]).is_err());
         let tokens = take_embedded().to_string();
         assert!(tokens.contains("link_section"));
         // 20 for the header, 1 for the name, 2 into the data

@@ -112,8 +112,16 @@ impl Parse for ResourceAttr {
 /// | `ICON` | `IconResource` | `Icon` |
 /// | `ICNn` / `ICN#` | `IconMaskResource` | `IconMask` |
 /// | `icl8` | `IconColor8Resource` | `IconColor8` |
+/// | `icl4` | `IconColor4Resource` | `IconColor4` |
 /// | `icsn` / `ics#` | `SmallIconResource` | `SmallIcon` |
+/// | `ics8` | `SmallIconColor8Resource` | `SmallIconColor8` |
+/// | `ics4` | `SmallIconColor4Resource` | `SmallIconColor4` |
+/// | `BNDL` | `BundleResource` | `Bundle` |
 /// | `CNTL` | `ControlResource` | `Control` |
+///
+/// An icon can also come from a file with the resource's bytes, which has to
+/// be as long as the type is: `= include_bytes!("large.icl8")`. A `BNDL`
+/// brings the `FREF`s and the signature resource it needs with it.
 ///
 /// # Example
 ///
@@ -160,12 +168,16 @@ pub fn resource(attr: TokenStream, item: TokenStream) -> TokenStream {
         "ICON" => (quote!(::mac_toolbox_rsrc::id::Icon), "ICON"),
         "ICNn" | "ICN" => (quote!(::mac_toolbox_rsrc::id::IconMask), "ICN#"),
         "icl8" => (quote!(::mac_toolbox_rsrc::id::IconColor8), "icl8"),
+        "icl4" => (quote!(::mac_toolbox_rsrc::id::IconColor4), "icl4"),
+        "ics8" => (quote!(::mac_toolbox_rsrc::id::SmallIconColor8), "ics8"),
+        "ics4" => (quote!(::mac_toolbox_rsrc::id::SmallIconColor4), "ics4"),
+        "BNDL" => (quote!(::mac_toolbox_rsrc::id::Bundle), "BNDL"),
         "icsn" | "ics" => (quote!(::mac_toolbox_rsrc::id::SmallIcon), "ics#"),
         "CNTL" => (quote!(::mac_toolbox_rsrc::id::Control), "CNTL"),
         _ => {
             return syn::Error::new_spanned(
                 &attr_args.res_type,
-                format!("Unknown resource type: {}. Supported: MENU, MBAR, WIND, DLOG, DITL, ALRT, STRn, vers, ICON, ICNn, icl8, icsn, CNTL", res_type_str)
+                format!("Unknown resource type: {}. Supported: MENU, MBAR, WIND, DLOG, DITL, ALRT, STRn, vers, ICON, ICNn, icl8, icl4, icsn, ics8, ics4, BNDL, CNTL", res_type_str)
             ).to_compile_error().into();
         }
     };
@@ -173,6 +185,9 @@ pub fn resource(attr: TokenStream, item: TokenStream) -> TokenStream {
     // The resource's bytes, from the expression. They go into the output
     // below, in a static.
     let defined = binary_emitter::generate_binary(type_code, res_id, const_expr).and_then(|encoded| {
+        for (kind, id, data) in encoded.more {
+            registry::define(&kind, id, &registry::ResMeta::default(), &data, Vec::new())?;
+        }
         registry::define(type_code, res_id, &attr_args.meta, &encoded.data, encoded.patches)
     });
     if let Err(e) = defined {

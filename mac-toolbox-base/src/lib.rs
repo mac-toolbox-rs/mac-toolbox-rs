@@ -326,6 +326,13 @@ pub mod serial;
 #[cfg(feature = "aio")]
 pub mod aio;
 
+// Calls of the shared libraries that not every Mac has
+#[doc(hidden)]
+pub mod shared;
+
+// Pages of HTML in a window (Apple's HTML Rendering Library)
+pub mod html;
+
 /// The part of a panic's source path that the panic alert shows: what
 /// follows the last `src/` (`handle/raw.rs` for a file of this crate, whose
 /// path is absolute when it is a path dependency), else the file name, so

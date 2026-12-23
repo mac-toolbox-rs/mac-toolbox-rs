@@ -432,6 +432,59 @@ pub struct SmallIconResource {
     pub mask: [u16; 16],
 }
 
+/// 32x32 4-bit color icon (icl4).
+#[derive(Debug, Clone)]
+pub struct IconColor4Resource {
+    /// 32 rows of 32 palette indices, two in a byte.
+    pub data: [[u8; 16]; 32],
+}
+
+/// 16x16 8-bit color icon (ics8).
+#[derive(Debug, Clone)]
+pub struct SmallIconColor8Resource {
+    /// 16x16 palette indices.
+    pub data: [[u8; 16]; 16],
+}
+
+/// 16x16 4-bit color icon (ics4).
+#[derive(Debug, Clone)]
+pub struct SmallIconColor4Resource {
+    /// 16 rows of 16 palette indices, two in a byte.
+    pub data: [[u8; 8]; 16],
+}
+
+/// What the Finder needs to show a program's icons (BNDL): its creator code,
+/// and the icons of the program and of its documents.
+///
+/// ```rust,ignore
+/// #[resource(ICNn, id = 128)]
+/// const PROGRAM: IconMaskResource = include_bytes!("program.icn");
+/// #[resource(ICNn, id = 129)]
+/// const DOCUMENT: IconMaskResource = include_bytes!("document.icn");
+///
+/// #[resource(BNDL, id = 128)]
+/// const BUNDLE: BundleResource = BundleResource {
+///     signature: "MyAp", // --mac-creator
+///     about: "My Application 1.0",
+///     files: [("APPL", PROGRAM), ("MyDo", DOCUMENT)],
+/// };
+/// ```
+///
+/// The `FREF` resources (from the bundle's own ID on) and the signature
+/// resource (type `MyAp`, ID 0) are made with it. The Finder uses the color
+/// icons with the same IDs as the `ICN#`s. It looks at a bundle only when the
+/// file's "has bundle" flag is set.
+#[derive(Debug, Clone)]
+pub struct BundleResource<const FILES: usize> {
+    /// The program's creator code: 4 characters.
+    pub signature: &'static str,
+    /// What the Finder of old Systems shows with Get Info.
+    pub about: &'static str,
+    /// A file type and its icon, for each kind of file: the constant of an
+    /// `ICNn` resource, or its ID.
+    pub files: [(&'static str, crate::id::ResourceId<crate::id::IconMask>); FILES],
+}
+
 // ============================================================================
 // Control Resources
 // ============================================================================

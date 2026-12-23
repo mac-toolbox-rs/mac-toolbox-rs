@@ -398,6 +398,45 @@ pub fn string(text: &str) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+/// Four characters: a file type or a creator code.
+fn four(code: &str) -> Result<Vec<u8>, String> {
+    let bytes = macroman::encode(code)?;
+    if bytes.len() != 4 {
+        return Err(format!("{:?} is not 4 characters", code));
+    }
+    Ok(bytes)
+}
+
+/// A bundle for `count` kinds of files: the `ICN#` of local ID n (its
+/// resource ID is at [`bndl_icon`]; 0 here) and the `FREF` with the ID
+/// `first + n`. Each count in it is one less than there are.
+pub fn bndl(signature: &str, first: i16, count: usize) -> Result<Vec<u8>, String> {
+    let mut data = four(signature)?;
+    data.extend_from_slice(&[0, 0, 0, 1]);
+    for (kind, base) in [(b"ICN#", None), (b"FREF", Some(first))] {
+        data.extend_from_slice(kind);
+        data.extend_from_slice(&(count as i16 - 1).to_be_bytes());
+        for n in 0..count as i16 {
+            data.extend_from_slice(&n.to_be_bytes());
+            data.extend_from_slice(&base.map_or(0, |base| base + n).to_be_bytes());
+        }
+    }
+    Ok(data)
+}
+
+/// Where in a bundle the resource ID of the icon `n` is.
+pub fn bndl_icon(n: usize) -> usize {
+    16 + 4 * n
+}
+
+/// A kind of file (its type) and the local ID of its icon in the bundle.
+pub fn fref(file_type: &str, icon: i16) -> Result<Vec<u8>, String> {
+    let mut data = four(file_type)?;
+    data.extend_from_slice(&icon.to_be_bytes());
+    data.push(0); // no name
+    Ok(data)
+}
+
 /// A `vers` resource.
 #[derive(Clone, Debug)]
 pub struct Version {
