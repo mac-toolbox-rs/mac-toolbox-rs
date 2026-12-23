@@ -116,6 +116,7 @@ mac-toolbox-rs/
 ├── mac-toolbox-gui-macros   # #[window], #[menu_bar], p_rsrc!() behind it
 ├── mac-toolbox-getrandom # getrandom's random numbers from the C library, for std programs
 ├── mac-toolbox-async    # async/await over the Mac's own asynchronous calls (executors, timers, files, TCP, serial); see "Async (aio)"
+├── mac-toolbox-altivec  # AltiVec: pixel loops and kernels, with a scalar fallback; see "AltiVec"
 ├── mac-toolbox-macros   # #[mac_main], p!(), m!() proc macros
 ├── mac-toolbox-rsrc     # Resource fork generation
 ├── mac-toolbox-rsrc-macros  # Resource definition macros
@@ -667,6 +668,28 @@ Each cell is runs that passed / runs, judged by the result file and the marker; 
 - **Exit:** quit (and a panic) with a timer armed and a 32 KB write in flight: the TM task is out, nothing is in flight, the file is whole or a prefix, and the Finder comes back (Plus and os9 screenshots).
 - **Not run:** real hardware; System 6 or 7 with MacTCP on 68k (no disk); 68k Open Transport on System 7.5/7.6 (the q800's CD system has neither stack); VM-deferred completions; AppleShare; A/UX.
 - **Runner notes:** the q800 runs need `--q800-first-poll 6 --q800-poll 1`: these programs end before the default first RAM search at 25 s, and the marker is gone once the Finder has the memory. `run-early.py --disk` with the System 6.0.8 disk needs the Installer files removed first (`hdel`), or the program does not fit.
+
+## AltiVec
+
+`mac-toolbox-altivec` (facade feature `altivec`) has two parts. `pixels` are ready-made loops. For a program's own loops, on numbers or pixels, it re-exports `pulp` and adds `dispatch` and `arch`, which know how to ask Mac OS for AltiVec.
+
+- **pulp is our fork** (github.com/mac-toolbox-rs/pulp, `projects/pulp`): its `Simd` trait is sealed, so the backend (`pulp/src/powerpc.rs`, feature `nightly`) had to go inside. `f64`, 64-bit integers, division and square roots go through its `Scalar128b`, exactly and slowly. `AltiVec::sum_of_products_i8x16` (`vmsummbm`) is for 8-bit dot products. `pulp-check/` there compares each operation with `Scalar128b`; run it on a G4 after a change. `Cargo.toml` names a commit of github.com/mac-toolbox-rs/pulp: push a change there first, then update `rev`.
+- **`arch()`, not `pulp::Arch::new()`**: without std pulp cannot ask the processor, and `arch()` asks Gestalt.
+- **`lanes`** (hidden) is what `pixels` is written with: its own `Kernel`/`Simd`, with packed 16-bit pixels and saturating sums, which pulp's trait lacks. Its backends `AltiVec` (`src/altivec.rs`) and `Scalar` give the same bits, so `Scalar` is the reference in tests.
+- **One vector function.** `dispatch` calls the only `#[target_feature(enable = "altivec")]` function; the kernel (`with_simd`) and its closures must be `#[inline(always)]` to end up in it. A `dyn FnMut` or an outlined closure is still correct but slow. An attribute on a closure works in an argument position, not in a `let`: use an `#[inline(always)] fn` there.
+- **VRSAVE.** Mac OS 9 saves only the vector registers marked in VRSAVE across a preemptive switch; an unmarked one comes back as `7fffdead`. LLVM marks them for `powerpc-apple-macos9` (`llvm/lib/Target/PowerPC/PPCMacVRSAVE.cpp` in our fork): at the start of a function that uses vector registers, and again after each call, because the Thread Manager does not switch VRSAVE with its cooperative threads. A toolchain without that pass gives wrong results in programs with threads.
+- **Detection.** With std: `is_powerpc_feature_detected!("altivec")` (std_detect asks Gestalt `'ppcf'` on the main thread, from any thread). The std that can answer came with the VRSAVE pass, so an older toolchain never gets AltiVec. Without std the crate asks Gestalt itself, and cannot tell an old toolchain.
+- **Not at interrupt level.** VRSAVE is 0 there, and whether anything saves the interrupted program's vector registers was not tested.
+- **Floats are left out of `lanes`** on purpose: `vmaddfp` rounds once and `Scalar` would round twice, so they could not match to the bit. pulp has them, and promises no equal bits.
+- **`vec_sl` and `vec_sr` of `core::arch` were wrong** for counts from 32 (16-bit lanes too): upstream reduces them modulo 128, so LLVM may delete the code. Our Rust branch `altivec` has the fix; pulp masks the counts itself. Keep counts below the width of the lane.
+- **Denormals (VSCR's NJ bit, 0x10000).** With NJ set, AltiVec flushes tiny floats to zero; with it clear, a G4 traps to the system for each one, which is right but slow. NJ was 0 in main and in an MP task on Mac OS 9.2.1 in QEMU, and Apple's SSE guide says Mac OS 9 handles denormals by default, but there is a report of NJ = 1 on a real G4. So float code must set NJ itself, in each thread, and put it back: MP tasks have their own VSCR, but cooperative threads share one (the Thread Manager does not switch it). QEMU keeps the bit and ignores it, so only a real G4 can test this.
+- **Pitfalls of other compilers**, checked with ours (C at -O0 and -O2, Rust): `vec_ld` with offsets to 80000 bytes, `(vector float)(0.0f)`, sums through a union, and vectors beyond 32 KB of stack are all right. `llvm/test/CodeGen/PowerPC/macos-classic-altivec.ll` in our LLVM fork keeps offsets, zeros and far stack slots so.
+- **`vec_ste` picks its lane from the address** (address modulo 16), on every compiler. To get one lane out, `vec_splat` it first, or `transmute` the vector to an array.
+- **Alignment.** The stack pointer was a multiple of 16 in main, an MP task, a cooperative thread, a `DeviceLoop` procedure and a Time Manager task (Mac OS 9.2.1), as vector spills need.
+- **`quickdraw::PixelBuffer`** (mac-toolbox-base) is where the pixels live: a `GWorld` of 16 or 32 bits whose rows are slices inside `with_pixels`.
+- **Speed is not measured.** QEMU emulates AltiVec in software, and there an ordinary loop is faster. Only a real G4 can tell.
+
+Tests: `cargo test -p mac-toolbox-altivec` here (the loops with `Scalar`), and `altivec_check` on a Mac (each operation and loop against `Scalar`, then four threads at once, which is what fails without VRSAVE).
 
 ## No `unsafe` in application code
 

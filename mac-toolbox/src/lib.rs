@@ -35,6 +35,8 @@
 //!   for egui (`#[window]`, `#[menu_bar]`, `run_app!`, `run_dialog!`, `p_rsrc!`).
 //!   Its names clash with the others' (`Window`, `Menus`, `Rect`), so a gui
 //!   program imports `use mac_toolbox::gui::*;` and not the prelude.
+//! - `altivec` (feature `altivec`): `mac-toolbox-altivec`, fast loops over
+//!   pixels on a G4 that give the same results on every other Mac.
 //! - [`prelude`]: `use mac_toolbox::prelude::*;` for a program written on
 //!   `app` (or on core alone without the feature `app`): the app prelude,
 //!   `#[mac_main]`, `p!`, `m!`, `init` and the resource attributes.
@@ -225,6 +227,12 @@ pub mod rsrc {
 /// `std` the thread pool, `aio::pool`.
 #[cfg(feature = "async")]
 pub use mac_toolbox_async as aio;
+
+/// AltiVec (`mac-toolbox-altivec`): loops over pixels, and `pulp` for
+/// loops of the program's own, that use the G4's vector unit where there is one. Feature
+/// `altivec`. For the rows of a `quickdraw::PixelBuffer`.
+#[cfg(feature = "altivec")]
+pub use mac_toolbox_altivec as altivec;
 
 // ---------------------------------------------------------------------------
 // mac-toolbox-gui

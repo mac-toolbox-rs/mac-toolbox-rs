@@ -665,3 +665,22 @@ note = "getrandom 0.2 and 0.4 over the C library, through mac-toolbox-getrandom"
 build = { cmd = "cd ports/random_bytes && {cargo} build --release --target {target} {offline} {std_flags}", output = "{target_dir}/{target}/release/random_bytes.bin", std = true }
 judge = "agent"
 expect = ['^RESULT 3/3 PASS$']
+
+# ===== mac-toolbox-altivec (2) ===================================================================
+
+[[program]]
+name = "altivec_check"
+build = { package = "mac-toolbox-altivec", example = "altivec_check", features = ["std"] }
+note = "four threads at once: fails when the compiler does not keep VRSAVE"
+judge = "agent"
+expect = ['^altivec_check: ok \(no AltiVec\)$']
+timeout = 180
+[program.on.os9-ppc]
+expect = ['^altivec_check: ok \(AltiVec\)$']
+
+[[program]]
+name = "altivec_fade"
+build = { package = "mac-toolbox-altivec", example = "altivec_fade", features = ["std"] }
+judge = "agent"
+expect = ['^altivec_fade: ok$']
+timeout = 180
