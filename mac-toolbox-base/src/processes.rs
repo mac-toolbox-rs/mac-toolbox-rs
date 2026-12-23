@@ -284,3 +284,21 @@ pub fn is_in_front() -> bool {
             || same != 0
     }
 }
+
+/// Makes this program the one the user works with, at the next turn of its
+/// event loop. Where there is only one program at a time (before System 7,
+/// or without MultiFinder) nothing happens.
+#[inline]
+pub fn come_to_front() {
+    if is_in_front() {
+        return;
+    }
+    let mut this = crate::sys::ProcessSerialNumber::default();
+    // SAFETY: a place for the result; `is_in_front` has found that there is a
+    // Process Manager.
+    unsafe {
+        if crate::sys::GetCurrentProcess(&mut this) == 0 {
+            crate::sys::SetFrontProcess(&mut this);
+        }
+    }
+}

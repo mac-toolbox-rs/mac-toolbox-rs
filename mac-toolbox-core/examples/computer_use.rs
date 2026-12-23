@@ -19,6 +19,7 @@ use mac_toolbox_core::input::{Input, Modifiers, Step};
 use mac_toolbox_core::menus::Menu;
 use mac_toolbox_core::os::tick_count;
 use mac_toolbox_core::p;
+use mac_toolbox_core::processes::{come_to_front, is_in_front};
 use mac_toolbox_core::quickdraw::{set_port, Point, Rect};
 use mac_toolbox_core::screen::ScreenReader;
 use mac_toolbox_core::script::{Reach, Script};
@@ -32,6 +33,9 @@ fn main() {
     scripts(&mut report);
     input(&mut report);
     screen(&mut report);
+    // Nothing is to happen to a program that is in front, or alone.
+    come_to_front();
+    report.check(is_in_front() && !events::command_period(), "in front", format_args!("and nobody stops it"));
     let _ = report.finish();
     early_report::pause(60);
 }
