@@ -37,7 +37,7 @@ judge = "quit"
 timeout = 60
 lto_68k = "fat"
 
-# ===== mac-toolbox-core (26) =====================================================================
+# ===== mac-toolbox-core (27) =====================================================================
 
 [[program]]
 name = "allocator"
@@ -151,6 +151,13 @@ timeout = 90
 name = "styled_text"
 build = { package = "mac-toolbox-core", example = "styled_text" }
 result_file = "Styled Result"
+result_expect = ['RESULT (\d+)/\1 PASS']
+timeout = 90
+
+[[program]]
+name = "save_places"
+build = { package = "mac-toolbox-core", example = "save_places" }
+result_file = "Places Result"
 result_expect = ['RESULT (\d+)/\1 PASS']
 timeout = 90
 

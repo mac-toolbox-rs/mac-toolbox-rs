@@ -379,3 +379,12 @@ mod on_main {
 mod io;
 #[cfg(not(feature = "std"))]
 pub use io::*;
+
+// ============================================================================
+// Places on the disks, and the dialog for one (with and without std)
+// ============================================================================
+
+mod places;
+mod save;
+pub use places::{volumes, FileSpec, Folder};
+pub use save::{ask_where_to_save, SavePlace};
