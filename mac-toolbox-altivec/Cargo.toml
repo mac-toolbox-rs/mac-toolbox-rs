@@ -1,0 +1,41 @@
+[package]
+name = "mac-toolbox-altivec"
+version = "0.1.0"
+edition = "2021"
+description = "AltiVec (Velocity Engine) for classic Mac OS programs: pixel loops for graphics, and kernels of the program's own that also run without AltiVec"
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[features]
+default = []
+# Beside Rust's standard library (mac-toolbox-base's `std`): the processor is
+# asked through std, so any thread may be the first to use this crate.
+std = ["mac-toolbox-base/std", "pulp/std"]
+
+# Our fork of pulp, with its AltiVec backend.
+[dependencies]
+pulp = { git = "https://github.com/mac-toolbox-rs/pulp", rev = "a7efdfeced0703716e89e3a32d0710d255bf060a", default-features = false }
+
+# The backend needs unstable features of the compiler.
+[target.'cfg(target_arch = "powerpc")'.dependencies.pulp]
+git = "https://github.com/mac-toolbox-rs/pulp"
+rev = "a7efdfeced0703716e89e3a32d0710d255bf060a"
+default-features = false
+features = ["nightly"]
+
+# On the development computer the crate builds without the Toolbox, for its tests.
+[target.'cfg(any(target_arch = "m68k", target_arch = "powerpc"))'.dependencies]
+mac-toolbox-base = { path = "../mac-toolbox-base" }
+
+[target.'cfg(any(target_arch = "m68k", target_arch = "powerpc"))'.dev-dependencies]
+mac-toolbox-core = { path = "../mac-toolbox-core" }
+
+[[example]]
+name = "altivec_check"
+required-features = ["std"]
+
+[[example]]
+name = "altivec_fade"
+required-features = ["std"]

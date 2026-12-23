@@ -386,3 +386,7 @@ pub use drawing::with_clip;
 
 // The user's highlight color (added at the end)
 pub use drawing::{highlight_color, highlight_rect, pixel_color};
+
+// Pixels that the program computes (added at the end)
+mod pixel_buffer;
+pub use pixel_buffer::{Pixel, PixelBuffer, Pixels};

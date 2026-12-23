@@ -1,5 +1,5 @@
 [workspace]
-members = ["mac-toolbox", "mac-toolbox-async", "mac-toolbox-base", "mac-toolbox-base/host-tests", "mac-toolbox-core", "mac-toolbox-app", "mac-toolbox-gui", "mac-toolbox-gui-macros", "mac-toolbox-macros", "mac-toolbox-sys", "mac-toolbox-rsrc", "mac-toolbox-rsrc-macros", "macpak"]
+members = ["mac-toolbox", "mac-toolbox-altivec", "mac-toolbox-async", "mac-toolbox-base", "mac-toolbox-base/host-tests", "mac-toolbox-core", "mac-toolbox-app", "mac-toolbox-gui", "mac-toolbox-gui-macros", "mac-toolbox-macros", "mac-toolbox-sys", "mac-toolbox-rsrc", "mac-toolbox-rsrc-macros", "macpak"]
 # Its getrandom needs the ported libc: built by the programs that use it, as
 # ports/random_bytes.
 exclude = ["mac-toolbox-getrandom"]
@@ -18,3 +18,10 @@ lto = false
 codegen-units = 1
 # Abort on panic (no unwinding infrastructure)
 panic = "abort"
+
+# The pixel loops are worth the few kilobytes.
+[profile.release.package.mac-toolbox-altivec]
+opt-level = 3
+
+[profile.release.package.pulp]
+opt-level = 3

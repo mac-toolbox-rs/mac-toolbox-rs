@@ -149,37 +149,49 @@ impl Offscreen {
     /// corner at (`left`, `top`) (`CopyBits`). The pen's clipping holds, and
     /// its colors do not tint the picture.
     #[inline]
-    pub fn copy_to(&self, _pen: &GraphicsPen<'_>, left: i16, top: i16) {
-        let to = self.bounds.offset_by(left, top);
-        // Safety: a live GWorld, locked for the copy, and the current port,
-        // which the pen stands for.
-        unsafe {
-            let pixels = sys::GetGWorldPixMap(self.world);
-            if sys::LockPixels(pixels) == 0 {
-                return;
-            }
-            let mut port: sys::GrafPtr = ptr::null_mut();
-            sys::GetPort(&mut port);
-            // CopyBits mixes the port's colors into the picture unless they
-            // are black and white.
-            let colors = super::port::has_rgb_color();
-            let (mut fore, mut back) = (sys::RGBColor::default(), sys::RGBColor::default());
-            if colors {
-                sys::GetForeColor(&mut fore);
-                sys::GetBackColor(&mut back);
-            }
-            sys::ForeColor(33); // blackColor
-            sys::BackColor(30); // whiteColor
-            // A color port's portPixMap stands where portBits is, and CopyBits
-            // knows by the field after it which of the two it was given.
-            let to_bits = &raw const (*port).portBits;
-            sys::CopyBits(*pixels as *const sys::BitMap, to_bits, self.bounds.as_ptr(), to.as_ptr(), 0, ptr::null_mut());
-            if colors {
-                sys::RGBForeColor(&mut fore);
-                sys::RGBBackColor(&mut back);
-            }
-            sys::UnlockPixels(pixels);
+    pub fn copy_to(&self, pen: &GraphicsPen<'_>, left: i16, top: i16) {
+        // Safety: a live GWorld.
+        unsafe { copy_world(self.world, &self.bounds, pen, left, top) }
+    }
+}
+
+/// Copies all of a `GWorld` to where `pen` draws, its top left corner at
+/// (`left`, `top`).
+///
+/// # Safety
+///
+/// `world` is a live one, and `bounds` its rectangle.
+#[inline]
+pub(super) unsafe fn copy_world(world: sys::GWorldPtr, bounds: &Rect, _pen: &GraphicsPen<'_>, left: i16, top: i16) {
+    let to = bounds.offset_by(left, top);
+    // Safety: a live GWorld, locked for the copy, and the current port,
+    // which the pen stands for.
+    unsafe {
+        let pixels = sys::GetGWorldPixMap(world);
+        if sys::LockPixels(pixels) == 0 {
+            return;
         }
+        let mut port: sys::GrafPtr = ptr::null_mut();
+        sys::GetPort(&mut port);
+        // CopyBits mixes the port's colors into the picture unless they
+        // are black and white.
+        let colors = super::port::has_rgb_color();
+        let (mut fore, mut back) = (sys::RGBColor::default(), sys::RGBColor::default());
+        if colors {
+            sys::GetForeColor(&mut fore);
+            sys::GetBackColor(&mut back);
+        }
+        sys::ForeColor(33); // blackColor
+        sys::BackColor(30); // whiteColor
+        // A color port's portPixMap stands where portBits is, and CopyBits
+        // knows by the field after it which of the two it was given.
+        let to_bits = &raw const (*port).portBits;
+        sys::CopyBits(*pixels as *const sys::BitMap, to_bits, bounds.as_ptr(), to.as_ptr(), 0, ptr::null_mut());
+        if colors {
+            sys::RGBForeColor(&mut fore);
+            sys::RGBBackColor(&mut back);
+        }
+        sys::UnlockPixels(pixels);
     }
 }
 

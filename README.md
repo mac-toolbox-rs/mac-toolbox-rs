@@ -25,6 +25,8 @@ mac-toolbox-app          Application framework: managers, the event loop, the Ap
 mac-toolbox-gui          GUI layer written as for egui: windows and menus become resources at compile time
 mac-toolbox-async        async/await over the Mac's own asynchronous calls: executors, timers, files,
                          TCP (Open Transport or MacTCP), serial; no threads, from the 128K to Mac OS 9
+mac-toolbox-altivec      AltiVec on a G4: fast loops over pixels, and loops of the program's own, that give
+                         the same results on a Mac without it
 mac-toolbox-getrandom    Random numbers for the crates that use getrandom, in std programs
 mac-toolbox-gui-macros   #[window], #[menu_bar] and p_rsrc!() behind it
 mac-toolbox-macros       #[mac_main] (the entry point without std), p!() and m!()
@@ -587,6 +589,29 @@ self.render = ctx.spawn(async move {                                // replaces,
 ```
 
 The pool (`aio::pool`: `run`, `run_with`, `map`) fits itself to the Mac. With Multiprocessing Services (Mac OS 8.6 and 9 on PowerPC) it runs one preemptive thread per processor. Where threads are cooperative it runs one, and the window gets its turn between two items of `map` or when a long closure asks `job.cancelled()`. On a Macintosh Plus, which has no threads, the closures run in the task itself, one item per pass of the event loop. Dropping the future cancels what has not begun. `spawn_blocking` has threads of its own, for closures that wait and do not compute. `mac-toolbox/examples/pool_window.rs` draws a Mandelbrot set this way, and `mac-toolbox-app/examples/tasks.rs` is a small program without std.
+
+## AltiVec
+
+`mac-toolbox-altivec` (the feature `altivec` of `mac-toolbox`, as `mac_toolbox::altivec`) uses the vector unit of a PowerPC G4 from code without `unsafe`. The program asks nothing about the processor: on a Mac without AltiVec, 68k ones included, the same calls give the same pixels with ordinary instructions.
+
+```rust
+use mac_toolbox::altivec::pixels;
+use mac_toolbox::quickdraw::PixelBuffer;
+
+let mut buffer = PixelBuffer::<u32>::new(320, 240)?;   // an offscreen world of 32-bit pixels
+buffer.with_pixels(|buffer| {
+    for (row, picture) in buffer.rows_mut().zip(picture.chunks_exact(320)) {
+        pixels::blend32(row, picture, 128);            // half of each
+    }
+});
+buffer.copy_to(&pen, 0, 0);
+```
+
+`pixels` has fills, blends, "over" with alpha, sprites with a transparent color and conversions between 16 and 32 bits. A loop of the program's own, on numbers as well as pixels, is written once with [pulp](https://github.com/sarah-quinones/pulp) (`mac_toolbox::altivec::pulp`, with an AltiVec backend added) and run with `mac_toolbox::altivec::dispatch`. `mac-toolbox-altivec/examples/altivec_fade.rs` is a small program with both pictures and a window. Rust's `std::simd` (nightly) works inside `dispatch` as well.
+
+Large tables of numbers go in temporary memory, outside the program's partition: a `TempBuffer` (`mac_toolbox::memplan`) starts at a multiple of 16 bytes. Seen as `mac_toolbox::altivec::Aligned<[f32; 4]>`, its numbers are loaded with one AltiVec instruction per vector instead of four.
+
+**It needs a toolchain whose LLVM marks the vector registers for Mac OS 9 (VRSAVE).** With an older one a program that has threads gets wrong pixels now and then. In a program with std an older toolchain is recognized, and AltiVec is not used.
 
 ## Editor
 

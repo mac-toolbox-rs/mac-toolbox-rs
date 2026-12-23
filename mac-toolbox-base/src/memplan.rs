@@ -11,7 +11,8 @@
 //! and so on (and `MAC_POOL`, ...) override what the program declares.
 //!
 //! [`TempBuffer`] is a block of temporary memory (outside the partition) for
-//! large, short-lived data: it does not count against the pool.
+//! large, short-lived data: it does not count against the pool. It starts at a
+//! multiple of 16, as AltiVec's aligned loads need.
 //!
 //! [`memory_info`] and [`TempBuffer`] need the feature `std` and a C library
 //! with the memory plan; they are not on A/UX, whose C library is UNIX's.
@@ -202,6 +203,12 @@ pub fn memory_info() -> MemoryInfo {
 /// partition: for large data that lives a short time, so that it does not
 /// need room in the pool. Freed on drop. Only the main thread may make or drop
 /// one (the Memory Manager is not for MP tasks); a task gets `None`.
+///
+/// The bytes start at a multiple of [`TempBuffer::ALIGN`] (16), for AltiVec.
+/// The Memory Manager does not promise that: Mac OS 9.2.1 aligned every block
+/// to 16 when measured, but Inside Macintosh speaks of 2 or 4 bytes. So the
+/// block is a little larger, and the buffer starts at the first multiple of 16
+/// in it. The block is locked, so the address stays.
 #[cfg(all(feature = "std", not(target_os = "aux")))]
 pub struct TempBuffer {
     ptr: core::ptr::NonNull<u8>,
@@ -211,15 +218,24 @@ pub struct TempBuffer {
 
 #[cfg(all(feature = "std", not(target_os = "aux")))]
 impl TempBuffer {
+    /// What the address of the first byte is a multiple of.
+    pub const ALIGN: usize = 16;
+
     /// A buffer of `len` bytes, zeroed; `None` when temporary memory has no
     /// room (or on a system without it, or in an MP task).
     pub fn new(len: usize) -> Option<TempBuffer> {
         let mut handle = core::ptr::null_mut();
-        // SAFETY: the C library returns a locked block of len bytes and its
+        // Room to start up to ALIGN - 1 bytes later.
+        let size = len.max(1).checked_add(Self::ALIGN - 1)?;
+        // SAFETY: the C library returns a locked block of size bytes and its
         // handle, or NULL.
-        let p = unsafe { __mac_temp_alloc(len.max(1), &mut handle) };
-        let ptr = core::ptr::NonNull::new(p as *mut u8)?;
-        // SAFETY: the block has len bytes.
+        let p = unsafe { __mac_temp_alloc(size, &mut handle) };
+        let block = core::ptr::NonNull::new(p as *mut u8)?;
+        let start = block.as_ptr() as usize;
+        // SAFETY: at most ALIGN - 1 bytes on, and the block has that many more
+        // than len.
+        let ptr = unsafe { block.add(start.next_multiple_of(Self::ALIGN) - start) };
+        // SAFETY: the block has len bytes from ptr on.
         unsafe { core::ptr::write_bytes(ptr.as_ptr(), 0, len) };
         Some(TempBuffer { ptr, len, handle })
     }

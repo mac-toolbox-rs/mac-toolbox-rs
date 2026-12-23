@@ -300,6 +300,8 @@ check: check-glue
     cargo check -p mac-toolbox-async --target {{ppc}} --features alloc --example async_many
     cargo check -p mac-toolbox-async --target {{m68k}} --features alloc --example async_many
     cargo check -p mac-toolbox --target {{ppc}} --features gui,async --example async_plus --example async_fetch
+    cargo check -p mac-toolbox --target {{ppc}} --features altivec
+    cargo check -p mac-toolbox --target {{m68k}} --features altivec
     cargo check -p mac-toolbox-app --target {{ppc}} --features async --example tasks
     cargo check -p mac-toolbox --target {{m68k}} --features gui,async --example async_plus --example async_fetch
     cargo check -p mac-toolbox-app --target {{m68k}} --features async --example tasks
