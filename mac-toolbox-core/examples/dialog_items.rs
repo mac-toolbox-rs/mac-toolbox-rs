@@ -16,7 +16,7 @@ mod early_report;
 
 use early_report::Report;
 use mac_toolbox_core::dialogs::DialogBox;
-use mac_toolbox_core::quickdraw::{self, RGBColor};
+use mac_toolbox_core::quickdraw::{self, Point, RGBColor};
 use mac_toolbox_core::{compat, os, p};
 use mac_toolbox_macros::mac_main;
 use mac_toolbox_rsrc::{button, dialog, dlog, edit_text, resource, user_item, DialogItemList, DialogResource};
@@ -48,6 +48,8 @@ const BOX_ITEMS: DialogItemList = dialog! {
 fn main() {
     mac_toolbox_core::init::init_all();
     let mut report = Report::new(p!("Dialog Items"), p!("Dialog Items Result"));
+    // The other way first: System 7.5.3 changes the resource in memory then.
+    drop(DialogBox::from_resource(BOXES));
     match DialogBox::from_resource_themed(BOXES) {
         Some(dialog) => run(&dialog, &mut report),
         None => report.check(false, "dialog", format_args!("not made")),
@@ -75,11 +77,13 @@ fn run(dialog: &DialogBox, report: &mut Report) {
     let mut drawn = [0u32; 2];
     let mut widths = [0i16; 2];
     let mut seen = [RGBColor::WHITE; 2];
+    let mut corner = Point::new(0, 0);
     loop {
         let hit = dialog.wait_and_draw(OK, None, &mut |pen, item, bounds| {
             let at = (item - FIRST) as usize;
             drawn[at] += 1;
             widths[at] = bounds.width();
+            corner = Point::new(0, 0).to_global();
             // Beside the box, then inside it.
             seen[0] = quickdraw::pixel_color(bounds.left() - 4, bounds.top());
             pen.rgb_fore_color(&RGBColor::new(0xCCCC, 0xCCCC, 0xFFFF));
@@ -99,5 +103,9 @@ fn run(dialog: &DialogBox, report: &mut Report) {
     report.check(is_gray == themed, "background", format_args!("{:x}", seen[0].red()));
     let is_blue = seen[1].blue() > seen[1].red();
     report.check(is_blue == color, "color", format_args!("{:x} {:x}", seen[1].red(), seen[1].blue()));
+    // Its resource says to center it, as one does that says nothing; the
+    // Systems before 7 do not know that.
+    let centered = corner.h() > 100 && corner.v() > 60;
+    report.check(centered || os::gestalt(*b"sysv").is_none_or(|version| version < 0x700), "centered", format_args!("at {} {}", corner.h(), corner.v()));
     report.check(widths == [130, 140], "their bounds", format_args!("{} and {} wide", widths[0], widths[1]));
 }

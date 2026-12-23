@@ -814,6 +814,31 @@ mod user_items {
         }
     }
 
+    /// Moves the bounds of a dialog to where its resource's position says, on
+    /// the main screen; one that is staggered, or has none, stays.
+    ///
+    /// # Safety
+    ///
+    /// Only with Color QuickDraw.
+    unsafe fn center(bounds: &mut sys::Rect, position: u16) {
+        // The bits that say how, without those for the screen or the window.
+        let part = match position & 0x3FFF {
+            0x280A => 2,
+            0x300A => 5,
+            _ => return,
+        };
+        let device = sys::LMGetMainDevice();
+        if device.is_null() || (*device).is_null() {
+            return;
+        }
+        let screen = (**device).gdRect;
+        let (width, height) = (bounds.right - bounds.left, bounds.bottom - bounds.top);
+        let top = screen.top + sys::LMGetMBarHeight();
+        bounds.left = screen.left + ((screen.right - screen.left - width) / 2).max(0);
+        bounds.top = top + ((screen.bottom - top - height) / part).max(0);
+        (bounds.right, bounds.bottom) = (bounds.left + width, bounds.top + height);
+    }
+
     impl DialogBox {
         /// How many items the dialog has.
         pub fn item_count(&self) -> i16 {
@@ -862,7 +887,9 @@ mod user_items {
         /// As [`from_resource`](Self::from_resource), in color and with the
         /// background and the text fields that dialogs have in the user's
         /// theme (`NewFeaturesDialog`): gray in Platinum. (`GetNewDialog` makes a black and white port, in which
-        /// every color of `wait_and_draw` would be black or white.) Without
+        /// every color of `wait_and_draw` would be black or white.) A dialog
+        /// whose resource says to center it is in the middle of the main
+        /// screen, or at the place of an alert there. Without
         /// the Appearance Manager (before Mac OS 8) they are as ever,
         /// and without Color QuickDraw it is `from_resource`.
         pub fn from_resource_themed(dialog_id: ResourceId<DialogMarker>) -> Option<Self> {
@@ -882,17 +909,30 @@ mod user_items {
             // item list, which goes with it.
             let dialog = unsafe {
                 let template = sys::GetResource(DLOG as _, dialog_id.get());
+                if !template.is_null() {
+                    // As the file has it: `GetNewDialog` of System 7.5.3
+                    // leaves other numbers in place of the bounds of one that
+                    // it centered.
+                    sys::EmptyHandle(template);
+                    sys::LoadResource(template);
+                }
                 if template.is_null() || (*template).is_null() || (sys::GetHandleSize(template) as usize) <= TITLE {
                     return None;
                 }
                 let bytes = core::slice::from_raw_parts((*template).cast::<u8>(), sys::GetHandleSize(template) as usize);
                 let word = |at: usize| i16::from_be_bytes([bytes[at], bytes[at + 1]]);
-                let bounds = sys::Rect { top: word(0), left: word(2), bottom: word(4), right: word(6) };
+                let mut bounds = sys::Rect { top: word(0), left: word(2), bottom: word(4), right: word(6) };
                 let (proc_id, visible, go_away, items_id) = (word(8), bytes[10] != 0, bytes[12] != 0, word(18));
                 let mut title = [0u8; 256];
                 let length = (bytes[TITLE] as usize).min(bytes.len() - TITLE - 1);
                 title[0] = length as u8;
                 title[1..=length].copy_from_slice(&bytes[TITLE + 1..][..length]);
+                // `GetNewDialog` alone looks at the place, which is at an even
+                // offset after the title (System 7).
+                let place = (TITLE + 1 + bytes[TITLE] as usize).next_multiple_of(2);
+                if bytes.len() >= place + 2 {
+                    center(&mut bounds, word(place) as u16);
+                }
                 let mut items = sys::GetResource(DITL as _, items_id);
                 if items.is_null() || sys::HandToHand(&mut items) != 0 {
                     return None;

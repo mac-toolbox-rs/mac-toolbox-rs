@@ -494,8 +494,10 @@ pub fn invert_rect(r: &Rect) {
 }
 
 /// Runs `draw` with the current port's drawing kept inside `rect`; the port's
-/// clipping is put back after it, also when `draw` panics. With too little
-/// memory to remember the clipping, `draw` runs unclipped.
+/// clipping is put back after it, also when `draw` panics. `draw` has to
+/// leave the port current that it began with: in another one's place that
+/// port stays clipped, since it may be gone. With too little memory to
+/// remember the clipping, `draw` runs unclipped.
 #[inline]
 pub fn with_clip<R>(rect: &Rect, draw: impl FnOnce() -> R) -> R {
     crate::main_thread::assert_main("quickdraw::with_clip");

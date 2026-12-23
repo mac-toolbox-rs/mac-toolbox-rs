@@ -134,10 +134,12 @@ impl TextEditHandle {
     }
 
     /// Inserts text with its styles at the insertion point
-    /// (`TEStyleInsert`): the first of `runs` starts at 0, and each is in its
-    /// place in `text`. `false`, and nothing inserted, in a field without
-    /// styles, when it would hold more than [`MAX_TEXT_LEN`] bytes, and when
-    /// the heap has no room.
+    /// (`TEStyleInsert`): the first of `runs` starts at 0, and they are in
+    /// the order of the text; of several with one start the last counts.
+    /// Without `runs` the text gets the style of the insertion point.
+    /// `false`, and nothing inserted, for `runs` in another order, in a field
+    /// without styles, when it would hold more than [`MAX_TEXT_LEN`] bytes,
+    /// and when the heap has no room.
     pub fn insert_styled(&self, text: &mstr, runs: &[StyleRun]) -> bool {
         const ELEMENT: usize = size_of::<sys::ScrpSTElement>();
         let (te, bytes) = (self.as_raw(), text.as_bytes());
@@ -145,17 +147,34 @@ impl TextEditHandle {
         if len + bytes.len() > MAX_TEXT_LEN || runs.len() > i16::MAX as usize || !is_live(te) || style_record(te).is_none() {
             return false;
         }
+        // TextEdit takes the runs as they are, and its tables would be out of
+        // order.
+        if runs.first().is_some_and(|run| run.start != 0) || runs.windows(2).any(|two| two[0].start > two[1].start) {
+            return false;
+        }
         if bytes.is_empty() {
             return true;
         }
+        if runs.is_empty() {
+            // Not a scrap with no styles in it: TextEdit crashes on that.
+            if !te_room(2 * (len + bytes.len())) {
+                return false;
+            }
+            // SAFETY: a live record; the text stays ours.
+            unsafe { sys::TEStyleInsert(bytes.as_ptr() as sys::Ptr, bytes.len() as i32, core::ptr::null_mut(), te) };
+            return te_len(te) == len + bytes.len();
+        }
+        let last_of_start = |(index, run): &(usize, &StyleRun)| runs.get(index + 1).is_none_or(|next| next.start != run.start);
+        let count = runs.iter().enumerate().filter(last_of_start).count();
         // Each run can come to have an element in each of TextEdit's tables.
         if !te_room(2 * (len + bytes.len()) + 4 * runs.len() * ELEMENT) {
             return false;
         }
-        let Ok(mut scrap) = RawHandle::try_new_clear(2 + runs.len() * ELEMENT) else { return false };
+        let Ok(mut scrap) = RawHandle::try_new_clear(2 + count * ELEMENT) else { return false };
         scrap.with_bytes_mut(|block| {
-            block[..2].copy_from_slice(&(runs.len() as i16).to_be_bytes());
-            for (place, run) in block[2..].chunks_exact_mut(ELEMENT).zip(runs) {
+            block[..2].copy_from_slice(&(count as i16).to_be_bytes());
+            let runs = runs.iter().enumerate().filter(last_of_start);
+            for (place, (_, run)) in block[2..].chunks_exact_mut(ELEMENT).zip(runs) {
                 let element = sys::ScrpSTElement {
                     scrpStartChar: run.start as i32,
                     scrpHeight: run.height,
