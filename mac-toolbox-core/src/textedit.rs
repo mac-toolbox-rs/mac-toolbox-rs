@@ -1370,6 +1370,7 @@ impl TextEditHandle {
 impl Drop for TextEditHandle {
     fn drop(&mut self) {
         if !self.0.is_null() {
+            styled::hooks::forget(self.0);
             unsafe { sys::TEDispose(self.0) }
         }
     }
@@ -1788,3 +1789,7 @@ impl From<FaceStyle> for u8 {
         face.to_raw()
     }
 }
+
+// Text with styles, and gaps between its lines (at the end)
+mod styled;
+pub use styled::{Fold, Gap, LineBox, StyleRun};

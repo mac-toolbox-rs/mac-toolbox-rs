@@ -81,7 +81,7 @@ BUILTIN = {
 # Types this crate fixes itself, in place of the SDK's definition.
 #   Boolean, Style, OSType, ResType: unsigned, as in Apple's headers.
 #   Point: the four bytes as one integer (v in the high half), which is how a
-#     Point travels by value on both CPUs.
+#     Point travels as a parameter on both CPUs (for a result, see `ppc`).
 #   ProcPtr: a pointer to code.
 TYPE_OVERRIDES = {
     "Boolean": ("u8", 1, "u"),
@@ -693,7 +693,22 @@ class Gen:
         params, types, ret = self.signature(fun, args)
         variadic = "..." in params
         link = f'#[cfg_attr(target_arch = "powerpc", link_name = "__imp_{name}")]'
-        if ret is not None and ret.kind in "iub" and ret.size < 4 and not variadic:
+        if ret is not None and not variadic and self.is_point(fun["return"]):
+            # By value a Point is one integer, but it is a structure in C, and
+            # PowerPC gives a structure back through a hidden first parameter.
+            names = ", ".join(["__r.as_mut_ptr()"] + [ident(a["name"]) for a in args])
+            out += [
+                self.doc,
+                "#[cfg(not(target_arch = \"m68k\"))]",
+                "#[inline(always)]",
+                f"pub unsafe fn {name}({', '.join(params)}) -> {ret.rust} {{",
+                f"    extern \"C\" {{ {link} fn {name}({', '.join(['__r: *mut ' + ret.rust] + params)}); }}",
+                f"    let mut __r = ::core::mem::MaybeUninit::<{ret.rust}>::uninit();",
+                f"    {name}({names});",
+                "    __r.assume_init()",
+                "}",
+            ]
+        elif ret is not None and ret.kind in "iub" and ret.size < 4 and not variadic:
             # The caller sees only the low bits of a short result: the
             # Toolbox does not promise the rest of the register.
             conv = "__r as u8 != 0" if ret.kind == "b" else f"__r as {ret.rust}"

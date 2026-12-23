@@ -72738,10 +72738,14 @@ pub unsafe fn LClick(pt: Point, mods: INTEGER, list: ListHandle) -> Boolean {
     ((__r >> 8) as u8) as Boolean
 }
 
+/// `LLastClick`, from the SDK's `ListMgr`.
 #[cfg(not(target_arch = "m68k"))]
-extern "C" {
-    /// `LLastClick`, from the SDK's `ListMgr`.
-    #[cfg_attr(target_arch = "powerpc", link_name = "__imp_LLastClick")] pub fn LLastClick(list: ListHandle) -> Cell;
+#[inline(always)]
+pub unsafe fn LLastClick(list: ListHandle) -> Cell {
+    extern "C" { #[cfg_attr(target_arch = "powerpc", link_name = "__imp_LLastClick")] fn LLastClick(__r: *mut Cell, list: ListHandle); }
+    let mut __r = ::core::mem::MaybeUninit::<Cell>::uninit();
+    LLastClick(__r.as_mut_ptr(), list);
+    __r.assume_init()
 }
 /// `LLastClick`, from the SDK's `ListMgr`.
 #[cfg(target_arch = "m68k")]
@@ -130368,10 +130372,14 @@ pub unsafe fn TMClearSearch(hTerm: TermHandle) {
     let _ = __r;
 }
 
+/// `TMGetCursor`, from the SDK's `Terminals`.
 #[cfg(not(target_arch = "m68k"))]
-extern "C" {
-    /// `TMGetCursor`, from the SDK's `Terminals`.
-    #[cfg_attr(target_arch = "powerpc", link_name = "__imp_TMGetCursor")] pub fn TMGetCursor(hTerm: TermHandle, cursType: TMCursorTypes) -> Point;
+#[inline(always)]
+pub unsafe fn TMGetCursor(hTerm: TermHandle, cursType: TMCursorTypes) -> Point {
+    extern "C" { #[cfg_attr(target_arch = "powerpc", link_name = "__imp_TMGetCursor")] fn TMGetCursor(__r: *mut Point, hTerm: TermHandle, cursType: TMCursorTypes); }
+    let mut __r = ::core::mem::MaybeUninit::<Point>::uninit();
+    TMGetCursor(__r.as_mut_ptr(), hTerm, cursType);
+    __r.assume_init()
 }
 /// `TMGetCursor`, from the SDK's `Terminals`.
 #[cfg(target_arch = "m68k")]
@@ -131080,10 +131088,14 @@ pub unsafe fn TEGetOffset(pt: Point, teh: TEHandle) -> INTEGER {
     __r as INTEGER
 }
 
+/// `TEGetPoint`, from the SDK's `TextEdit`.
 #[cfg(not(target_arch = "m68k"))]
-extern "C" {
-    /// `TEGetPoint`, from the SDK's `TextEdit`.
-    #[cfg_attr(target_arch = "powerpc", link_name = "__imp_TEGetPoint")] pub fn TEGetPoint(offset: INTEGER, teh: TEHandle) -> Point;
+#[inline(always)]
+pub unsafe fn TEGetPoint(offset: INTEGER, teh: TEHandle) -> Point {
+    extern "C" { #[cfg_attr(target_arch = "powerpc", link_name = "__imp_TEGetPoint")] fn TEGetPoint(__r: *mut Point, offset: INTEGER, teh: TEHandle); }
+    let mut __r = ::core::mem::MaybeUninit::<Point>::uninit();
+    TEGetPoint(__r.as_mut_ptr(), offset, teh);
+    __r.assume_init()
 }
 /// `TEGetPoint`, from the SDK's `TextEdit`.
 #[cfg(target_arch = "m68k")]
