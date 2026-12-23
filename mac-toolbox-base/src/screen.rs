@@ -161,7 +161,7 @@ impl ScreenReader {
                 }
                 depth => {
                     let depth = depth as usize;
-                    let (each, mask) = (8 / depth, (1u16 << depth) as u8 - 1);
+                    let (each, mask) = (8 / depth, ((1u16 << depth) - 1) as u8);
                     for (x, dot) in row[..count].iter_mut().enumerate() {
                         let byte = from.add(x / each).read_volatile();
                         let value = byte >> (8 - depth - x % each * depth) & mask;

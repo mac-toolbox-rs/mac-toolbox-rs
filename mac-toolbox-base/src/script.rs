@@ -24,6 +24,9 @@ pub enum Reach {
     /// other programs, files, dialogs or scripting additions. One that has
     /// the word "application" in it is not run at all, since AppleScript
     /// opens the application itself.
+    ///
+    /// This is made for AppleScript. A language that does more than send
+    /// Apple events when it wants something of the Mac is not kept from it.
     Nothing,
     /// Every program on this Mac, the scripting additions, and the user.
     Everything,
@@ -118,6 +121,9 @@ unsafe fn asks_for_words(event: *const sys::AppleEvent) -> bool {
 /// ```
 pub struct Script {
     component: sys::ComponentInstance,
+    /// What the component's routines have as their argument now: the
+    /// innermost [`Running`] of this language, or 0.
+    running: core::cell::Cell<i32>,
     #[cfg(not(target_arch = "m68k"))]
     calls: Calls,
 }
@@ -210,6 +216,7 @@ impl Script {
         }
         Some(Self {
             component,
+            running: core::cell::Cell::new(0),
             #[cfg(not(target_arch = "m68k"))]
             calls,
         })
@@ -221,7 +228,8 @@ impl Script {
     /// another program works for it: `false` stops the script, which then
     /// ends with the error -128. The script runs on the main thread, so the
     /// program's windows wait for it; within `main_thread::with_behind` they
-    /// get their events while another program answers.
+    /// get their events while another program answers. `go_on` may itself
+    /// run a script.
     pub fn run(&self, source: &[u8], reach: Reach, go_on: &mut dyn FnMut() -> bool) -> Result<RawHandle, ScriptError> {
         const FOR_PEOPLE: i32 = 8;
         const NEVER_ASK: i32 = 0x10;
@@ -241,13 +249,19 @@ impl Script {
         // SAFETY: the component is open. `running` outlives the script, and
         // the routines are taken back before it goes.
         let error = unsafe {
+            let outer = self.running.replace(about);
             let mut error = self.set_procs(active, send, about);
             if error == 0 {
                 error = self.do_script(&source.0, how, &mut result.0);
             }
-            // A script must never run with routines that are not known to be
-            // in place: closing the component is what `drop` does.
-            self.set_procs(ptr::null_mut(), ptr::null_mut(), 0);
+            // This may have run in the `go_on` of another script, which goes
+            // on with its own reach, or not at all.
+            self.running.set(outer);
+            if outer == 0 {
+                self.set_procs(ptr::null_mut(), ptr::null_mut(), 0);
+            } else if self.set_procs(active, send, outer) != 0 {
+                (*ptr::with_exposed_provenance_mut::<Running>(outer as u32 as usize)).stopped = true;
+            }
             error
         };
         match error {
@@ -336,7 +350,8 @@ impl Running<'_> {
             (*this).busy = true;
             let go_on = ((*this).go_on)();
             (*this).busy = false;
-            (*this).stopped = !go_on;
+            // A script that `go_on` ran may have stopped this one.
+            (*this).stopped |= !go_on;
         }
         !(*this).stopped
     }

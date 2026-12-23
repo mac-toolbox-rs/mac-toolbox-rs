@@ -54,8 +54,11 @@ const ROOM: usize = 256;
 static STEPS: [AtomicU32; ROOM] = [const { AtomicU32::new(0) }; ROOM];
 static HEAD: AtomicU32 = AtomicU32::new(0);
 static TAIL: AtomicU32 = AtomicU32::new(0);
-/// The writer wants everything to end; the task answers with 0.
+/// The writer wants everything before `CANCEL_TO` to end; the task answers
+/// with 0.
 static CANCEL: AtomicU32 = AtomicU32::new(0);
+/// `HEAD` as it was at the last `cancel`: the steps from there on are new.
+static CANCEL_TO: AtomicU32 = AtomicU32::new(0);
 /// What the user would have to let go of: bit 0 the button, the modifiers
 /// from bit 8.
 static DOWN: AtomicU32 = AtomicU32::new(0);
@@ -109,6 +112,12 @@ impl Step {
 /// There is one for a program. It can go to another thread, and works from
 /// there on Mac OS 9 whatever the main thread does.
 ///
+/// The task ends with the program, through a hook of
+/// [`processes::at_exit`](crate::processes::at_exit). A panic in a std
+/// program without the feature `panic_alert` runs no hooks: on System 7 the
+/// task then goes on in memory that is no longer the program's (Mac OS 9
+/// ends it). Use that feature.
+///
 /// ```rust,ignore
 /// let mut input = Input::new().ok_or("no pointer to move")?;
 /// input.push(Step::MoveTo { x: 20, y: 10 });
@@ -120,7 +129,8 @@ pub struct Input(());
 
 impl Input {
     /// Main thread. `None` on a Mac without the Cursor Device Manager or
-    /// without a mouse, and when the program has had it before.
+    /// without a mouse, when the program has had it before, and when it has
+    /// as many exit hooks as there is room for: the task needs one.
     pub fn new() -> Option<Self> {
         crate::main_thread::assert_main("input::Input::new");
         if STATE.load(Relaxed) != 0 || !crate::compat::trap_available(CURSOR_DEVICES) {
@@ -132,11 +142,15 @@ impl Input {
             device::find()?;
             let task = TASK.0.get();
             (*task).tmAddr = task_proc()?;
+            // Before the task: without it nothing would end it. (The hook
+            // does nothing while `STATE` is 0.)
+            if !crate::processes::try_at_exit(stop) {
+                return None;
+            }
             sys::InsTime(task.cast());
             sys::PrimeTime(task.cast(), PACE as _);
         }
         STATE.store(1, Relaxed);
-        crate::processes::at_exit(stop);
         Some(Input(()))
     }
 
@@ -158,7 +172,9 @@ impl Input {
     }
 
     /// Forgets the steps that wait, and lets go of the button and the keys.
+    /// Steps pushed after this are done.
     pub fn cancel(&mut self) {
+        put(&CANCEL_TO, get(&HEAD));
         put(&CANCEL, 1);
     }
 
@@ -205,7 +221,7 @@ extern "C" fn mtb_input_task() {
     unsafe {
         if get(&CANCEL) != 0 {
             let_go();
-            put(&TAIL, get(&HEAD));
+            put(&TAIL, get(&CANCEL_TO));
             WAITED.store(0, Relaxed);
             put(&CANCEL, 0);
         } else {

@@ -42,17 +42,23 @@ static mut EXIT_HOOKS: [Option<fn()>; MAX_EXIT_HOOKS + RUNTIME_SLOTS] = [None; M
 /// through `exit`, so the hooks run; a panic of another thread ends only
 /// that thread.
 pub fn at_exit(hook: fn()) {
+    try_at_exit(hook);
+}
+
+/// [`at_exit`], and whether `hook` will run: `false` when there is no room.
+/// For what must not be started without its end.
+pub(crate) fn try_at_exit(hook: fn()) -> bool {
     crate::main_thread::assert_main("processes::at_exit");
     // Safety: Classic Mac OS programs have one thread.
     unsafe {
         let hooks = &mut (&mut *(&raw mut EXIT_HOOKS))[RUNTIME_SLOTS..];
         if hooks.iter().flatten().any(|h| core::ptr::fn_addr_eq(*h, hook)) {
-            return;
+            return true;
         }
-        if let Some(free) = hooks.iter_mut().find(|h| h.is_none()) {
-            *free = Some(hook);
-            register_runner();
-        }
+        let Some(free) = hooks.iter_mut().find(|h| h.is_none()) else { return false };
+        *free = Some(hook);
+        register_runner();
+        true
     }
 }
 

@@ -81,6 +81,18 @@ fn scripts(report: &mut Report) {
     run("the Finder", FINDER, Reach::Everything, &|r| r.is_ok_and(|name| !name.is_empty()));
     run("after those", b"6 * 7", Reach::Nothing, &|r| r == Ok(b"42"));
 
+    // A script that runs while another one waits for `go_on` leaves that one
+    // with the reach it had.
+    let mut inside = None;
+    let outside = script.run(b"repeat 3000000 times\rend repeat\rcurrent date", Reach::Nothing, &mut || {
+        if inside.is_none() {
+            inside = Some(script.run(b"6 * 7", Reach::Nothing, &mut || true).is_ok());
+        }
+        true
+    });
+    let number = outside.err().map_or(0, |error| error.number);
+    report.check(inside == Some(true) && number == -10004, "one in another", format_args!("{:?}, {}", inside, number));
+
     let start = tick_count();
     let ended = script.run(b"repeat\rend repeat", Reach::Nothing, &mut || tick_count().wrapping_sub(start) < 60);
     let ticks = tick_count().wrapping_sub(start);
@@ -166,6 +178,15 @@ fn input(report: &mut Report) {
     while !input.is_idle() && tick_count().wrapping_sub(start) < 360 {}
     report.check(pressed && input.is_idle() && !events::button(), "cancel", format_args!("lets go of the button"));
     events::flush_events(event_mask::EVERY_EVENT, 0);
+
+    // What comes after `cancel` is done, and what came before it is not.
+    input.push(Step::Wait { milliseconds: 60_000 });
+    input.push(Step::MoveTo { x: at.h() + 9, y: at.v() });
+    input.cancel();
+    input.push(Step::MoveTo { x: at.h() + 5, y: at.v() });
+    let start = tick_count();
+    while !input.is_idle() && tick_count().wrapping_sub(start) < 180 {}
+    report.check(input.pointer() == (at.h() + 5, at.v()), "after cancel", format_args!("at {:?}", input.pointer()));
 }
 
 fn screen(report: &mut Report) {
