@@ -41,9 +41,9 @@ impl SavePlace {
 /// (`None`: where the user was the last time). `Ok(None)`
 /// when the user cancels, an error before System 7 (`unimpErr`, -4).
 ///
-/// While Navigation Services' dialog waits, threads run, and
+/// While Navigation Services' dialog waits, threads and async tasks run, and
 /// `main_thread::with_behind` lets the program answer the events of its
-/// windows. Standard File's dialog stops both.
+/// windows. Standard File's dialog stops all of them.
 #[inline]
 pub fn ask_where_to_save(
     message: &pstr,
@@ -238,9 +238,9 @@ mod navigation {
         unsafe {
             let event = (&raw const (*about).eventData.eventDataParms.event).read_unaligned();
             if !event.is_null() {
-                #[cfg(feature = "std")]
-                if (*event).what == 0 {
-                    crate::events::yield_to_threads();
+                // As in the filter of the program's own dialogs.
+                if (*event).what == 0 || ((*event).what == 6 && (*event).message as usize != (*about).window as usize) {
+                    crate::main_thread::modal_turn();
                 }
                 crate::main_thread::tell_behind((*about).window, event);
             }

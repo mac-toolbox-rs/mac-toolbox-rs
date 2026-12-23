@@ -14,6 +14,8 @@ use core::ptr;
 
 const NOT_FOUND: OsError = OsError(-43);
 const EXISTS: OsError = OsError(-48);
+/// `notAFileErr`.
+const NOT_A_FILE: OsError = OsError(-1302);
 /// `unimpErr`.
 const NO_SUCH_CALL: OsError = OsError(-4);
 
@@ -288,11 +290,24 @@ impl FileSpec {
         self.info().map(|info| (info.fdType.to_be_bytes(), info.fdCreator.to_be_bytes()))
     }
 
-    /// Deletes the file. That there is none is no error.
+    /// Whether a folder has this name.
+    #[inline]
+    fn is_folder(&self) -> bool {
+        let mut name = [0; 256];
+        name[..64].copy_from_slice(&self.0.name);
+        self.folder().about(&mut name, self.0.parID, 0).is_ok()
+    }
+
+    /// Deletes the file. That there is none is no error; a folder with the
+    /// name stays, and is one (`notAFileErr`, -1302).
     #[inline]
     pub fn delete(&self) -> OsResult<()> {
         assert_main("files::FileSpec::delete");
         check_system()?;
+        // The File Manager would delete an empty one.
+        if self.is_folder() {
+            return Err(NOT_A_FILE);
+        }
         let mut spec = self.0;
         // SAFETY: a file's place.
         match OsError::check(unsafe { sys::FSpDelete(&mut spec) }) {
@@ -358,21 +373,30 @@ impl FileSpec {
     }
 
     /// Has `fill` make a new file beside this one, which then takes its place.
+    /// When the old one is gone and the new one cannot get its name, the new
+    /// one stays under the name it has: it is the only one then.
     #[inline]
     fn replace(&self, kind: [u8; 4], creator: [u8; 4], fill: impl FnOnce(&FileSpec) -> OsResult<()>) -> OsResult<()> {
         assert_main("files::FileSpec");
         check_system()?;
+        if self.is_folder() {
+            return Err(NOT_A_FILE);
+        }
         let new = self.unused_name()?;
         let mut spec = new.0;
         // SAFETY: the places of files.
         let result = OsError::check(unsafe { sys::FSpCreate(&mut spec, four(creator), four(kind), 0) })
             .and_then(|()| fill(&new))
-            .and_then(|()| self.delete())
-            .and_then(|()| OsError::check(unsafe { sys::FSpRename(&mut spec, self.0.name.as_ptr()) }));
-        if result.is_err() {
-            // Not half a file.
-            let _ = new.delete();
-        }
+            .and_then(|()| self.delete());
+        let result = match result {
+            // SAFETY: as above, and a Pascal string.
+            Ok(()) => OsError::check(unsafe { sys::FSpRename(&mut spec, self.0.name.as_ptr()) }),
+            Err(error) => {
+                // Not half a file.
+                let _ = new.delete();
+                Err(error)
+            }
+        };
         // SAFETY: a disk's number.
         unsafe { sys::FlushVol(ptr::null(), self.0.vRefNum) };
         result

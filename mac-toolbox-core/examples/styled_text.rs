@@ -85,6 +85,17 @@ fn styles(field: &TextEditHandle, report: &mut Report) {
     let back = field.style_runs().count() == runs.len() && runs.iter().zip(field.style_runs()).all(same);
     report.check(put && back && field.len() == TEXT.len(), "insert_styled", format_args!("{} runs", field.style_runs().count()));
 
+    // What TextEdit cannot take is refused; without runs it is plain text.
+    let mixed = [run(0, 10, FaceStyle::NORMAL, black), run(3, 10, FaceStyle::BOLD, black), run(1, 10, FaceStyle::NORMAL, black)];
+    let refused = !field.insert_styled(m!("mixed"), &mixed) && !field.insert_styled(m!("late"), &mixed[1..2]);
+    let same = field.len() == TEXT.len();
+    let end = TEXT.len() as i32;
+    field.set_selection(end, end);
+    let plain = field.insert_styled(m!("!"), &[]) && field.len() == TEXT.len() + 1 && field.style_runs().count() == runs.len();
+    field.set_selection(end, end + 1);
+    field.delete();
+    report.check(refused && same && plain && field.len() == TEXT.len(), "runs", format_args!("{} characters", field.len()));
+
     field.set_selection(2, 5);
     let scrap = field.style_scrap();
     let bytes = scrap.as_ref().map_or(0, |scrap| scrap.size());
