@@ -251,3 +251,6 @@ pub use mac_toolbox_base::notification;
 
 // Pages of HTML (mac-toolbox-base's)
 pub use mac_toolbox_base::html;
+
+// Scripts, input and the screen (mac-toolbox-base's)
+pub use mac_toolbox_base::{input, screen, script};

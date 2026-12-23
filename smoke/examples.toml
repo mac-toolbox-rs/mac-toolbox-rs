@@ -171,6 +171,13 @@ result_expect = ['RESULT (\d+)/\1 PASS']
 timeout = 90
 
 [[program]]
+name = "computer_use"
+build = { package = "mac-toolbox-core", example = "computer_use" }
+result_file = "Computer Result"
+result_expect = ['RESULT (\d+)/\1 PASS']
+timeout = 120
+
+[[program]]
 name = "popup_menu"
 build = { package = "mac-toolbox-core", example = "popup_menu" }
 result_file = "Popup Result"
