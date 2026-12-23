@@ -83,6 +83,12 @@ fn places(here: i16, report: &mut Report) -> Result<(), OsError> {
         format_args!("{} bytes", len),
     );
 
+    // A folder is not a file to replace or delete.
+    let inner = folder.create_folder(p!("Inner"))?;
+    let named = folder.file(p!("Inner"))?;
+    let refused = named.write_text(b"text", None).is_err() && named.delete().is_err();
+    report.check(refused && folder.create_folder(p!("Inner"))? == inner, "a folder stays", format_args!("refused {}", refused));
+
     let program = FileSpec::of_this_program().ok_or(OsError(-43))?;
     let copy = folder.file(p!("Copy"))?;
     let mut copied = 0;

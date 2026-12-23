@@ -449,6 +449,7 @@ mod item_impls {
             let (mut kind, mut handle, mut bounds) = (0i16, ptr::null_mut(), sys::Rect::default());
             unsafe {
                 sys::GetDialogItem(self.0, item, &mut kind, &mut handle, &mut bounds);
+                handle = user_items::text_handle(self.0, item, handle);
                 if !handle.is_null() {
                     sys::GetDialogItemText(handle, text.as_mut_ptr());
                 }
@@ -465,6 +466,7 @@ mod item_impls {
             let (mut kind, mut handle, mut bounds) = (0i16, ptr::null_mut(), sys::Rect::default());
             unsafe {
                 sys::GetDialogItem(self.0, item, &mut kind, &mut handle, &mut bounds);
+                handle = user_items::text_handle(self.0, item, handle);
                 if handle.is_null() || !crate::mem::has_room(text.len() + crate::mem::ROOM_TEXT_EDIT) {
                     return false;
                 }
@@ -669,6 +671,289 @@ mod key_impls {
             if self.item_kind(item) & 0x7F == EDIT_TEXT {
                 unsafe { sys::SelectDialogItemText(self.0, item, 0, i16::MAX) };
             }
+        }
+    }
+}
+
+// ============================================================================
+// Items that the program draws, and the background (at the end: see the
+// crate's note on panic locations).
+// ============================================================================
+
+mod user_items {
+    use super::*;
+    use crate::quickdraw::{set_port, GraphicsPen, Rect};
+    use crate::windows::Window;
+    use core::sync::atomic::{AtomicPtr, Ordering::Relaxed};
+
+    type Draw<'a> = &'a mut dyn FnMut(&GraphicsPen<'_>, i16, &Rect);
+
+    /// What draws them: a pointer to a [`Draw`] in the frame of the innermost
+    /// wait that has one; null while there is none, and while it runs.
+    static DRAW: AtomicPtr<()> = AtomicPtr::new(ptr::null_mut());
+    /// The dialog of that wait.
+    static DIALOG: AtomicPtr<()> = AtomicPtr::new(ptr::null_mut());
+    static UPP: AtomicPtr<sys::RoutineDescriptor> = AtomicPtr::new(ptr::null_mut());
+
+    /// userItem; 128 is itemDisable.
+    const USER_ITEM: i16 = 0;
+
+    /// Puts the ones before back, also when something panics.
+    struct Restore(*mut (), *mut ());
+
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            DRAW.store(self.0, Relaxed);
+            DIALOG.store(self.1, Relaxed);
+        }
+    }
+
+    struct Port(sys::DialogPtr);
+
+    impl Window for Port {
+        fn as_ptr(&self) -> sys::WindowRef {
+            self.0 as sys::WindowRef
+        }
+    }
+
+    unsafe extern "pascal" fn draw_item(dialog: sys::DialogPtr, item: i16) {
+        if DIALOG.load(Relaxed) != dialog.cast() {
+            return;
+        }
+        let restore = Restore(DRAW.swap(ptr::null_mut(), Relaxed), dialog.cast());
+        if restore.0.is_null() {
+            return;
+        }
+        let (mut kind, mut handle, mut bounds) = (0i16, ptr::null_mut(), sys::Rect::default());
+        // Safety: the dialog that is being drawn. The pointer is into the
+        // frame of a wait that is still running, and nobody else has it while
+        // it is out of `DRAW`.
+        unsafe {
+            sys::GetDialogItem(dialog, item, &mut kind, &mut handle, &mut bounds);
+            let bounds = Rect::new(bounds.top, bounds.left, bounds.bottom, bounds.right);
+            (*restore.0.cast::<Draw>())(&set_port(&Port(dialog)), item, &bounds);
+        }
+    }
+
+    mac_toolbox_base::__shared_calls! {
+        Calls from b"\x0DAppearanceLib" {
+            new_dialog = b"\x11NewFeaturesDialog": fn(*mut core::ffi::c_void, *const sys::Rect, *const u8, sys::Boolean, i16, sys::WindowRef, sys::Boolean, i32, sys::Handle, u32) -> sys::DialogPtr;
+            as_control = b"\x16GetDialogItemAsControl": fn(sys::DialogPtr, i16, *mut sys::ControlHandle) -> u32;
+        }
+    }
+
+    fn has_appearance() -> bool {
+        /// gestaltAppearanceExists
+        const EXISTS: i32 = 1;
+        crate::os::gestalt(*b"appr").is_some_and(|has| has & EXISTS != 0)
+    }
+
+    /// What the text calls take for an item: its control in a dialog of the
+    /// Appearance Manager's (`NewFeaturesDialog`), where every item is one,
+    /// or else `handle`, which `GetDialogItem` gave.
+    ///
+    /// # Safety
+    ///
+    /// An open dialog.
+    pub(super) unsafe fn text_handle(dialog: sys::DialogPtr, item: i16, handle: sys::Handle) -> sys::Handle {
+        if !has_appearance() {
+            return handle;
+        }
+        let mut control: sys::ControlHandle = ptr::null_mut();
+        #[cfg(not(target_arch = "m68k"))]
+        let error = Calls::get().map_or(-1, |calls| (calls.as_control)(dialog, item, &mut control) as i16);
+        #[cfg(target_arch = "m68k")]
+        let error = sys::GetDialogItemAsControl(dialog, item, &mut control);
+        if error == 0 && !control.is_null() { control as sys::Handle } else { handle }
+    }
+
+    /// `NewFeaturesDialog` with everything the theme has for a dialog; null
+    /// without the Appearance Manager. Hidden, and in front.
+    ///
+    /// # Safety
+    ///
+    /// As `NewColorDialog`: the dialog, if there is one, owns `items`.
+    unsafe fn new_themed(bounds: &sys::Rect, title: &[u8; 256], proc_id: i16, go_away: bool, items: sys::Handle) -> sys::DialogPtr {
+        /// kDialogFlagsUseThemeBackground, kDialogFlagsUseControlHierarchy
+        /// and kDialogFlagsUseThemeControls
+        const FLAGS: u32 = 1 | 2 | 8;
+        if !has_appearance() {
+            return ptr::null_mut();
+        }
+        #[cfg(not(target_arch = "m68k"))]
+        return Calls::get().map_or(ptr::null_mut(), |calls| {
+            (calls.new_dialog)(ptr::null_mut(), bounds, title.as_ptr(), 0, proc_id, -1isize as *mut _, go_away as sys::Boolean, 0, items, FLAGS)
+        });
+        #[cfg(target_arch = "m68k")]
+        {
+            let _ = Calls::get;
+            // The SDK's bindings do not have it: the arguments as
+            // `NewColorDialog` takes them, and the flags.
+            let args: [u32; 6] = [bounds as *const _ as u32, title.as_ptr() as u32, proc_id as u16 as u32, go_away as u32, items as u32, FLAGS];
+            let dialog: u32;
+            core::arch::asm!(
+                "clr.l -(%sp)",
+                "clr.l -(%sp)",
+                "move.l (0,%a0), -(%sp)",
+                "move.l (4,%a0), -(%sp)",
+                "clr.b -(%sp)",
+                "move.w (10,%a0), -(%sp)",
+                "moveq #-1, %d0",
+                "move.l %d0, -(%sp)",
+                "move.b (15,%a0), -(%sp)",
+                "clr.l -(%sp)",
+                "move.l (16,%a0), -(%sp)",
+                "move.l (20,%a0), -(%sp)",
+                ".short 0x303C, 0x110C, 0xAA68",
+                "move.l (%sp)+, %d0",
+                lateout("d0") dialog,
+                inout("a0") args.as_ptr() => _,
+                lateout("d1") _, lateout("d2") _, lateout("a1") _,
+            );
+            dialog as usize as sys::DialogPtr
+        }
+    }
+
+    /// Moves the bounds of a dialog to where its resource's position says, on
+    /// the main screen; one that is staggered, or has none, stays.
+    ///
+    /// # Safety
+    ///
+    /// Only with Color QuickDraw.
+    unsafe fn center(bounds: &mut sys::Rect, position: u16) {
+        // The bits that say how, without those for the screen or the window.
+        let part = match position & 0x3FFF {
+            0x280A => 2,
+            0x300A => 5,
+            _ => return,
+        };
+        let device = sys::LMGetMainDevice();
+        if device.is_null() || (*device).is_null() {
+            return;
+        }
+        let screen = (**device).gdRect;
+        let (width, height) = (bounds.right - bounds.left, bounds.bottom - bounds.top);
+        let top = screen.top + sys::LMGetMBarHeight();
+        bounds.left = screen.left + ((screen.right - screen.left - width) / 2).max(0);
+        bounds.top = top + ((screen.bottom - top - height) / part).max(0);
+        (bounds.right, bounds.bottom) = (bounds.left + width, bounds.top + height);
+    }
+
+    impl DialogBox {
+        /// How many items the dialog has.
+        pub fn item_count(&self) -> i16 {
+            // Safety: an open dialog; its item list begins with the number of
+            // items less one.
+            unsafe {
+                let items = (*(self.0 as sys::DialogPeek)).items;
+                if items.is_null() || (*items).is_null() { 0 } else { (*items).cast::<i16>().read() + 1 }
+            }
+        }
+
+        /// As [`wait_for_item_or_key`](Self::wait_for_item_or_key), with
+        /// `draw` for the dialog's `user_item!`s: it is given the number of an
+        /// item and its bounds whenever that has to be drawn. An enabled one
+        /// ends the wait when it is clicked, as a button does.
+        ///
+        /// ```rust,ignore
+        /// let item = dialog.wait_and_draw(OK, Some(CANCEL), &mut |pen, item, bounds| {
+        ///     pen.frame_rect(bounds);
+        /// });
+        /// ```
+        pub fn wait_and_draw(&self, default: i16, cancel: Option<i16>, draw: &mut dyn FnMut(&GraphicsPen<'_>, i16, &Rect)) -> i16 {
+            crate::main_thread::assert_main("dialogs::DialogBox::wait_and_draw");
+            let mut upp = UPP.load(Relaxed);
+            if upp.is_null() {
+                // Safety: a procedure of the kind that it says.
+                upp = unsafe { sys::NewUserItemUPP(Some(draw_item)) } as *mut _;
+                UPP.store(upp, Relaxed);
+            }
+            for item in 1..=self.item_count() {
+                let (mut kind, mut handle, mut bounds) = (0i16, ptr::null_mut(), sys::Rect::default());
+                // Safety: an item of an open dialog. What stands where other
+                // items have a handle is a user item's procedure.
+                unsafe {
+                    sys::GetDialogItem(self.0, item, &mut kind, &mut handle, &mut bounds);
+                    if kind & 0x7F == USER_ITEM && handle as usize != upp as usize {
+                        sys::SetDialogItem(self.0, item, kind, upp as sys::Handle, &bounds);
+                    }
+                }
+            }
+            let mut draw: Draw = draw;
+            let _restore = Restore(DRAW.swap((&raw mut draw).cast(), Relaxed), DIALOG.swap(self.0.cast(), Relaxed));
+            self.wait_for_item_or_key(default, cancel)
+        }
+
+        /// As [`from_resource`](Self::from_resource), in color and with the
+        /// background and the text fields that dialogs have in the user's
+        /// theme (`NewFeaturesDialog`): gray in Platinum. (`GetNewDialog` makes a black and white port, in which
+        /// every color of `wait_and_draw` would be black or white.) A dialog
+        /// whose resource says to center it is in the middle of the main
+        /// screen, or at the place of an alert there. Without
+        /// the Appearance Manager (before Mac OS 8) they are as ever,
+        /// and without Color QuickDraw it is `from_resource`.
+        pub fn from_resource_themed(dialog_id: ResourceId<DialogMarker>) -> Option<Self> {
+            const DLOG: u32 = u32::from_be_bytes(*b"DLOG");
+            const DITL: u32 = u32::from_be_bytes(*b"DITL");
+            /// A `DLOG` up to its title, which is a Pascal string.
+            const TITLE: usize = 20;
+            if !crate::compat::has_color_quickdraw() {
+                return Self::from_resource(dialog_id);
+            }
+            crate::main_thread::assert_main("dialogs::DialogBox::from_resource_themed");
+            if !crate::mem::has_room_for_dialog(dialog_id.get()) {
+                return None;
+            }
+            // Safety: the fields of a `DLOG` are read out of it before
+            // anything can move or purge it. The dialog gets a copy of the
+            // item list, which goes with it.
+            let dialog = unsafe {
+                let template = sys::GetResource(DLOG as _, dialog_id.get());
+                if !template.is_null() {
+                    // As the file has it: `GetNewDialog` of System 7.5.3
+                    // leaves other numbers in place of the bounds of one that
+                    // it centered.
+                    sys::EmptyHandle(template);
+                    sys::LoadResource(template);
+                }
+                if template.is_null() || (*template).is_null() || (sys::GetHandleSize(template) as usize) <= TITLE {
+                    return None;
+                }
+                let bytes = core::slice::from_raw_parts((*template).cast::<u8>(), sys::GetHandleSize(template) as usize);
+                let word = |at: usize| i16::from_be_bytes([bytes[at], bytes[at + 1]]);
+                let mut bounds = sys::Rect { top: word(0), left: word(2), bottom: word(4), right: word(6) };
+                let (proc_id, visible, go_away, items_id) = (word(8), bytes[10] != 0, bytes[12] != 0, word(18));
+                let mut title = [0u8; 256];
+                let length = (bytes[TITLE] as usize).min(bytes.len() - TITLE - 1);
+                title[0] = length as u8;
+                title[1..=length].copy_from_slice(&bytes[TITLE + 1..][..length]);
+                // `GetNewDialog` alone looks at the place, which is at an even
+                // offset after the title (System 7).
+                let place = (TITLE + 1 + bytes[TITLE] as usize).next_multiple_of(2);
+                if bytes.len() >= place + 2 {
+                    center(&mut bounds, word(place) as u16);
+                }
+                let mut items = sys::GetResource(DITL as _, items_id);
+                if items.is_null() || sys::HandToHand(&mut items) != 0 {
+                    return None;
+                }
+                let dialog = crate::mem::program_alloc(ptr::null_mut(), || {
+                    let dialog = new_themed(&bounds, &title, proc_id, go_away, items);
+                    if !dialog.is_null() || has_appearance() {
+                        return dialog;
+                    }
+                    sys::NewColorDialog(ptr::null_mut(), &bounds, title.as_ptr(), 0, proc_id, -1isize as *mut _, go_away as sys::Boolean, 0, items)
+                });
+                if dialog.is_null() {
+                    sys::DisposeHandle(items);
+                    return None;
+                }
+                if visible {
+                    sys::ShowWindow(dialog as sys::WindowRef);
+                }
+                dialog
+            };
+            Some(Self(dialog))
         }
     }
 }
