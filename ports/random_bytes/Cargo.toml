@@ -1,0 +1,24 @@
+[package]
+name = "random_bytes"
+version = "0.1.0"
+edition = "2021"
+description = "Random numbers through getrandom on the classic Mac OS, with mac-toolbox-getrandom"
+publish = false
+
+# A program of its own, as a user's would be: not a member of the
+# repository's workspace.
+[workspace]
+
+[dependencies]
+mac-toolbox-getrandom = { path = "../../mac-toolbox-getrandom", features = ["v02", "v04"] }
+getrandom02 = { package = "getrandom", version = "0.2" }
+getrandom04 = { package = "getrandom", version = "0.4" }
+
+# getrandom depends on libc, whose port to the classic Mac OS is not upstream.
+[patch.crates-io]
+libc = { git = "https://github.com/mac-toolbox-rs/libc", rev = "e7200fedfa8d04c808fe4309386876cab03e012b" }
+
+[profile.release]
+opt-level = "z"
+strip = "none"
+lto = false

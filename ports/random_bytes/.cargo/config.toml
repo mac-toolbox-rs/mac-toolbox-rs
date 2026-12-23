@@ -1,0 +1,6 @@
+# getrandom 0.4 has no backend for these: mac-toolbox-getrandom is it.
+[target.powerpc-apple-macos9]
+rustflags = ['--cfg', 'getrandom_backend="custom"']
+
+[target.m68k-apple-macos]
+rustflags = ['--cfg', 'getrandom_backend="custom"']

@@ -8,3 +8,5 @@ playground/launcher/out/
 playground/template/src/main.rs
 playground/template/Cargo.lock
 compile-fail/target/
+# The one a port is built with is part of it.
+!ports/*/.cargo

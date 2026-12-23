@@ -629,7 +629,7 @@ result_expect = ['ASYNC-MANY (\d+)/\1 PASS']
 flaky = true
 tags = ["net", "local-only"]
 
-# ===== ports (1) =================================================================================
+# ===== ports (2) =================================================================================
 
 [[program]]
 name = "async_feed"
@@ -642,3 +642,10 @@ result_file = "feed-log.txt"
 result_expect = ['fetched .* 20 pings']
 input = [{ at = 20, keys = "meta_l+q", every = 5 }]
 tags = ["net", "local-only"]
+
+[[program]]
+name = "random_bytes"
+note = "getrandom 0.2 and 0.4 over the C library, through mac-toolbox-getrandom"
+build = { cmd = "cd ports/random_bytes && {cargo} build --release --target {target} {offline} {std_flags}", output = "{target_dir}/{target}/release/random_bytes.bin", std = true }
+judge = "agent"
+expect = ['^RESULT 3/3 PASS$']
