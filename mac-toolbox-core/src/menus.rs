@@ -640,6 +640,82 @@ mod check_impls {
     }
 }
 
+mod popup_impls {
+    use super::*;
+
+    const POP_UP_MENU_SELECT: u16 = 0xA80B;
+
+    impl Menu {
+        /// Makes a menu without items (`NewMenu`), for one whose items the
+        /// program knows only when it runs: add them with
+        /// [`append_item`](Self::append_item). `id` is one that no other menu
+        /// has. The menu stays until the program ends. `None` when the heap
+        /// has no room for it.
+        pub fn create(id: i16, title: &crate::strings::pstr) -> Option<Self> {
+            crate::main_thread::assert_main("menus::Menu::create");
+            // It is measured with the `MDEF`.
+            if !crate::mem::has_room_for(256 + title.len(), 2, &[(u32::from_be_bytes(*b"MDEF"), 0)]) {
+                return None;
+            }
+            // Safety: a Pascal string, which the menu's record has a copy of.
+            let handle = crate::mem::program_alloc(core::ptr::null_mut(), || unsafe { sys::NewMenu(id, title.as_ptr()) });
+            (!handle.is_null()).then_some(Self { handle })
+        }
+
+        /// Shows the menu at a place of its own (`PopUpMenuSelect`) for a
+        /// mouse button that is down, and gives the item chosen, or `None`.
+        /// Item `item` (1 is the first) comes to `at`, a point of the screen:
+        /// the item that is in force now, over the text that names it.
+        ///
+        /// Where the menu does not fit, the Menu Manager scrolls it, which
+        /// leaves a part of it empty: give item 1 and a place further up,
+        /// found with [`size`](Self::size).
+        ///
+        /// The menu need not be in the menu list, and one menu can serve any
+        /// number of places: set its marks first. `None` also when the heap
+        /// has no room for it, and before System 4.1, which has no pop-up
+        /// menus ([`can_pop_up`](Self::can_pop_up)).
+        pub fn pop_up(&self, at: crate::quickdraw::Point, item: i16) -> Option<i16> {
+            if !Self::can_pop_up() {
+                return None;
+            }
+            let id = self.id();
+            // Safety: a menu that is loaded. It is in the menu list while the
+            // Menu Manager looks for it there, and is taken out again only if
+            // it was not in it.
+            unsafe {
+                let listed = !sys::GetMenuHandle(id).is_null();
+                if !listed && !insert_menu(self.as_raw(), -1) {
+                    return None;
+                }
+                let chosen = sys::PopUpMenuSelect(self.as_raw(), at.v(), at.h(), item);
+                if !listed {
+                    sys::DeleteMenu(id);
+                }
+                MenuSelection::from_raw(chosen).filter(|chosen| chosen.menu_id == id && chosen.item > 0).map(|chosen| chosen.item)
+            }
+        }
+
+        /// The width and the height of the menu when it shows, without its
+        /// frame (`CalcMenuSize`): to see whether a pop-up menu fits between a
+        /// place and the end of the screen.
+        pub fn size(&self) -> (i16, i16) {
+            crate::main_thread::assert_main("menus::Menu::size");
+            // Safety: a menu that is loaded, and its record read at once.
+            unsafe {
+                sys::CalcMenuSize(self.as_raw());
+                ((**self.as_raw()).menuWidth, (**self.as_raw()).menuHeight)
+            }
+        }
+
+        /// Whether this Mac has pop-up menus.
+        pub fn can_pop_up() -> bool {
+            crate::main_thread::assert_main("menus::Menu::can_pop_up");
+            crate::compat::trap_available(POP_UP_MENU_SELECT)
+        }
+    }
+}
+
 /// Open the desk accessory named `name`, or since System 7 whatever the Apple
 /// menu's item of that name is (`OpenDeskAcc`): for a choice among the items
 /// that [`Menu::add_resource_names`] put in the Apple menu, whose name is
