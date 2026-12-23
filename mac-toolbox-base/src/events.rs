@@ -1393,3 +1393,15 @@ pub fn post_key(character: u8) -> bool {
     // SAFETY: an event without pointers.
     unsafe { sys::PostEvent(KEY_DOWN, (key << 8 | character as u32) as _) == 0 }
 }
+
+/// Whether Command-period is held down at this moment, which means stop, also
+/// while another program gets the keys.
+#[inline]
+pub fn command_period() -> bool {
+    crate::main_thread::assert_main("events::command_period");
+    let mut keys = [0u8; 16];
+    // SAFETY: room for the 128 bits of a KeyMap.
+    unsafe { sys::GetKeys(keys.as_mut_ptr()) };
+    let down = |code: usize| keys[code / 8] >> (code % 8) & 1 != 0;
+    down(0x37) && down(0x2F)
+}
