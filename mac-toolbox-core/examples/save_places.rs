@@ -100,6 +100,27 @@ fn places(here: i16, report: &mut Report) -> Result<(), OsError> {
         "copy_to",
         format_args!("{:?}, {} bytes", &*program.name(), copied),
     );
+
+    // In a folder of a folder, by a name in other letters.
+    let deep = inner.file(p!("Places Deep"))?;
+    deep.write_text(b"here", None)?;
+    let (mut count, mut same) = (0, false);
+    files::find_files(here, p!("PLACES deep"), |found| {
+        count += 1;
+        same = found.folder() == inner && found.name().as_bytes() == b"Places Deep";
+        true
+    })?;
+    let mut others = 0;
+    files::find_files(here, p!("Places Test"), |_| {
+        others += 1;
+        true
+    })?;
+    report.check(count == 1 && same && others == 0, "find_files", format_args!("{} found, {} folders", count, others));
+    let mut path = [0; 256];
+    let path = deep.path(&mut path)?;
+    let right = path.strip_prefix(disk.name.as_bytes()) == Some(b":Places Test:Inner:Places Deep");
+    report.check(right && deep.path(&mut [0; 20]).is_err(), "path", format_args!("{} characters", path.len()));
+    deep.delete()?;
     for name in [p!("Letter"), p!("Copy"), p!("Copy 2")] {
         folder.file(name)?.delete()?;
     }

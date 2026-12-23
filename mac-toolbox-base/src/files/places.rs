@@ -50,6 +50,74 @@ pub fn volumes() -> impl Iterator<Item = VolumeStats> {
         .filter_map(|volume| volume_stats(volume).ok())
 }
 
+/// The end of the block for `PBCatSearch`, after the part that all have
+/// (`CSParam`).
+#[repr(C, packed(2))]
+struct Search {
+    header: [u8; 24],
+    matches: *mut sys::FSSpec,
+    most: i32,
+    count: i32,
+    bits: i32,
+    first: *mut sys::CInfoPBRec,
+    second: *mut sys::CInfoPBRec,
+    time: i32,
+    position: [u8; 16],
+    buffer: *mut u8,
+    buffer_size: i32,
+}
+
+/// Finds every file with this name on a disk, in whatever folder it is, and
+/// without regard to capitals: a search of the disk's catalog
+/// (`PBCatSearch`), which is far faster than to open every folder. `each`
+/// gives `false` when it needs no more. Files in the Trash are found too.
+///
+/// An error when the disk cannot be searched so (`paramErr`, -50, for one of
+/// another Mac), and before System 7.
+#[inline]
+pub fn find_files(volume: i16, name: &pstr, mut each: impl FnMut(FileSpec) -> bool) -> OsResult<()> {
+    const FULL_NAME: i32 = 2;
+    const ATTRIBUTES: i32 = 4;
+    const FOLDER: i8 = 0x10;
+    const NO_MORE: OsError = OsError(-39);
+    assert_main("files::find_files");
+    check_system()?;
+    let mut found = [sys::FSSpec::default(); 8];
+    let (mut first, mut second) = (sys::CInfoPBRec::default(), sys::CInfoPBRec::default());
+    // A file: this bit is not set.
+    second.hFileInfo.ioFlAttrib = FOLDER as _;
+    first.hFileInfo.ioNamePtr = name.as_ptr().cast_mut();
+    let mut block = sys::ParamBlockRec::default();
+    const { assert!(size_of::<usize>() != 4 || size_of::<Search>() <= size_of::<sys::ParamBlockRec>()) };
+    block.volumeParam.ioVRefNum = volume;
+    let search = (&raw mut block).cast::<Search>();
+    // SAFETY: the block has room for a `Search`, and all that it points to
+    // stays where it is until the last call.
+    unsafe {
+        (*search).matches = found.as_mut_ptr();
+        (*search).most = found.len() as i32;
+        (*search).bits = FULL_NAME | ATTRIBUTES;
+        (*search).first = &raw mut first;
+        (*search).second = &raw mut second;
+    }
+    loop {
+        // SAFETY: as above; the place in the catalog is that of the call before.
+        let result = OsError::check(unsafe { sys::PBCatSearchSync(&mut block) });
+        if !matches!(result, Ok(()) | Err(NO_MORE)) {
+            return result;
+        }
+        let count = unsafe { (*search).count }.clamp(0, found.len() as i32) as usize;
+        for spec in &found[..count] {
+            if !each(FileSpec(*spec)) {
+                return Ok(());
+            }
+        }
+        if result.is_err() {
+            return Ok(());
+        }
+    }
+}
+
 /// One of the System's folders on a disk, by its kind (`FindFolder`).
 #[inline]
 fn find_folder(volume: i16, kind: [u8; 4]) -> Option<Folder> {
@@ -296,6 +364,42 @@ impl FileSpec {
         let mut name = [0; 256];
         name[..64].copy_from_slice(&self.0.name);
         self.folder().about(&mut name, self.0.parID, 0).is_ok()
+    }
+
+    /// Its whole path, as AppleScript and the Finder write it
+    /// ("Macintosh HD:Folder:File"), in the end of `buffer`. `bdNamErr` (-37)
+    /// when that is too small.
+    #[inline]
+    pub fn path<'a>(&self, buffer: &'a mut [u8]) -> OsResult<&'a [u8]> {
+        const ROOTS_PARENT: i32 = 1;
+        assert_main("files::FileSpec::path");
+        check_system()?;
+        let mut start = buffer.len();
+        let mut put = |name: &[u8], colon: bool| {
+            start = start.checked_sub(name.len() + colon as usize).ok_or(OsError(-37))?;
+            buffer[start..start + name.len()].copy_from_slice(name);
+            if colon {
+                buffer[start + name.len()] = b':';
+            }
+            Ok(())
+        };
+        put(self.name().as_bytes(), false)?;
+        let mut folder = self.0.parID;
+        while folder != ROOTS_PARENT {
+            let mut name = [0; 256];
+            let mut block = sys::CInfoPBRec::default();
+            // SAFETY: a block about the folder itself, and room for its name.
+            unsafe {
+                block.dirInfo.ioVRefNum = self.0.vRefNum;
+                block.dirInfo.ioDrDirID = folder;
+                block.dirInfo.ioFDirIndex = -1;
+                block.dirInfo.ioNamePtr = name.as_mut_ptr();
+                OsError::check(sys::PBGetCatInfoSync(&mut block))?;
+                folder = block.dirInfo.ioDrParID;
+            }
+            put(name_of(&name).as_bytes(), true)?;
+        }
+        Ok(&buffer[start..])
     }
 
     /// Deletes the file. That there is none is no error; a folder with the
