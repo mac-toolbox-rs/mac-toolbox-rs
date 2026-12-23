@@ -1,8 +1,9 @@
 //! The memory plan (feature `std`): the program declares a 768 KiB pool and
 //! two threads with `mac_memory!`, the linker computes the SIZE resource from
 //! them, and the program prints what the C library made of it, uses a
-//! temporary buffer of 1 MiB outside the partition, and quits with the
-//! number of failed checks as its exit status.
+//! temporary buffer of 1 MiB outside the partition, checks that buffers of
+//! many sizes start at a multiple of 16, and quits with the number of failed
+//! checks as its exit status.
 //!
 //! Build: cargo build -p mac-toolbox-core --features std --example mem_plan --release
 //!        --target powerpc-apple-macos9 -Zbuild-std=std,panic_abort
@@ -32,6 +33,22 @@ fn main() {
         }
         None => println!("mem_plan: no temporary memory"),
     }
+    // Kept together, so that each starts where the one before leaves it. The
+    // last byte of each is written, and the others must stay zero.
+    let sizes = [0, 1, 2, 15, 16, 17, 30, 100, 1001, 4098];
+    let mut buffers: Vec<TempBuffer> = sizes.into_iter().filter_map(TempBuffer::new).collect();
+    let aligned = buffers.iter().filter(|b| b.as_ptr() as usize % TempBuffer::ALIGN == 0).count();
+    println!("mem_plan: {aligned} of {} buffers aligned", buffers.len());
+    for b in &mut buffers {
+        if let Some(last) = b.last_mut() {
+            *last = 5;
+        }
+    }
+    let whole = |b: &TempBuffer| b.iter().map(|&x| x as u32).sum::<u32>() == if b.is_empty() { 0 } else { 5 };
+    if aligned != buffers.len() || !buffers.iter().all(whole) {
+        failures += 1;
+    }
+    drop(buffers);
     // A thread needs the Thread Manager (System 7, or System 6 with the
     // extension): without it, as on a Macintosh Plus with System 3, the sum
     // is made on the main thread.

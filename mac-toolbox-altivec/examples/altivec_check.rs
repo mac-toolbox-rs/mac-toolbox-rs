@@ -5,6 +5,7 @@
 //! 2. Every loop of `pixels` for rows that start at each place in a block.
 //! 3. A loop on floats written with `pulp`, which programs use for their own
 //!    loops. (Its operations one by one: `pulp-check` in our fork of pulp.)
+//!    The same with `Aligned` numbers in temporary memory.
 //! 4. All that from several threads at once for a few seconds. On Mac OS 9
 //!    these are preemptive tasks, which lose the vector registers that are not
 //!    marked in VRSAVE when the system switches between them. A compiler that
@@ -17,7 +18,9 @@
 use mac_toolbox_altivec::pixels::{self, __test as scalar};
 use mac_toolbox_altivec::is_available;
 use mac_toolbox_altivec::lanes::{dispatch, Kernel, Scalar, Simd};
-use mac_toolbox_altivec::pulp::{self, as_arrays, WithSimd};
+use mac_toolbox_altivec::pulp::{self, as_arrays, bytemuck, WithSimd};
+use mac_toolbox_altivec::Aligned as Aligned16;
+use mac_toolbox_core::memplan::TempBuffer;
 use std::time::{Duration, Instant};
 
 struct Random(u32);
@@ -184,6 +187,46 @@ fn dots(random: &mut Random, start: usize, n: usize) -> Result<(), String> {
     if got == want { Ok(()) } else { Err(format!("dot product from {start} of {n}: {got}, not {want}")) }
 }
 
+/// Adds `a` times `x` to `y` and returns the sum of their products from before:
+/// an aligned load of each, and an aligned store.
+struct MulAdd<'a>(f32, &'a [Aligned16<[f32; 4]>], &'a mut [Aligned16<[f32; 4]>]);
+impl WithSimd for MulAdd<'_> {
+    type Output = f32;
+    #[inline(always)]
+    fn with_simd<S: pulp::Simd>(self, s: S) -> f32 {
+        let (a, mut sum) = (s.splat_f32s(self.0), s.splat_f32s(0.0));
+        for (&x, to) in self.1.iter().zip(self.2) {
+            let mut y = *to;
+            for (x, y) in x.as_simd::<S>().iter().zip(y.as_mut_simd::<S>()) {
+                sum = s.mul_add_e_f32s(*x, *y, sum);
+                *y = s.mul_add_e_f32s(*x, a, *y);
+            }
+            *to = y;
+        }
+        s.reduce_sum_f32s(sum)
+    }
+}
+
+/// Whole numbers again, in two buffers of temporary memory of `n` vectors.
+fn aligned(random: &mut Random, n: usize) -> Result<(), String> {
+    let buffer = || TempBuffer::new(n * 16).ok_or("no temporary memory");
+    let (mut x, mut y) = (buffer()?, buffer()?);
+    let x: &mut [Aligned16<[f32; 4]>] = bytemuck::try_cast_slice_mut(&mut x).map_err(|e| format!("x: {e:?}"))?;
+    let y: &mut [Aligned16<[f32; 4]>] = bytemuck::try_cast_slice_mut(&mut y).map_err(|e| format!("y: {e:?}"))?;
+    for number in x.iter_mut().chain(y.iter_mut()).flat_map(|v| &mut v.0) {
+        *number = (random.next() % 31) as f32 - 15.0;
+    }
+    let pairs = || x.iter().flat_map(|v| v.0).zip(y.iter().flat_map(|v| v.0));
+    let want_sum: f32 = pairs().map(|(x, y)| x * y).sum();
+    let want: Vec<f32> = pairs().map(|(x, y)| 3.0 * x + y).collect();
+    let sum = mac_toolbox_altivec::dispatch(MulAdd(3.0, x, y));
+    if sum == want_sum && y.iter().flat_map(|v| v.0).eq(want) {
+        Ok(())
+    } else {
+        Err(format!("aligned loop of {n} vectors: sum {sum}, not {want_sum}, or wrong numbers"))
+    }
+}
+
 /// Pixels at a multiple of 16 bytes: what `Mix` computes depends on how the
 /// row is divided into vectors.
 #[derive(Clone, PartialEq)]
@@ -270,6 +313,10 @@ fn check() -> Result<(), String> {
         }
     }
     println!("pulp ok");
+    for n in (0..40).chain([224, 1216, 9000]) {
+        aligned(&mut random, n)?;
+    }
+    println!("aligned ok");
     let time = Duration::from_secs(8);
     let threads: Vec<_> = (1..=3u32).map(|i| std::thread::spawn(move || busy(i * 0x0101_4567, time))).collect();
     let mut results = vec![("main".to_string(), busy(77, time))];

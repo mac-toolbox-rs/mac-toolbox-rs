@@ -72,8 +72,11 @@
 //!
 //! # Alignment
 //!
-//! Slices may start anywhere. The loops are fastest when both pictures' rows
-//! start at a multiple of 16 bytes.
+//! Slices may start anywhere, and [`pixels`] is fastest when both pictures' rows
+//! start at a multiple of 16 bytes. In a loop of the program's own, [`Aligned`]
+//! makes AltiVec load and store each vector with one instruction; for large
+//! data it goes with `TempBuffer`, whose memory starts at a multiple of 16.
+//! An ordinary `Vec<f32>` or `Vec<u8>` often starts 8 bytes off.
 #![no_std]
 #![cfg_attr(
     target_arch = "powerpc",
@@ -89,10 +92,12 @@ extern crate std;
 
 #[cfg(target_arch = "powerpc")]
 mod altivec;
+mod aligned;
 pub mod pixels;
 mod scalar;
 mod simd;
 
+pub use aligned::Aligned;
 pub use pulp;
 
 use pulp::{Arch, WithSimd};
@@ -127,7 +132,8 @@ pub mod lanes {
 }
 
 /// The instructions that this computer has: `Arch::AltiVec` where AltiVec
-/// [is there](is_available), `Arch::Scalar` on other Macs.
+/// [is there](is_available), `Arch::Scalar` everywhere else (the development
+/// computer too, so that tests there run what a Mac without AltiVec runs).
 ///
 /// Use this and not `Arch::new()`, which finds AltiVec only with the feature
 /// `std`.
@@ -139,10 +145,8 @@ pub fn arch() -> Arch {
             // Safety: the processor has AltiVec, and Mac OS knows of it.
             return Arch::AltiVec(unsafe { pulp::powerpc::AltiVec::new_unchecked() });
         }
-        Arch::Scalar
     }
-    #[cfg(not(target_arch = "powerpc"))]
-    Arch::new()
+    Arch::Scalar
 }
 
 /// Runs a loop with AltiVec where [it is there](is_available), and one number at
