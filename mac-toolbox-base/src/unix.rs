@@ -27,6 +27,17 @@ struct Size {
     columns: u16,
 }
 
+/// `struct passwd` of the C library.
+#[cfg(target_arch = "powerpc")]
+#[repr(C)]
+struct User {
+    name: *const c_char,
+    user: c_int,
+    group: c_int,
+    home: *const c_char,
+    shell: *const c_char,
+}
+
 #[cfg(target_arch = "powerpc")]
 unsafe extern "C" {
     fn openpty(master: *mut c_int, slave: *mut c_int, name: *mut c_char, mode: *const u8, size: *const Size) -> c_int;
@@ -38,6 +49,8 @@ unsafe extern "C" {
     fn mac_idle_ticks() -> c_long;
     fn mac_unix_root() -> *const c_char;
     fn mac_unix_root_again();
+    fn getuid() -> c_int;
+    fn getpwuid(user: c_int) -> *const User;
     fn mac_get_finder_info(path: *const c_char, info: *mut [u8; 16]) -> c_int;
     fn mac_set_finder_info(path: *const c_char, info: *const [u8; 16]) -> c_int;
 }
@@ -161,6 +174,25 @@ pub fn root() -> Option<PathBuf> {
     // SAFETY: a string of the C library, or null.
     let path = unsafe { mac_unix_root().as_ref().map(|path| CStr::from_ptr(path)) }?;
     Some(PathBuf::from(std::ffi::OsStr::from_bytes(path.to_bytes())))
+}
+
+/// The user's home folder as UNIX programs know it, such as `/home/ann`:
+/// `$HOME`, or else what the C library knows of who is at the Mac. (The
+/// Finder gives a program no `$HOME`, and `std::env::home_dir` looks no
+/// further.) The folder need not be there.
+#[cfg(target_arch = "powerpc")]
+pub fn home() -> Option<PathBuf> {
+    crate::main_thread::assert_main("unix::home");
+    if let Some(home) = std::env::var_os("HOME").filter(|home| !home.is_empty()) {
+        return Some(home.into());
+    }
+    // SAFETY: the C library's own record, or null, which only the main
+    // thread asks for here; the text is copied.
+    let home = unsafe {
+        let user = getpwuid(getuid()).as_ref()?;
+        CStr::from_ptr(user.home.as_ref()?)
+    };
+    Some(PathBuf::from(std::ffi::OsStr::from_bytes(home.to_bytes())))
 }
 
 /// Makes `folder` that folder, and says whether it is now. Call it at the
