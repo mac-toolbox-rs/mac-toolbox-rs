@@ -37,8 +37,10 @@ Options, each given to rustc as `-C link-arg=...`:
                          preferred size (default: the SDK linker's, 1024 on
                          68k and 2048 on PowerPC)
     --mac-min-size=KB    the SIZE resource's minimum size (default: --mac-size)
-    --mac-high-level-events=1   the program takes Apple events: the Finder
-                         sends it "open documents" and "quit"
+    --mac-high-level-events=0   the program takes no Apple events: the Finder
+                         sends it no "open documents" and "quit". The SDK
+                         linkers' SIZE resource says that it does; 1 says so
+                         in a SIZE resource of the program's own, and on A/UX
     --mac-stack=BYTES    the main thread's stack (programs that use std, or
                          another program linked with the C library; on
                          PowerPC also any program, through the cfrg). The C
@@ -541,6 +543,7 @@ def link_for_aux(output, plain, files, found, opts):
         size = int(opts.get("size", 512)) * 1024
         least = int(opts.get("min-size", size // 1024)) * 1024
         own[(b"SIZE", -1)] = (0, b"", struct.pack(">HII", 0x5880, size, least))
+    set_high_level_events(own, opts)
     fork = write_fork([(t, i, a, n, b) for (t, i), (a, n, b) in own.items()])
 
     sys.path.insert(0, AUX_TOOLS)
@@ -578,6 +581,18 @@ def beside_program(plain, suffix):
         if m:
             folder = m.group(1)
     return os.path.join(folder, base + suffix)
+
+
+def set_high_level_events(resources, opts):
+    """Set or clear isHighLevelEventAware in the program's SIZE resource, as
+    --mac-high-level-events says."""
+    key = (b"SIZE", -1)
+    if "high-level-events" in opts and key in resources:
+        attrs, res_name, size = resources[key]
+        flags = struct.unpack_from(">H", size)[0] & ~0x0040
+        if opts["high-level-events"] == "1":
+            flags |= 0x0040
+        resources[key] = attrs, res_name, struct.pack(">H", flags) + size[2:]
 
 
 def main():
@@ -644,6 +659,8 @@ def main():
                            "stack", "stack-paint"} - set(MEM_KEYS)
     if unknown:
         fail("unknown option --mac-" + sorted(unknown)[0])
+    if opts.get("high-level-events", "0") not in ("0", "1"):
+        fail(f"--mac-high-level-events={opts['high-level-events']}: 0 or 1")
     # The target's support files in a toolchain: <the target's library
     # folder of the sysroot>/self-contained. rustc names that folder with -L
     # when the target links self-contained (and on PowerPC, as for AIX), and
@@ -838,10 +855,7 @@ def main():
     if any(t == b"SIZE" for t, _ in own):
         resources.pop((b"SIZE", -1), None)
     resources.update(own)
-    if opts.get("high-level-events", "0") != "0" and (b"SIZE", -1) in resources:
-        attrs, res_name, size = resources[(b"SIZE", -1)]
-        flags = struct.unpack_from(">H", size)[0] | 0x0040
-        resources[(b"SIZE", -1)] = attrs, res_name, struct.pack(">H", flags) + size[2:]
+    set_high_level_events(resources, opts)
     added = len(own)
     rsrc = write_fork([(t, i, a, n, b)
                        for (t, i), (a, n, b) in resources.items()])

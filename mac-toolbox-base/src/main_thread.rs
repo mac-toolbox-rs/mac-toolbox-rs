@@ -538,7 +538,7 @@ mod modal {
         let running = super::threads_running().is_some_and(|n| n > 0);
         #[cfg(all(feature = "std", not(target_os = "aux")))]
         let running = running || super::waking::pending();
-        if !(running || WERE_RUNNING.load(Relaxed) || pass().is_some() || super::behind::is_set()) {
+        if !(running || WERE_RUNNING.load(Relaxed) || pass().is_some() || super::behind::is_set() || CANCEL.load(Relaxed) != 0) {
             return core::ptr::null_mut();
         }
         TICKS.store(ticks, Relaxed);

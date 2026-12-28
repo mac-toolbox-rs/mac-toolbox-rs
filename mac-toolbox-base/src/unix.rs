@@ -259,17 +259,18 @@ pub fn folder(path: &Path) -> Option<crate::files::Folder> {
 }
 
 /// The path that UNIX programs know a file by, from the one that the Finder
-/// writes ("Work:Unix:home:mac:a.c"): "/home/mac/a.c" when it is below the
-/// folder [`root`], else "/Work/...".
+/// writes ("Work:Unix:home:mac:a.c", in Mac OS Roman): "/home/mac/a.c" when it
+/// is below the folder [`root`], else "/Work/...". In UTF-8, as the C library
+/// has its paths since 2026-12-27 (one from before takes only ASCII from here).
 #[cfg(target_arch = "powerpc")]
 pub fn path_from_mac(path: &[u8]) -> PathBuf {
-    let mut unix = std::vec![b'/'];
+    let mut unix = std::string::String::from("/");
     unix.extend(path.iter().map(|&byte| match byte {
-        b':' => b'/',
-        b'/' => b':',
-        other => other,
+        b':' => '/',
+        b'/' => ':',
+        other => crate::encoding::macroman_to_char(other),
     }));
-    let whole = PathBuf::from(std::ffi::OsStr::from_bytes(&unix));
+    let whole = PathBuf::from(unix);
     match root().and_then(|root| whole.strip_prefix(root).ok().map(Path::to_path_buf)) {
         Some(inside) if !inside.as_os_str().is_empty() => Path::new("/").join(inside),
         _ => whole,

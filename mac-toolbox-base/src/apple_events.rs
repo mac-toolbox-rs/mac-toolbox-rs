@@ -2,9 +2,9 @@
 //! documents, and quit (System 7 on).
 //!
 //! The system sends them only to a program whose `SIZE` resource says that it
-//! takes high-level events (`--mac-high-level-events` for `mac_link.py`).
-//! Without [`install`], and so an answer to "quit", such a program keeps the
-//! Mac from shutting down.
+//! takes high-level events. The linkers' own `SIZE` says so, unless the program
+//! is linked with `--mac-high-level-events=0`. Without [`install`], and so an
+//! answer to "quit", such a program keeps the Mac from shutting down.
 //!
 //! ```rust,ignore
 //! fn init(&mut self, ctx: Ctx) { let _ = apple_events::install(); }
