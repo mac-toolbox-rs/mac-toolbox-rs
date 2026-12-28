@@ -1141,3 +1141,63 @@ mod pin_impls {
         }
     }
 }
+
+// ============================================================================
+// Large vectors that grow by what they need. In a module of their own, at the
+// end, as above.
+// ============================================================================
+
+mod large_impls {
+    use super::*;
+
+    impl<T: Copy> HVec<T> {
+        /// `len` times `value`, from temporary memory where there is some
+        /// (see [`RawHandle::try_new_large`]): for the data of a document,
+        /// which is not to need room in the application's partition.
+        pub fn try_large(len: usize, value: T) -> Result<Self, HandleError> {
+            let () = crate::handle::FitsBlock::<T>::CHECK;
+            let size = len.checked_mul(mem::size_of::<T>()).ok_or(HandleError::OutOfMemory)?;
+            let this = HVec { raw: RawHandle::try_new_large(size)?, len: Cell::new(0), _marker: PhantomData };
+            // SAFETY: a block of this size; writing the values calls nothing.
+            unsafe { this.fill(0, len, value) };
+            Ok(this)
+        }
+
+        /// Makes the vector this long, with `value` in the new places, and
+        /// its block as large as that (`Vec::resize` doubles it). When the
+        /// block cannot grow where it is, the elements move to another one
+        /// (see [`try_large`](Self::try_large)). On an error nothing has
+        /// changed.
+        pub fn try_resize(&mut self, len: usize, value: T) -> Result<(), HandleError> {
+            let old = self.len.get();
+            if len <= old {
+                self.len.set(len);
+                // Giving memory back does not fail.
+                return self.resize_capacity(len);
+            }
+            if len > self.capacity() && self.resize_capacity(len).is_err() {
+                let size = len.checked_mul(mem::size_of::<T>()).ok_or(HandleError::OutOfMemory)?;
+                let new = RawHandle::try_new_large(size)?;
+                // SAFETY: two blocks, both with room for the old elements;
+                // nothing moves one during the copy.
+                unsafe { ptr::copy_nonoverlapping(self.data() as *const T, new.master_ptr() as *mut T, old) };
+                self.raw = new;
+            }
+            // SAFETY: the block has room for `len` elements.
+            unsafe { self.fill(old, len, value) };
+            Ok(())
+        }
+
+        /// # Safety
+        ///
+        /// The block has room for `to` elements.
+        #[inline]
+        unsafe fn fill(&self, from: usize, to: usize, value: T) {
+            for index in from..to {
+                // SAFETY: as the caller says; nothing here moves the block.
+                unsafe { self.data().add(index).write(value) };
+            }
+            self.len.set(to);
+        }
+    }
+}

@@ -35,3 +35,21 @@ pub fn put_text(text: &[u8]) -> OsResult<()> {
     }
     Ok(())
 }
+
+/// The text on the clipboard (`GetScrap`), in a handle of its own; `None`
+/// when there is none, or no memory for it.
+#[inline]
+pub fn text() -> Option<crate::handle::RawHandle> {
+    const TEXT: u32 = u32::from_be_bytes(*b"TEXT");
+    crate::main_thread::assert_main("scrap::text");
+    // All the formats together: the text is no longer than that. From temporary
+    // memory where there is some, so that a long text needs no room in the
+    // application's partition.
+    // Safety: the call gives the Scrap Manager's own record, read at once.
+    let most = unsafe { (*sys::InfoScrap()).scrapSize };
+    let block = crate::handle::RawHandle::try_new_large(most.max(0) as usize).ok()?;
+    let mut offset = 0;
+    // Safety: a handle of ours, which the call makes as large as the text.
+    let size = crate::mem::program_alloc(-108, || unsafe { sys::GetScrap(block.as_raw(), TEXT as _, &mut offset) as i32 });
+    if size > 0 { Some(block) } else { None }
+}

@@ -553,3 +553,31 @@ macro_rules! impl_text_style_ops {
 
 impl_text_style_ops!(BWGraphicsPen<'a>);
 impl_text_style_ops!(GraphicsPen<'a>);
+
+macro_rules! impl_scroll_ops {
+    ($port_type:ty) => {
+        impl<'a> $port_type {
+            /// Moves what is drawn in `area` by (`right`, `down`) points and
+            /// clears what that leaves (`ScrollRect`). Gives the rectangle to
+            /// draw again: the cleared strip, or more of `area` when a part
+            /// of what should have moved was behind another window.
+            #[inline]
+            pub fn scroll(&self, area: &Rect, right: i16, down: i16) -> Rect {
+                // SAFETY: the region is this function's own.
+                unsafe {
+                    let region = crate::mem::program_alloc(core::ptr::null_mut(), || sys::NewRgn());
+                    if region.is_null() {
+                        return *area;
+                    }
+                    sys::ScrollRect(area.as_ptr() as *mut _, right as _, down as _, region);
+                    let left = Rect((**region).rgnBBox);
+                    sys::DisposeRgn(region);
+                    left
+                }
+            }
+        }
+    };
+}
+
+impl_scroll_ops!(BWGraphicsPen<'a>);
+impl_scroll_ops!(GraphicsPen<'a>);

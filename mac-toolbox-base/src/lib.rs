@@ -346,6 +346,13 @@ pub mod input;
 // What is on the screen
 pub mod screen;
 
+// The Finder's requests: open documents, quit
+pub mod apple_events;
+
+// Terminals and the folder "/" for UNIX programs
+#[cfg(all(feature = "std", target_arch = "powerpc"))]
+pub mod unix;
+
 /// The part of a panic's source path that the panic alert shows: what
 /// follows the last `src/` (`handle/raw.rs` for a file of this crate, whose
 /// path is absolute when it is a path dependency), else the file name, so

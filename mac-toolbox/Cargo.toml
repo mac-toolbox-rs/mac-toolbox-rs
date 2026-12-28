@@ -92,6 +92,10 @@ name = "dialog_threads"
 required-features = ["std"]
 
 [[example]]
+name = "ide_calls"
+required-features = ["std"]
+
+[[example]]
 name = "async_plus"
 path = "examples/async_plus/main.rs"
 required-features = ["gui", "async"]

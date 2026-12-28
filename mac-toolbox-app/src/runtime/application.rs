@@ -290,6 +290,15 @@ pub trait Application<M: ManagerSet = StandardManagers>: Sized + 'static {
     #[allow(unused_variables)]
     fn idle(&mut self, ctx: &mut AppContext<M>) {}
 
+    /// How long the event loop may sleep before the next pass, in ticks, when
+    /// no event comes: 1 by default, so that `idle` runs about 60 times a
+    /// second. A program that has little to do gives the processor to others
+    /// with a longer sleep; an event, or
+    /// `main_thread::wake` from a thread, still ends it.
+    fn idle_ticks(&mut self) -> u32 {
+        1
+    }
+
     /// Called during application shutdown for cleanup.
     ///
     /// This method is called after the event loop exits but before

@@ -493,6 +493,15 @@ input = [{ at = 8, keys = "ret", every = 5 }, { at = 10, keys = "esc", every = 5
 timeout = 90
 
 [[program]]
+name = "ide_calls"
+build = { package = "mac-toolbox", example = "ide_calls", features = ["std"] }
+note = "its dialog waits for Escape or Command-period, twice"
+judge = "agent"
+expect = ['^ide_calls: (\d+)/\1 PASS$']
+input = [{ at = 8, keys = "esc", every = 5 }, { at = 10, keys = "meta_l+dot", every = 5 }]
+timeout = 90
+
+[[program]]
 name = "async_plus"
 build = { package = "mac-toolbox", example = "async_plus", features = ["gui", "async"] }
 note = "built for the Macintosh Plus; its serial loop-back needs the modem port (no agent)"
