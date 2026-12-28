@@ -175,7 +175,7 @@ The earlier toolchain (`rust-classic-mac`, `llvm-classic-mac` with `ld.lld -flav
 
 ## Bindings (mac-toolbox-sys)
 
-`src/generated.rs` is written by `gen/gen_bindings.py`; do not edit it by hand. For each call in the SDK's definitions it writes:
+`src/generated.rs` and the pieces in `src/generated/` that it includes are written by `gen/gen_bindings.py`; do not edit them by hand. They are pieces of about 128 KB because rust-analyzer keeps the syntax tree of a whole file in memory, and they are not modules because each module would import the names of all the others. For each call in the SDK's definitions it writes:
 
 - **PowerPC:** an `extern "C"` import with the symbol `__imp_<Name>`, if a shared library exports the call. A result of one or two bytes is read as 32 bits and truncated.
 - **68k:** an `#[inline(always)]` function that pushes the arguments as a Pascal caller does (or loads registers) and executes the trap word, a dispatcher's selector included. Communications Toolbox calls put their arguments in a block that A0 points at.
