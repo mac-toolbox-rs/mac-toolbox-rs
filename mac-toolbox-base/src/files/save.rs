@@ -80,6 +80,39 @@ pub fn ask_where_to_save(
     Ok(Some(SavePlace { file: FileSpec(reply.sfFile), replacing: reply.sfReplacing != 0, reply: None }))
 }
 
+/// Asks which file to open, of any type: the same two dialogs as
+/// [`ask_where_to_save`], and the same goes on behind them. `message` is what
+/// Navigation Services' dialog says, `folder` where it begins (`None`: where
+/// the user was the last time). `Ok(None)` when the user cancels, an
+/// error before System 7 (`unimpErr`, -4).
+#[inline]
+pub fn ask_which_to_open(message: &pstr, folder: Option<Folder>) -> OsResult<Option<FileSpec>> {
+    crate::main_thread::assert_main("files::ask_which_to_open");
+    check_system()?;
+    if let Some(answer) = navigation::ask_which(message, folder) {
+        return answer;
+    }
+    // gestaltStandardFile58
+    if crate::os::gestalt(*b"stdf").is_none_or(|has| has & 1 == 0) {
+        return Err(OsError(-4));
+    }
+    if !crate::mem::has_room_for_standard_file(false, 64) {
+        return Err(OsError(-108));
+    }
+    const ALL_TYPES: i16 = -1;
+    let mut reply = sys::StandardFileReply::default();
+    // SAFETY: no filter, no list, and a place for the answer.
+    unsafe {
+        if let Some(folder) = folder {
+            // Where Standard File looks for the folder it begins with.
+            sys::LMSetSFSaveDisk((-(folder.volume() as i32)) as _);
+            sys::LMSetCurDirStore(folder.id());
+        }
+        sys::StandardGetFile(core::ptr::null_mut(), ALL_TYPES, core::ptr::null_mut(), &mut reply);
+    }
+    Ok((reply.sfGood != 0).then_some(FileSpec(reply.sfFile)))
+}
+
 mod navigation {
     use super::*;
     use crate::handle::RawHandle;
@@ -88,6 +121,7 @@ mod navigation {
 
     crate::__shared_calls! { Calls from b"\x0DNavigationLib" {
         defaults = b"\x1ANavGetDefaultDialogOptions": fn(*mut sys::NavDialogOptions) -> u32;
+        get_file = b"\x0ANavGetFile": fn(*mut sys::AEDesc, *mut sys::NavReplyRecord, *mut sys::NavDialogOptions, *mut sys::RoutineDescriptor, *mut c_void, *mut c_void, *mut c_void, *mut c_void) -> u32;
         put_file = b"\x0ANavPutFile": fn(*mut sys::AEDesc, *mut sys::NavReplyRecord, *mut sys::NavDialogOptions, *mut sys::RoutineDescriptor, u32, u32, *mut c_void) -> u32;
         complete = b"\x0FNavCompleteSave": fn(*mut sys::NavReplyRecord, u32) -> u32;
         dispose = b"\x0FNavDisposeReply": fn(*mut sys::NavReplyRecord) -> u32;
@@ -183,22 +217,66 @@ mod navigation {
             if reply.0.validRecord == 0 {
                 return Ok(None);
             }
-            let mut spec = sys::FSSpec::default();
-            let (mut keyword, mut kind, mut size) = (0, 0, 0);
-            // SAFETY: the answer's list, and places for the results.
-            OsError::check(unsafe {
-                sys::AEGetNthPtr(
-                    &raw mut reply.0.selection,
-                    1,
-                    u32::from_be_bytes(*b"fss "),
-                    &mut keyword,
-                    &mut kind,
-                    (&raw mut spec).cast(),
-                    size_of::<sys::FSSpec>() as i32,
-                    &mut size,
-                )
-            })?;
+            let spec = first(&mut reply)?;
             Ok(Some(SavePlace { file: FileSpec(spec), replacing: reply.0.replacing != 0, reply: Some(reply) }))
+        };
+        Some(ask())
+    }
+
+    /// The first file of the answer.
+    fn first(reply: &mut Reply) -> OsResult<sys::FSSpec> {
+        let mut spec = sys::FSSpec::default();
+        let (mut keyword, mut kind, mut size) = (0, 0, 0);
+        // SAFETY: the answer's list, and places for the results.
+        OsError::check(unsafe {
+            sys::AEGetNthPtr(
+                &raw mut reply.0.selection,
+                1,
+                u32::from_be_bytes(*b"fss "),
+                &mut keyword,
+                &mut kind,
+                (&raw mut spec).cast(),
+                size_of::<sys::FSSpec>() as i32,
+                &mut size,
+            )
+        })?;
+        Ok(spec)
+    }
+
+    /// The dialog for a file to open; `None` without Navigation Services.
+    pub(super) fn ask_which(message: &pstr, folder: Option<Folder>) -> Option<OsResult<Option<FileSpec>>> {
+        const CANCELED: OsError = OsError(-128);
+        const NO_TYPE_POPUP: u32 = 1;
+        const SEVERAL_FILES: u32 = 0x80;
+        const PREVIEWS: u32 = 0x40;
+        let calls = Calls::get()?;
+        let Ok(mut options) = RawHandle::try_new_clear(size_of::<sys::NavDialogOptions>()) else {
+            return Some(Err(OsError(-108)));
+        };
+        let mut ask = || {
+            let mut reply = sys::NavReplyRecord::default();
+            let mut options = options.try_lock_mut().map_err(|_| OsError(-108))?;
+            let start = folder.and_then(Start::new);
+            let place = start.as_ref().map_or(ptr::null_mut(), |start| (&raw const start.0).cast_mut());
+            // SAFETY: as in `ask`; no list of types means all files.
+            let error = unsafe {
+                let options: *mut sys::NavDialogOptions = options.as_mut_ptr().cast();
+                OsError::check((calls.defaults)(options) as i16)?;
+                (*options).dialogOptionFlags =
+                    ((*options).dialogOptionFlags | NO_TYPE_POPUP) & !(SEVERAL_FILES | PREVIEWS);
+                put(&mut (*options).message, message);
+                let none = ptr::null_mut();
+                (calls.get_file)(place, &mut reply, options, handler(), none, none, none, none)
+            };
+            match OsError::check(error as i16) {
+                Err(CANCELED) => return Ok(None),
+                result => result?,
+            }
+            let mut reply = Reply(reply, calls);
+            if reply.0.validRecord == 0 {
+                return Ok(None);
+            }
+            first(&mut reply).map(|spec| Some(FileSpec(spec)))
         };
         Some(ask())
     }

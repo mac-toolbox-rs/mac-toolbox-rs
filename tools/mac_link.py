@@ -37,6 +37,8 @@ Options, each given to rustc as `-C link-arg=...`:
                          preferred size (default: the SDK linker's, 1024 on
                          68k and 2048 on PowerPC)
     --mac-min-size=KB    the SIZE resource's minimum size (default: --mac-size)
+    --mac-high-level-events=1   the program takes Apple events: the Finder
+                         sends it "open documents" and "quit"
     --mac-stack=BYTES    the main thread's stack (programs that use std, or
                          another program linked with the C library; on
                          PowerPC also any program, through the cfrg). The C
@@ -638,7 +640,7 @@ def main():
         fail("no -o")
     if not inputs:
         fail("no input files")
-    unknown = set(opts) - {"name", "creator", "type", "size", "min-size",
+    unknown = set(opts) - {"name", "creator", "type", "size", "min-size", "high-level-events",
                            "stack", "stack-paint"} - set(MEM_KEYS)
     if unknown:
         fail("unknown option --mac-" + sorted(unknown)[0])
@@ -836,6 +838,10 @@ def main():
     if any(t == b"SIZE" for t, _ in own):
         resources.pop((b"SIZE", -1), None)
     resources.update(own)
+    if opts.get("high-level-events", "0") != "0" and (b"SIZE", -1) in resources:
+        attrs, res_name, size = resources[(b"SIZE", -1)]
+        flags = struct.unpack_from(">H", size)[0] | 0x0040
+        resources[(b"SIZE", -1)] = attrs, res_name, struct.pack(">H", flags) + size[2:]
     added = len(own)
     rsrc = write_fork([(t, i, a, n, b)
                        for (t, i), (a, n, b) in resources.items()])

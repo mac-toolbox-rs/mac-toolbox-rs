@@ -387,4 +387,4 @@ pub use io::*;
 mod places;
 mod save;
 pub use places::{find_files, volumes, FileSpec, Folder};
-pub use save::{ask_where_to_save, SavePlace};
+pub use save::{ask_where_to_save, ask_which_to_open, SavePlace};

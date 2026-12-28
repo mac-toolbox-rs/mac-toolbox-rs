@@ -39,9 +39,9 @@ pub fn run_app<M: ManagerSet, A: Application<M>>(mut app: A, mut ctx: AppContext
         // One tick, so `idle` runs about 60 times a second; none after a
         // worker's `main_thread::wake`, so `idle` reads what it sent at once.
         #[cfg(feature = "std")]
-        let sleep = mac_toolbox_core::main_thread::loop_sleep_ticks(1);
+        let sleep = mac_toolbox_core::main_thread::loop_sleep_ticks(app.idle_ticks());
         #[cfg(not(feature = "std"))]
-        let sleep = 1;
+        let sleep = app.idle_ticks();
         // With tasks: a pass (completions wake their tasks, woken tasks are
         // polled, and what they have for the application runs), then no sleep
         // if it did anything, else none past the next timer.
@@ -53,6 +53,9 @@ pub fn run_app<M: ManagerSet, A: Application<M>>(mut app: A, mut ctx: AppContext
         wait_next_event(event_mask::EVERY_EVENT, &mut raw_event, sleep);
         #[cfg(feature = "std")]
         mac_toolbox_core::main_thread::take_wake();
+
+        // Apple events go to their handlers (`apple_events::install`) first.
+        mac_toolbox_core::apple_events::process(&mut raw_event);
 
         // Convert raw event to our extended Event enum
         let event = parse_event(&raw_event, has_menus, &mut ctx.base);

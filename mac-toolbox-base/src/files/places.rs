@@ -139,6 +139,11 @@ pub struct Folder {
 }
 
 impl Folder {
+    #[cfg(all(feature = "std", target_arch = "powerpc"))]
+    pub(crate) const fn at(volume: i16, id: i32) -> Folder {
+        Folder { volume, id }
+    }
+
     /// The folder that is the disk's window.
     pub const fn root(volume: i16) -> Folder {
         Folder { volume, id: 2 }
@@ -306,6 +311,12 @@ impl core::fmt::Debug for FileSpec {
 }
 
 impl FileSpec {
+    /// One that the system gave.
+    #[inline]
+    pub(crate) const fn from_sys(spec: sys::FSSpec) -> Self {
+        FileSpec(spec)
+    }
+
     /// The file that this program was opened from. `None` without the Process
     /// Manager.
     #[inline]

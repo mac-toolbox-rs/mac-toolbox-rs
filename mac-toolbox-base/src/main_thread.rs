@@ -414,6 +414,25 @@ pub fn modal_filter(ticks: bool) -> crate::sys::ModalFilterUPP {
     modal::filter(ticks)
 }
 
+/// Runs `show`, in whose alerts and dialogs Escape and Command-period press the
+/// item `cancel`. (Those of `DialogBox::wait_for_item_or_key` have it already.)
+#[cfg(any(feature = "aio", all(feature = "std", not(target_os = "aux"))))]
+#[inline]
+pub fn with_cancel_item<R>(cancel: i16, show: impl FnOnce() -> R) -> R {
+    use core::sync::atomic::Ordering::Relaxed;
+    assert_main("main_thread::with_cancel_item");
+    struct Back(i16);
+    impl Drop for Back {
+        fn drop(&mut self) {
+            modal::CANCEL.store(self.0, Relaxed);
+        }
+    }
+    // Loads and stores: only the main thread has dialogs.
+    let _back = Back(modal::CANCEL.load(Relaxed));
+    modal::CANCEL.store(cancel, Relaxed);
+    show()
+}
+
 /// Neither threads nor tasks: the Dialog Manager's own handling.
 #[cfg(not(any(feature = "aio", all(feature = "std", not(target_os = "aux")))))]
 #[doc(hidden)]
@@ -445,6 +464,9 @@ mod modal {
         }
         None
     }
+
+    /// The item that Escape and Command-period press; 0: none.
+    pub(super) static CANCEL: core::sync::atomic::AtomicI16 = core::sync::atomic::AtomicI16::new(0);
 
     static TICKS: AtomicBool = AtomicBool::new(false);
     /// Threads were running at the filter's last pass, so one pass more is
@@ -497,6 +519,12 @@ mod modal {
                 let character = unsafe { (*event).message } as u8;
                 if character == 13 || character == 3 {
                     unsafe { *item = (*(dialog as sys::DialogPeek)).aDefItem };
+                    return 1;
+                }
+                let command = unsafe { (*event).modifiers } as u16 & 0x100 != 0;
+                let cancel = CANCEL.load(Relaxed);
+                if cancel != 0 && (character == 27 || (character == b'.' && command)) {
+                    unsafe { *item = cancel };
                     return 1;
                 }
                 0

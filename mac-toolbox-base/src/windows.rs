@@ -1333,3 +1333,33 @@ mod grow_box_impls {
 
 // Palettes (added at the end)
 pub mod floating;
+
+// ============================================================================
+// Where the zoom box takes a window (at the end, for the same reason).
+// ============================================================================
+
+mod zoomed_impls {
+    use super::*;
+
+    impl WindowId {
+        /// Sets where a click in the zoom box takes the window: the place of
+        /// its content on the screen. Without this it is the whole screen,
+        /// also where the program has tools of its own. Does nothing and
+        /// gives `false` for a window without a zoom box.
+        pub fn set_zoomed_bounds(&self, bounds: &Rect) -> bool {
+            let Some(window) = self.open() else { return false };
+            // Safety: an open window's record. With a zoom box its data is a
+            // `WStateData`, two rectangles of which the second is this one
+            // and is the program's to set; the size is checked.
+            unsafe {
+                let peek = window as sys::WindowPeek;
+                let data = (*peek).dataHandle as *mut *mut sys::Rect;
+                if (*peek).spareFlag == 0 || data.is_null() || (*data).is_null() || sys::GetHandleSize(data as _) < 16 {
+                    return false;
+                }
+                (*data).add(1).write(*bounds.as_ptr());
+            }
+            true
+        }
+    }
+}

@@ -254,3 +254,12 @@ pub use mac_toolbox_base::html;
 
 // Scripts, input and the screen (mac-toolbox-base's)
 pub use mac_toolbox_base::{input, screen, script};
+
+// The Finder's requests, and terminals for UNIX programs
+pub use mac_toolbox_base::apple_events;
+#[cfg(all(feature = "std", target_arch = "powerpc"))]
+pub use mac_toolbox_base::unix;
+
+// Controls drawn by the Appearance Manager (at the end: see the note on panic
+// locations).
+pub mod theme;
