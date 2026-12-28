@@ -160,7 +160,7 @@ async fn send() -> Words {
 }
 
 /// Polls a future once (its call is then in flight), giving what it
-/// returned if it finished at once.
+/// returned if it finished at once: it must not be polled again then.
 async fn start<F: Future + Unpin>(f: &mut F) -> Option<F::Output> {
     poll_fn(|cx| Poll::Ready(match core::pin::Pin::new(&mut *f).poll(cx) { Poll::Ready(v) => Some(v), Poll::Pending => None })).await
 }
@@ -246,13 +246,16 @@ async fn autorun(v: View, note: Vec<u8>) {
             let (ok, in_flight, finished_at_once, took, done_in_compute, done_tick_in, x) = {
                 let mut write = pin!(f.write_owned(0, data_of(b"big ", BIG_BYTES)));
                 let st0 = runtime::stats().io;
-                let finished_at_once = start(&mut write).await.is_some();
+                let at_once = start(&mut write).await;
+                let finished_at_once = at_once.is_some();
                 let in_flight = runtime::stats().io.in_flight;
                 let t = now_ms();
                 let x = compute(90);
                 let took = now_ms().wrapping_sub(t);
                 let st1 = runtime::stats().io;
-                let (w, _buf) = write.await;
+                // Finished already (its call completed inside its trap): polled
+                // again it would panic.
+                let (w, _buf) = match at_once { Some(r) => r, None => write.await };
                 let ok = matches!(w, Ok(n) if n == BIG_BYTES);
                 (ok, in_flight, finished_at_once, took, st1.completions - st0.completions, st1.last_done_tick, x)
             };
